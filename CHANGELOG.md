@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [3.12.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v3.11.2...v3.12.0) (2026-11-30)
+
+
+### Features
+
+* **handoff:** point resumed sessions at line ranges, not whole files ([#136](https://github.com/BehindTheMusicTree/agent-config-public/issues/136)) ([326e37e](https://github.com/BehindTheMusicTree/agent-config-public/commit/326e37e485535535b083cc89ae4d57c62e718a38))
+
 ## [3.11.2](https://github.com/BehindTheMusicTree/agent-config-public/compare/v3.11.1...v3.11.2) (2026-11-27)
 
 
