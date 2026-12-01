@@ -23,7 +23,7 @@ Repeat, capped at 5 iterations:
    ```
    Run these separately: `--watch` and `--json` are incompatible. Capture each exit status; a check failure from the watcher must not prevent the JSON snapshot. Exit `8` means checks are pending, not passing; continue waiting within the task's bounded execution. Surface authentication, network, or retrieval errors instead of treating them as CI success. Keep watcher output in the local log and inspect bounded excerpts when needed.
    - All checks `pass` (or `skipping`) → go to step 2 below.
-   - One or more checks `fail` → resolve `<owner/repo>` with `gh repo view --json nameWithOwner --jq .nameWithOwner`, then run:
+   - One or more checks `fail` → first check whether the base moved under the failing run: `git fetch origin <base-branch>` (`baseRefName` from step 2's command), then if `git rev-list --count HEAD..origin/<base-branch>` is non-zero and `git log -1 --format=%cI origin/<base-branch>` is later than the failing run's start, the run did not test the current base, which may already carry the fix. Merge the base as for `BEHIND` in step 2 and go to step 3 instead of diagnosing a stale failure. Otherwise resolve `<owner/repo>` with `gh repo view --json nameWithOwner --jq .nameWithOwner`, then run:
      ```bash
      python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ci-failure-context.py" <pr-number> --repo <owner/repo>
      ```
@@ -32,7 +32,8 @@ Repeat, capped at 5 iterations:
    ```bash
    gh pr view <pr> --json mergeable,mergeStateStatus,baseRefName
    ```
-   - `mergeable: MERGEABLE` → read `code_scanning` from the collector run on the final head (run it once if step 1 did not collect on this head). When that list has non-blocking alerts, fix those that are trivial and inside the PR's scope (the fix goes through step 3 below and counts toward the 5-iteration cap) and report the rest without fixing them. Then the loop ends, go to Step 4.
+   - `mergeStateStatus: BEHIND` → the base moved and branch protection requires an up-to-date branch, so neither a manual merge nor auto-merge can proceed. Fetch `baseRefName` and merge it as for `CONFLICTING` below (no rebase or force-push), then go to step 3; a clean merge of the base is exempt from review there.
+   - `mergeable: MERGEABLE` (and not `BEHIND`) → read `code_scanning` from the collector run on the final head (run it once if step 1 did not collect on this head). When that list has non-blocking alerts, fix those that are trivial and inside the PR's scope (the fix goes through step 3 below and counts toward the 5-iteration cap) and report the rest without fixing them. Then the loop ends, go to Step 4.
    - `mergeable: UNKNOWN` → GitHub hasn't finished computing it yet; wait a few seconds and re-check (cap at ~5 retries) before treating it as stuck.
    - `mergeable: CONFLICTING` → fetch the PR's base branch (`baseRefName`, not a guess) and merge it locally to surface the conflicting files, rather than guessing from the PR page:
      ```bash
