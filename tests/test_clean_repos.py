@@ -110,10 +110,11 @@ class CleanReposTests(unittest.TestCase):
 
     def test_recent_empty_worktree_is_kept(self):
         path = self.add_empty_worktree('feature/fresh', days_old=0)
+        git(self.repo, 'push', '-q', 'origin', 'feature/fresh')
         self.assertIn('worktrees-new-empty', self.run_script('scan'))
         output = self.run_script('apply', GH_OPEN_BRANCHES='')
         self.assertIn(f'keep-worktree={path} branch=feature/fresh reason=new-empty', output)
-        self.assertNotIn('deleted-remote=feature/fresh', output)
+        self.assertTrue(self.remote_has('feature/fresh'))
         self.assertTrue(path.exists())
         self.assertTrue(self.branch_exists('feature/fresh'))
 
@@ -356,6 +357,9 @@ class CleanReposTests(unittest.TestCase):
         caller = self.add_worktree(caller_branch, merged=True)
         git(self.repo, 'worktree', 'remove', str(primary_linked))
         git(self.repo, 'switch', primary_branch)
+        # A clean main checkout: the remote of a dirty worktree is kept.
+        with (self.repo / '.git' / 'info' / 'exclude').open('a') as exclude:
+            exclude.write('.claude/\n')
         root_alias = self.root.with_name('git-alias')
         root_alias.symlink_to(self.root, target_is_directory=True)
         output = self.run_as_codex(caller, 'apply', '--remote-only', via_wrapper=False, git_root=root_alias)
@@ -847,6 +851,23 @@ class CleanReposTests(unittest.TestCase):
         self.assertTrue(path.exists())
         self.assertIn('feature/d', git(self.repo, 'branch', '--list', 'feature/d'))
         self.assertTrue(self.remote_has('feature/d'))
+
+    def test_remote_only_keeps_remote_of_dirty_worktree(self):
+        path = self.add_worktree('feature/d', merged=True)
+        (path / 'work.txt').write_text('edited\n')
+        output = self.run_script('apply', '--remote-only', GH_OPEN_BRANCHES='')
+        self.assertNotIn('deleted-remote=feature/d', output)
+        self.assertTrue(self.remote_has('feature/d'))
+
+    def test_remote_default_branch_is_never_deleted(self):
+        git(self.repo, 'branch', 'live+1', 'main')
+        git(self.repo, 'push', '-q', 'origin', 'live+1')
+        git(self.repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/live+1')
+        self.add_worktree('feature/a', merged=True)
+        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertIn('deleted-remote=feature/a', output)
+        self.assertTrue(self.branch_exists('live+1'))
+        self.assertTrue(self.remote_has('live+1'))
 
     def test_long_lived_branches_are_never_deleted(self):
         names = ['staging', 'production', 'gh-pages', 'release/1.0', 'hotfix/x', 'support/1']

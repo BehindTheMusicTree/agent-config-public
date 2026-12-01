@@ -985,6 +985,8 @@ for repo in "$git_root"/*/; do
   # remote default branch may differ from trunk: never delete them.
   default_branch="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
   default_branch="${default_branch#origin/}"
+  # Matched as a regex below: escape it so an odd name stays literal.
+  default_branch="$(printf '%s' "$default_branch" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
   keep_re="$trunk|main|master|develop|HEAD|staging|production|prod|gh-pages|release/.*|hotfix/.*|support/.*${default_branch:+|$default_branch}"
 
   # Use the full refname and strip refs/heads/ ourselves rather than
@@ -1177,6 +1179,11 @@ for repo in "$git_root"/*/; do
       active_reasons+=("$reason")
       protected_branches+=("$br")
     elif ! $local_candidate; then
+      # Only its remote is a candidate (--remote-only, or local commits past the
+      # merged tip): uncommitted or new work there still needs that remote.
+      if [[ -n "$(git -C "$path" status --porcelain 2>/dev/null)" ]] || worktree_branch_is_new_empty "$br"; then
+        remote_kept_branches+=("$br")
+      fi
       continue
     elif [[ -n "$(git -C "$path" status --porcelain 2>/dev/null)" ]]; then
       dirty_worktrees+=("$path:$br")
