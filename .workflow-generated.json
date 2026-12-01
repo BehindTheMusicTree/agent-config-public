@@ -1,7 +1,7 @@
 {
   "commands/clean-repos.md": "a99f45f545137b1739f60d27eb4d3679e16de7376d790ecf45e70c1a94115581",
   "commands/cleanup-session.md": "516f03e4afe326deaa686f44b4f788e966b7bbd0574c97e2cf9b1226233e186f",
-  "commands/create-pr-and-fix-ci.md": "fa9899f2a7c33d42d2e2e1913ca75f346cb35bd1a1bce0c87c8f669fae685ac2",
+  "commands/create-pr-and-fix-ci.md": "63740acc1882024a56690a437dcfd1568d525bc130437efcbbece9769f333b16",
   "commands/create-pr.md": "a50ee800f5e84d9dc60a4dc8aeafcfedf08148b0ca936820643e72c61cd3be1e",
   "commands/handoff.md": "f75dbc5d9cf248bb20ccc5d2c05fc473e291e0953a8d015f87fb7e7ce7178cd9",
   "commands/new-worktree-and-serve.md": "2cfa303b46ede701c6aec77d60d4f698b3699931b5b54474892d600f41cfef75",
@@ -12,7 +12,7 @@
   "commands/update-skill.md": "078e5221be6664110a1aab9b434ef597925cf50f66bdc3333d646f95b523fe11",
   "skills/clean-repos/SKILL.md": "b2b98d63fc12267ea715f5feab7a10eb9a539d075114268bf8cfe70e89834c29",
   "skills/cleanup-session/SKILL.md": "ba135f9f5a0b1e03373335eab69344e02b61d5251c68464fe7bf26de9874f78d",
-  "skills/create-pr-and-fix-ci/SKILL.md": "99fd4a8fd03c016268535ed6af7472fb254110df10564e9dfe98fcd3d4c9c8c6",
+  "skills/create-pr-and-fix-ci/SKILL.md": "81963550b65bd92f8b7be625d109bd0265b752f9688fcf5156a5181ea3ca89c8",
   "skills/create-pr/SKILL.md": "c4dd351d116920ae195ac37f64d0eee93a7f56823fed8048e28f28bc8f9b154e",
   "skills/handoff/SKILL.md": "3d2fd2563f57fd7363ffac5c3b6c9035857a73903c28f59db2f4e10e90a51a05",
   "skills/new-worktree-and-serve/SKILL.md": "3788ed55bd46ea393ff3febc5a920435ec6379511679ce99a255d393b8cdb330",
