@@ -14,7 +14,7 @@ Run `scripts/install-codex-skills.sh` from a persistent checkout to install Code
 
 Instruction installation and release synchronization also append `.agent-tmp/` to the global Git excludes file, preserving existing rules and permissions. They use the global `core.excludesFile` when configured, otherwise `$XDG_CONFIG_HOME/git/ignore` (default `~/.config/git/ignore`), without changing Git configuration. Repository or worktree configuration can override the global excludes file. Worktree setup adds a repository-local exclusion when needed; verify each scratch path before creating it, since repository rules can override individual paths. If worktree setup reports `.agent-tmp-not-ignored`, resolve the conflicting rule before retrying. If it reports `cleanup=manual`, inspect the reported worktree and branch before removing them and retrying. Preview and `--check` include this file, and release synchronization rolls it back if installation fails. Empty or relative configured paths, symlinks and non-file targets fail explicitly. `--restore` restores agent entrypoints and leaves the global ignore rules in place.
 
-Claude can install the plugin using `/plugin install agent-config --marketplace BehindTheMusicTree/agent-config`.
+Claude can install the plugin using `/plugin install agent-config --marketplace BehindTheMusicTree/agent-config-public`.
 
 ## Install a public/private release pair
 
