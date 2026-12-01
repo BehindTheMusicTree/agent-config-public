@@ -261,7 +261,7 @@ def check_remote(repo, version, releases, claude_home, codex_home):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--repo', default='BehindTheMusicTree/agent-config')
+    parser.add_argument('--repo', default='BehindTheMusicTree/agent-config-public')
     parser.add_argument('--version', help='stable release tag; defaults to GitHub latest')
     parser.add_argument('--profile', type=Path, help='JSON profile containing public and private repositories')
     mode = parser.add_mutually_exclusive_group()
@@ -275,7 +275,7 @@ def main():
     try:
         releases = args.releases.expanduser().resolve()
         if args.profile:
-            if args.version or args.repo != 'BehindTheMusicTree/agent-config':
+            if args.version or args.repo != 'BehindTheMusicTree/agent-config-public':
                 raise ValueError('--profile cannot be combined with --repo or --version')
             profile = json.loads(args.profile.expanduser().read_text())
             if args.check:

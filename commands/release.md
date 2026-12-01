@@ -31,7 +31,7 @@ Choose the version from explicit arguments or the reviewed changes: breaking cha
 
 Prepare on a task branch before its PR. GitHub Flow targets main. Gitflow features enter develop first; prepare a release branch from fresh develop, or a hotfix branch from main, then target main and record the back-merge target. Use the worktree workflow for creating task checkouts. Never push a bump directly to main. If a merged PR omitted its version preparation, make a new preparation PR.
 
-For BehindTheMusicTree/agent-config, the canonical legacy version is `.claude-plugin/plugin.json`; run `scripts/check-release-version.py` as documented. Once a CI contract is adopted, use that contract and CI ownership instead of the legacy special case. Public publication, private dependency update/publication and local installation are separate operations; do not infer authorization for the latter steps from a procedure edit.
+For BehindTheMusicTree/agent-config-public, the canonical legacy version is `.claude-plugin/plugin.json`; run `scripts/check-release-version.py` as documented. Once a CI contract is adopted, use that contract and CI ownership instead of the legacy special case. Public publication, private dependency update/publication and local installation are separate operations; do not infer authorization for the latter steps from a procedure edit.
 
 ## Step 3 — Validate, synchronize and open the PR
 
