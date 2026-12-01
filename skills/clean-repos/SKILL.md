@@ -13,23 +13,25 @@ Allow enough time: runs across many repos exceed the default timeout.
 
 ## Run
 
-One shell call, so the output is read once. The output goes through a file because the Bash tool's captured output has been seen to come back empty on long runs.
+One shell call, so the output is read once. It prints the log directory first, so a timeout still leaves its path. The output goes through a file because the Bash tool's captured output has been seen to come back empty on long runs.
 
 ```bash
-d="$(mktemp -d "${TMPDIR:-/tmp}/agent-clean-repos.XXXXXX")"; "$SKILL_REPO_ROOT/scripts/clean-repos.sh" apply "$HOME/git" [flags] > "$d/apply.txt" 2>&1; echo "exit:$?" >> "$d/apply.txt"; printf '%s\n' "$d"
+d="$(mktemp -d "${TMPDIR:-/tmp}/agent-clean-repos.XXXXXX")"; printf '%s\n' "$d"; "$SKILL_REPO_ROOT/scripts/clean-repos.sh" apply "$HOME/git" [flags] > "$d/apply.txt" 2>&1; echo "exit:$?" >> "$d/apply.txt"
 ```
 
 Read `apply.txt` in the printed directory, then delete that directory; on failure retain it for diagnosis and report its path and reason.
 
-`apply` fetches, re-checks each candidate and removes worktrees before their branch. It prints `deleted-*` / `removed-worktree` lines for what it removed, `skip-*` and `keep-worktree` lines with a `reason=`, and a final `summary:` line. Relay skips and keeps, don't override them:
-- `uncommitted-changes` — that diff is the only copy of the work; never discard it without the user's explicit say-so.
+`apply` fetches, re-checks each candidate and removes worktrees before their branch. It prints `deleted-*` / `removed-worktree` lines for what it removed, `skip-*` and `keep-worktree` lines with a `reason=`, and a final `summary:` line. Removing a worktree also deletes its ignored files (`.env`, `node_modules`, `.agent-tmp`). Trunk, the remote default branch and long-lived branches (`staging`, `production`, `prod`, `gh-pages`, `release/*`, `hotfix/*`, `support/*`) are never deleted. Relay skips and keeps, don't override them:
+- `killed-processes=<path> [pid:comm …]` — leftover processes killed before removing that worktree; list them.
+- `new-empty` — branch never committed to; worktree, branch and remote branch kept.
+- `uncommitted-changes` — tracked/untracked counts and untracked names in brackets; worktree, branch and remote branch kept. That diff is the only copy of the work; never discard it without the user's explicit say-so.
 - `squash-merged-verify-manually` — the user can `git branch -D` it after checking the PR landed.
 - `unmerged-worktree` — not proven merged. `ahead=`, `pushed=`, `pr=`, `content-on-trunk=` and `likely-superseded-by=` are context for the user's decision, never a deletion signal.
 - `equivalent-not-enabled` — content already on trunk; rerunning with `--remove-equivalent` removes it.
 
 ## Output format
 
-1. **Deleted** — per repo: local branches, remote branches, worktrees, handoff recaps
+1. **Deleted** — per repo: local branches, remote branches, worktrees (with killed processes), handoff recaps
 2. **Skipped** — with reason
 3. **Kept (unmerged)** — per repo: unmerged worktrees with their `ahead/pushed/pr` state and any `likely-superseded-by` hint; the user decides each one
 4. **Totals** — the `summary:` line, plus errored repos with a brief reason
