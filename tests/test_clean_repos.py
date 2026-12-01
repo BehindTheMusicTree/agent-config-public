@@ -110,9 +110,11 @@ class CleanReposTests(unittest.TestCase):
 
     def test_recent_empty_worktree_is_kept(self):
         path = self.add_empty_worktree('feature/fresh', days_old=0)
+        git(self.repo, 'push', '-q', 'origin', 'feature/fresh')
         self.assertIn('worktrees-new-empty', self.run_script('scan'))
-        output = self.run_script('apply')
-        self.assertNotIn('feature/fresh', output)
+        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertIn(f'keep-worktree={path} branch=feature/fresh reason=new-empty', output)
+        self.assertTrue(self.remote_has('feature/fresh'))
         self.assertTrue(path.exists())
         self.assertTrue(self.branch_exists('feature/fresh'))
 
@@ -212,7 +214,7 @@ class CleanReposTests(unittest.TestCase):
         self.assertNotIn(str(sibling_proc.pid), scan)
 
         output = self.run_script('apply')
-        self.assertIn(f'killed-processes={target}', output)
+        self.assertIn(f'killed-processes={target} [{target_proc.pid}:bash]', output)
         self.assertIn('deleted-local=feature/a', output)
         self.assertIsNotNone(target_proc.wait(timeout=10))
         self.assertIsNone(sibling_proc.poll())
@@ -355,6 +357,9 @@ class CleanReposTests(unittest.TestCase):
         caller = self.add_worktree(caller_branch, merged=True)
         git(self.repo, 'worktree', 'remove', str(primary_linked))
         git(self.repo, 'switch', primary_branch)
+        # A clean main checkout: the remote of a dirty worktree is kept.
+        with (self.repo / '.git' / 'info' / 'exclude').open('a') as exclude:
+            exclude.write('.claude/\n')
         root_alias = self.root.with_name('git-alias')
         root_alias.symlink_to(self.root, target_is_directory=True)
         output = self.run_as_codex(caller, 'apply', '--remote-only', via_wrapper=False, git_root=root_alias)
@@ -841,10 +846,40 @@ class CleanReposTests(unittest.TestCase):
         self.assertIn('dirty-worktree', scan)
         self.assertIn('[tracked=1 untracked=1: notes.md]', scan)
 
-        output = self.run_script('apply')
-        self.assertIn('reason=uncommitted-changes', output)
+        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertIn('reason=uncommitted-changes [tracked=1 untracked=1: notes.md]', output)
         self.assertTrue(path.exists())
         self.assertIn('feature/d', git(self.repo, 'branch', '--list', 'feature/d'))
+        self.assertTrue(self.remote_has('feature/d'))
+
+    def test_remote_only_keeps_remote_of_dirty_worktree(self):
+        path = self.add_worktree('feature/d', merged=True)
+        (path / 'work.txt').write_text('edited\n')
+        output = self.run_script('apply', '--remote-only', GH_OPEN_BRANCHES='')
+        self.assertNotIn('deleted-remote=feature/d', output)
+        self.assertTrue(self.remote_has('feature/d'))
+
+    def test_remote_default_branch_is_never_deleted(self):
+        git(self.repo, 'branch', 'live+1', 'main')
+        git(self.repo, 'push', '-q', 'origin', 'live+1')
+        git(self.repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/live+1')
+        self.add_worktree('feature/a', merged=True)
+        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertIn('deleted-remote=feature/a', output)
+        self.assertTrue(self.branch_exists('live+1'))
+        self.assertTrue(self.remote_has('live+1'))
+
+    def test_long_lived_branches_are_never_deleted(self):
+        names = ['staging', 'production', 'gh-pages', 'release/1.0', 'hotfix/x', 'support/1']
+        for name in names:
+            git(self.repo, 'branch', name, 'main')
+            git(self.repo, 'push', '-q', 'origin', name)
+        self.add_worktree('feature/a', merged=True)
+        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertIn('deleted-remote=feature/a', output)
+        for name in names:
+            self.assertTrue(self.branch_exists(name), name)
+            self.assertTrue(self.remote_has(name), name)
 
     def add_cherry_picked(self, branch='feature/c'):
         path = self.add_worktree(branch, merged=False)
@@ -945,11 +980,6 @@ class CleanReposTests(unittest.TestCase):
         self.run_script('apply', '--remove-equivalent', '--exclude', sha)
         self.assertTrue(det.exists())
 
-    def test_apply_output_has_no_hint(self):
-        self.add_worktree('feature/s', merged=False)
-        self.commit_on_main('work on feature/s (#39)', 'other.txt')
-        self.assertNotIn('likely-superseded-by', self.run_script('apply', '--remove-equivalent'))
-
     def test_deletions_only_worktree_is_labelled_and_still_protected(self):
         path = self.add_worktree('feature/d', merged=True)
         (path / 'work.txt').unlink()
@@ -1001,7 +1031,7 @@ class CleanReposTests(unittest.TestCase):
         self.assertIn('likely-superseded-by=#39', scan)
         output = self.run_script('apply')
         self.assertIn(f'keep-worktree={path} branch=feature/s reason=unmerged-worktree', output)
-        self.assertNotIn('likely-superseded-by', output)
+        self.assertIn('likely-superseded-by=#39', output)
         self.assert_worktree_kept(path, 'feature/s')
 
     def test_merged_pr_title_gives_the_hint(self):
@@ -1121,6 +1151,18 @@ class CleanReposTests(unittest.TestCase):
         self.assertIn(f'removed-worktree={path}', output)
         self.assertIn(f'deleted-handoff={plans} reason=branch-gone', output)
         self.assertFalse(plans.exists())
+
+    def test_plans_of_a_branch_only_on_origin_are_kept(self):
+        self.add_worktree('feature/pushed', merged=False)
+        git(self.repo, 'push', '-q', 'origin', 'feature/pushed')
+        git(self.repo, 'worktree', 'remove', str(self.repo / '.claude' / 'worktrees' / 'feature-pushed'))
+        git(self.repo, 'branch', '-D', 'feature/pushed')
+        plans = self.plans('repo-feature-pushed')
+        recap = self.handoff('repo-feature-pushed')
+        self.assertNotIn('stale-handoff', self.run_script('scan', GH_OPEN_BRANCHES=''))
+        self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertTrue(plans.exists())
+        self.assertTrue(recap.exists())
 
     def test_plans_of_live_or_excluded_branches_are_kept(self):
         self.add_worktree('feature/wip', merged=False)

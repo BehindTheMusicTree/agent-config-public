@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Scans (or cleans) merged branches and their worktrees across every git repo
-# found directly under a root directory (e.g. ~/git/*). `scan` and `apply`
-# share the exact same candidate-selection logic so what gets shown in `scan`
-# is exactly what `apply` acts on — re-derived fresh at apply time (fresh
-# fetch, fresh merge check) rather than passed back as a fragile branch list,
-# since state can drift in the time it takes a human to read the plan.
+# found directly under a root directory (e.g. ~/git/*). `apply` deletes only what
+# it proves safe, from a fresh fetch and merge check; `scan` is its dry run and
+# shares the exact same candidate-selection logic.
 # Every other worktree is still reported (unmerged-worktree) so the scan is a
 # full inventory, but nothing in that category is removed unless it is proven
 # equivalent to trunk (see --remove-equivalent).
+# Trunk, main, master, develop, the remote default branch and long-lived
+# deployment or release branches (staging, production, prod, gh-pages,
+# release/*, hotfix/*, support/*) are never deleted.
 #
 # A worktree where a claude or codex session runs (the agent, or an ancestor of a
 # process using the worktree, by argv path or cwd) is kept whole with its
@@ -496,7 +497,7 @@ show_agents() {
 }
 
 stop_worktree_processes() {
-  local path="$1" state kind pid started attempt
+  local path="$1" state kind pid started attempt killed
   local -a targets=()
   local -A term_start=()
   state="$(classify_worktree_processes "$path")"
@@ -509,8 +510,10 @@ stop_worktree_processes() {
   done <<< "$state"
   [[ ${#targets[@]} -gt 0 ]] || return 0
 
+  # Named before the kill: ps no longer knows a dead pid's command.
+  killed="$(show_processes "$state")"
   kill -TERM -- "${targets[@]}" 2>/dev/null || true
-  echo "repo=$name killed-processes=$path"
+  echo "repo=$name killed-processes=$path [${killed% }]"
   for attempt in 0 1 2 3 4 5; do
     if (( attempt > 0 )); then sleep 1; fi
     state="$(classify_worktree_processes "$path")"
@@ -698,7 +701,7 @@ worktree_equivalence_eligible() {
   # Long-lived branches sit at or behind trunk, so they would always look
   # "merged"; and a detached HEAD already contained in trunk has no work of its own.
   if [[ -n "$br" ]]; then
-    case "$br" in "$trunk"|main|master|develop|HEAD) return 1 ;; esac
+    [[ ! "$br" =~ ^($keep_re)$ ]] || return 1
     [[ "$br" != "${current_branch:-}" ]] || return 1
   fi
   if [[ -z "$br" ]] && git merge-base --is-ancestor "$ref" "origin/$trunk" 2>/dev/null; then
@@ -809,11 +812,8 @@ unmerged_worktree_summary() {
   if branch_fully_cherry_merged "$ref" || branch_adds_nothing_to_trunk "$ref"; then
     summary+=" content-on-trunk=yes"
   fi
-  # The hint walks trunk history per worktree and only informs a decision made from the scan.
-  if [[ "$mode" == scan ]]; then
-    hint="$(superseded_hint "$ref")"
-    [[ -z "$hint" ]] || summary+=" $hint"
-  fi
+  hint="$(superseded_hint "$ref")"
+  [[ -z "$hint" ]] || summary+=" $hint"
   echo "$summary"
 }
 
@@ -827,25 +827,30 @@ handoff_key() { printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-' | tr -s '-'
 # branch, so it is obsolete once the branch is gone. Plan directories
 # (agent-plans/<repo>-<branch>/) follow the same rules. Trunk and detached-HEAD
 # recaps have no branch lifecycle to follow, so age bounds them instead.
-# Arguments: branches apply is about to delete, treated as gone (scan's
-# prediction). Prints "<path>\t<reason>" per recap to remove.
+# A branch that exists only on origin (pushed, local copy deleted) is still live.
+# Arguments: refs apply is about to delete (heads/<b> or remotes/origin/<b>),
+# treated as gone (scan's prediction). Prints "<path>\t<reason>" per recap to
+# remove.
 stale_handoffs() {
   local common refs file stem rest c b is_protected is_live is_aged is_deleting
   local -a cands=()
-  local -A live=() protected=() trunks=() deleting=() deleting_names=()
+  local -A live=() protected=() trunks=() deleting=() deleting_refs=()
   common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
   # Without the branch list every recap would look orphaned.
-  refs="$(git for-each-ref --format='%(refname:lstrip=2)' refs/heads)" \
+  refs="$(git for-each-ref --format='%(refname:lstrip=1)' refs/heads refs/remotes/origin)" \
     || { echo "repo=$name warning: cannot list branches, handoff recaps kept" >&2; return 0; }
   for b in "$@"; do
     [[ -n "$b" ]] || continue
-    deleting_names["$b"]=1
-    deleting["$(handoff_key "$b")"]=1
+    deleting_refs["$b"]=1
+    b="${b#heads/}"
+    deleting["$(handoff_key "${b#remotes/origin/}")"]=1
   done
-  # Keys can collide (feature/x and feature-x): only the exact branches being
+  # Keys can collide (feature/x and feature-x): only the exact refs being
   # deleted leave the live set, so a surviving namesake keeps its recap.
   while IFS= read -r b; do
-    [[ -n "$b" && -z "${deleting_names[$b]:-}" ]] && live["$(handoff_key "$b")"]=1
+    [[ -n "$b" && "$b" != remotes/origin/HEAD && -z "${deleting_refs[$b]:-}" ]] || continue
+    b="${b#heads/}"
+    live["$(handoff_key "${b#remotes/origin/}")"]=1
   done <<< "$refs"
   for b in ${repo_excludes[@]+"${repo_excludes[@]}"}; do protected["$(handoff_key "$b")"]=1; done
   for b in "$trunk" main master develop; do trunks["$(handoff_key "$b")"]=1; done
@@ -976,16 +981,23 @@ for repo in "$git_root"/*/; do
   fi
 
   current_branch="$(git branch --show-current)"
+  # Deployment and release branches stay merged into trunk by design, and the
+  # remote default branch may differ from trunk: never delete them.
+  default_branch="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+  default_branch="${default_branch#origin/}"
+  # Matched as a regex below: escape it so an odd name stays literal.
+  default_branch="$(printf '%s' "$default_branch" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
+  keep_re="$trunk|main|master|develop|HEAD|staging|production|prod|gh-pages|release/.*|hotfix/.*|support/.*${default_branch:+|$default_branch}"
 
   # Use the full refname and strip refs/heads/ ourselves rather than
   # %(refname:short): a local branch whose name collides with a remote name
   # (e.g. a stray branch literally called "origin") gets disambiguated by
   # :short into "heads/origin", which git branch -d then rejects outright.
   mapfile -t local_candidates < <(git branch --merged "origin/$trunk" --format='%(refname)' \
-    | sed -n 's#^refs/heads/##p' | grep -vE "^($trunk|main|master|develop|HEAD|$current_branch)$" || true)
+    | sed -n 's#^refs/heads/##p' | grep -vE "^($keep_re|$current_branch)$" || true)
 
   mapfile -t remote_candidates < <(git branch -r --merged "origin/$trunk" --format='%(refname:short)' \
-    | sed -n 's#^origin/##p' | grep -vE "^($trunk|main|master|develop|HEAD)$" || true)
+    | sed -n 's#^origin/##p' | grep -vE "^($keep_re)$" || true)
 
   # Squash-merged PRs never land as an ancestor of trunk, so --merged above
   # misses them (common under GitHub flow). Cross-check via gh, best-effort —
@@ -1054,13 +1066,13 @@ for repo in "$git_root"/*/; do
   # develop" PR has headRefName=main — without this, that would let the
   # protected trunk names back into the candidate list.
   mapfile -t local_candidates < <(printf '%s\n' "${local_candidates[@]}" \
-    | grep -vE "^($trunk|main|master|develop|HEAD|$current_branch)$" | grep -v '^$' | sort -u || true)
+    | grep -vE "^($keep_re|$current_branch)$" | grep -v '^$' | sort -u || true)
   mapfile -t local_squash_verified < <(printf '%s\n' "${local_squash_verified[@]}" \
-    | grep -vE "^($trunk|main|master|develop|HEAD|$current_branch)$" | grep -v '^$' | sort -u || true)
+    | grep -vE "^($keep_re|$current_branch)$" | grep -v '^$' | sort -u || true)
   mapfile -t local_squash_unverified < <(printf '%s\n' "${local_squash_unverified[@]}" \
-    | grep -vE "^($trunk|main|master|develop|HEAD|$current_branch)$" | grep -v '^$' | sort -u || true)
+    | grep -vE "^($keep_re|$current_branch)$" | grep -v '^$' | sort -u || true)
   mapfile -t remote_candidates < <(printf '%s\n' "${remote_candidates[@]}" \
-    | grep -vE "^($trunk|main|master|develop|HEAD)$" | grep -v '^$' | sort -u || true)
+    | grep -vE "^($keep_re)$" | grep -v '^$' | sort -u || true)
 
   # A branch with an open PR is never cleanup material, even if an earlier PR under the same name merged.
   # Fail closed: if the lookup fails we cannot know which remote branches back an
@@ -1147,6 +1159,7 @@ for repo in "$git_root"/*/; do
   declare -A process_states=() late_protected=()
   active_branches=()
   protected_branches=()
+  remote_kept_branches=()
   for i in "${!worktree_branches[@]}"; do
     br="${worktree_branches[$i]}"
     path="${worktree_paths[$i]}"
@@ -1166,17 +1179,24 @@ for repo in "$git_root"/*/; do
       active_reasons+=("$reason")
       protected_branches+=("$br")
     elif ! $local_candidate; then
+      # Only its remote is a candidate (--remote-only, or local commits past the
+      # merged tip): uncommitted or new work there still needs that remote.
+      if [[ -n "$(git -C "$path" status --porcelain 2>/dev/null)" ]] || worktree_branch_is_new_empty "$br"; then
+        remote_kept_branches+=("$br")
+      fi
       continue
     elif [[ -n "$(git -C "$path" status --porcelain 2>/dev/null)" ]]; then
       dirty_worktrees+=("$path:$br")
       dirty_details+=("$(worktree_dirty_summary "$path")")
       dirty_reasons+=(uncommitted-changes)
       protected_branches+=("$br")
+      remote_kept_branches+=("$br")
     elif worktree_branch_is_new_empty "$br"; then
       if worktree_is_stale_empty "$br" "$path" "$state"; then
         stale_empty_worktrees+=("$path:$br")
       else
         new_empty_worktrees+=("$path:$br")
+        remote_kept_branches+=("$br")
       fi
       protected_branches+=("$br")
     fi
@@ -1268,10 +1288,12 @@ for repo in "$git_root"/*/; do
     done
   fi
 
-  if [[ ${#active_branches[@]} -gt 0 ]]; then
-    # Deleting the remote branch of a live session would break its next push.
+  # Deleting the remote branch of a live session would break its next push; a
+  # dirty or new-empty worktree still needs its remote to push its work.
+  remote_kept_branches+=(${active_branches[@]+"${active_branches[@]}"})
+  if [[ ${#remote_kept_branches[@]} -gt 0 ]]; then
     tmp=()
-    for b in "${kept_remote[@]}"; do contains "$b" "${active_branches[@]}" || tmp+=("$b"); done
+    for b in "${kept_remote[@]}"; do contains "$b" "${remote_kept_branches[@]}" || tmp+=("$b"); done
     kept_remote=("${tmp[@]}")
   fi
 
@@ -1280,9 +1302,11 @@ for repo in "$git_root"/*/; do
   handoff_removals=()
   handoff_reasons=()
   if ! $keep_handoffs && ! $remote_only; then
-    apply_deletes=("${kept_local[@]}" "${kept_local_squash_verified[@]}")
-    for wt in "${stale_empty_worktrees[@]}"; do apply_deletes+=("${wt##*:}"); done
-    $remove_equivalent && for b in "${equivalent_branches[@]}"; do [[ -n "$b" ]] && apply_deletes+=("$b"); done
+    apply_deletes=()
+    for b in "${kept_local[@]}" "${kept_local_squash_verified[@]}"; do apply_deletes+=("heads/$b"); done
+    for wt in "${stale_empty_worktrees[@]}"; do apply_deletes+=("heads/${wt##*:}"); done
+    $remove_equivalent && for b in "${equivalent_branches[@]}"; do [[ -n "$b" ]] && apply_deletes+=("heads/$b"); done
+    for b in "${kept_remote[@]}"; do apply_deletes+=("remotes/origin/$b"); done
     while IFS=$'\t' read -r f r; do
       handoff_removals+=("$f")
       handoff_reasons+=("$r")
@@ -1437,8 +1461,11 @@ for repo in "$git_root"/*/; do
     done
     for i in "${!dirty_worktrees[@]}"; do
       dw="${dirty_worktrees[$i]}"
-      echo "repo=$name skip-worktree=${dw%:*} branch=${dw##*:} reason=${dirty_reasons[$i]}"
+      echo "repo=$name skip-worktree=${dw%:*} branch=${dw##*:} reason=${dirty_reasons[$i]} [${dirty_details[$i]}]"
       skipped=$((skipped + 1))
+    done
+    for nw in "${new_empty_worktrees[@]}"; do
+      echo "repo=$name keep-worktree=${nw%:*} branch=${nw##*:} reason=new-empty"
     done
     for i in "${!unmerged_worktrees[@]}"; do
       uw="${unmerged_worktrees[$i]}"
