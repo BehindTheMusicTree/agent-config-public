@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # Scans (or cleans) merged branches and their worktrees across every git repo
-# found directly under a root directory (e.g. ~/git/*). `scan` and `apply`
-# share the exact same candidate-selection logic so what gets shown in `scan`
-# is exactly what `apply` acts on — re-derived fresh at apply time (fresh
-# fetch, fresh merge check) rather than passed back as a fragile branch list,
-# since state can drift in the time it takes a human to read the plan.
+# found directly under a root directory (e.g. ~/git/*). `apply` deletes only what
+# it proves safe, from a fresh fetch and merge check; `scan` is its dry run and
+# shares the exact same candidate-selection logic.
 # Every other worktree is still reported (unmerged-worktree) so the scan is a
 # full inventory, but nothing in that category is removed unless it is proven
 # equivalent to trunk (see --remove-equivalent).
@@ -809,11 +807,8 @@ unmerged_worktree_summary() {
   if branch_fully_cherry_merged "$ref" || branch_adds_nothing_to_trunk "$ref"; then
     summary+=" content-on-trunk=yes"
   fi
-  # The hint walks trunk history per worktree and only informs a decision made from the scan.
-  if [[ "$mode" == scan ]]; then
-    hint="$(superseded_hint "$ref")"
-    [[ -z "$hint" ]] || summary+=" $hint"
-  fi
+  hint="$(superseded_hint "$ref")"
+  [[ -z "$hint" ]] || summary+=" $hint"
   echo "$summary"
 }
 

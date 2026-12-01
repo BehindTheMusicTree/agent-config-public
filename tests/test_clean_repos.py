@@ -945,11 +945,6 @@ class CleanReposTests(unittest.TestCase):
         self.run_script('apply', '--remove-equivalent', '--exclude', sha)
         self.assertTrue(det.exists())
 
-    def test_apply_output_has_no_hint(self):
-        self.add_worktree('feature/s', merged=False)
-        self.commit_on_main('work on feature/s (#39)', 'other.txt')
-        self.assertNotIn('likely-superseded-by', self.run_script('apply', '--remove-equivalent'))
-
     def test_deletions_only_worktree_is_labelled_and_still_protected(self):
         path = self.add_worktree('feature/d', merged=True)
         (path / 'work.txt').unlink()
@@ -1001,7 +996,7 @@ class CleanReposTests(unittest.TestCase):
         self.assertIn('likely-superseded-by=#39', scan)
         output = self.run_script('apply')
         self.assertIn(f'keep-worktree={path} branch=feature/s reason=unmerged-worktree', output)
-        self.assertNotIn('likely-superseded-by', output)
+        self.assertIn('likely-superseded-by=#39', output)
         self.assert_worktree_kept(path, 'feature/s')
 
     def test_merged_pr_title_gives_the_hint(self):
