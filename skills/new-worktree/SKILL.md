@@ -21,6 +21,8 @@ Allow enough time for the command to finish — the dependency install can excee
 
 This does everything in one pass: detects the flow/trunk (Gitflow `develop` vs. GitHub `main`/`master`) unless a base ref was given, creates the worktree and branch at the client-specific `.<client>/worktrees/<slug>` directory, discovers and copies every gitignored `.env`-style file, offsets any `PORT`-style variable by a deterministic per-branch amount (skipping `_REMOTE_PORT` variables, which point at a fixed port on another machine), rewrites any cross-file `localhost:<port>` reference so it stays in sync with the offset (e.g. one app's `BACKEND_URL` pointing at another app's port), and installs dependencies with the detected package manager (pnpm, yarn, npm, bun, uv, poetry or pipenv from its lockfile, or a `.venv` for a bare `pyproject.toml`).
 
+It then starts the worktree's reaper (`worktree-reaper.sh ensure`), a detached process that removes the worktree, its branch and its compose projects once the branch is merged and no claude/codex session uses the worktree (`reaper=` line).
+
 It prints `key=value` lines, ending in `status=ok` or `status=blocked reason=<reason>`. Trust its output — it re-derives everything fresh each run, so there's no need to re-run individual git/perl commands by hand to double-check it.
 
 If `status=blocked`, stop and report the reason to the user rather than trying to work around it manually.
@@ -38,3 +40,4 @@ Keep this terse, built from the script's `key=value` output:
 4. Port variables reassigned and their new values, plus any cross-file references rewritten (or "no port variables found"). If the script printed any `stale_ref=` lines, list each one and say the copied value points at a dead port that differs from `.env.example` — offer to fix it, don't rewrite it yourself
 5. Whether dependencies were installed (with which package manager, or venv) — if `install_status=fail`, show the tail of `install_log` — and whether any extra documented setup steps were run
 6. If the script printed `dev_up_script=<path>` (not `none`), mention it as the next step to start dev servers, e.g. "To start dev servers: `<path>`" — don't run it yourself, this command only sets up the worktree. (Use `new-worktree-and-serve` instead when the user wants both done in one go.)
+7. Reaper: `reaper=started` / `already-running` means the worktree is removed automatically once its branch is merged and no session uses it; relay `reaper=failed reason=<r>` as a warning

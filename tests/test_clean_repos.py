@@ -9,7 +9,6 @@ import time
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'clean-repos.sh'
-WRAPPER = SCRIPT.with_name('cleanup-session.sh')
 
 FAKE_GH = """#!/usr/bin/env bash
 case "$1 $2" in
@@ -271,10 +270,8 @@ class CleanReposTests(unittest.TestCase):
         self.assertIn(f'removed-worktree={path}', result.stdout)
         self.assertFalse(path.exists())
 
-    def run_as_codex(self, path, mode, *flags, via_wrapper=True, cwd=None, git_root=None):
-        cmd = (
-            [str(WRAPPER), mode, '--no-docker'] if via_wrapper else [str(SCRIPT), mode, str(git_root or self.root)]
-        )
+    def run_as_codex(self, path, mode, *flags, cwd=None, git_root=None):
+        cmd = [str(SCRIPT), mode, str(git_root or self.root)]
         proc = subprocess.Popen(
             ['bash', '-c', '"$@"; result=$?; echo ancestor-returned; exit "$result"', str(path),
              str(self.agent_stub('codex')), '--cd', str(path), '--run', 'bash', '-c',
@@ -289,19 +286,17 @@ class CleanReposTests(unittest.TestCase):
         self.assertIn(f"{self.bin / 'codex'} --cd {path}", stdout)
         self.assertIn('caller-returned', stdout)
         self.assertIn('ancestor-returned', stdout)
-        if via_wrapper:
-            self.assertIn('skipped: --no-docker', stdout)
         return stdout
 
-    def test_wrapper_removes_caller_worktree_by_default(self):
+    def test_opt_in_removes_caller_worktree(self):
         branch = 'feature/caller'
         path = self.add_worktree(branch, merged=True)
         recap = self.handoff('repo-feature-caller')
         plans = self.plans('repo-feature-caller')
-        scan = self.run_as_codex(path, 'scan')
+        scan = self.run_as_codex(path, 'scan', '--remove-caller-worktree')
         self.assertNotIn('reason=caller-worktree', scan)
         self.assertTrue(path.exists())
-        output = self.run_as_codex(path, 'apply')
+        output = self.run_as_codex(path, 'apply', '--remove-caller-worktree')
         self.assertIn(f'removed-worktree={path}', output)
         self.assertFalse(path.exists())
         self.assertFalse(self.branch_exists(branch))
@@ -309,21 +304,14 @@ class CleanReposTests(unittest.TestCase):
         self.assertFalse(recap.exists())
         self.assertFalse(plans.exists())
 
-    def test_wrapper_rejects_conflicting_caller_flags(self):
-        result = subprocess.run(
-            [str(WRAPPER), 'scan', '--no-docker', '--keep-caller-worktree', '--remove-caller-worktree'],
-            cwd=self.repo, text=True, capture_output=True)
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn('reason=conflicting-caller-worktree-flags', result.stderr)
-
-    def test_wrapper_keeps_caller_worktree_on_request(self):
+    def test_caller_worktree_is_kept_by_default(self):
         branch = 'feature/caller'
         path = self.add_worktree(branch, merged=True)
         recap = self.handoff('repo-feature-caller')
         plans = self.plans('repo-feature-caller')
         other = self.add_worktree('feature/other', merged=True)
         for mode in ('scan', 'apply'):
-            output = self.run_as_codex(path, mode, '--keep-caller-worktree')
+            output = self.run_as_codex(path, mode)
             self.assertIn('caller-worktree', output)
             self.assertNotIn('running-processes', output)
             self.assertNotIn('stale-handoff', output)
@@ -332,12 +320,12 @@ class CleanReposTests(unittest.TestCase):
             self.assertTrue(self.remote_has(branch))
             self.assertTrue(recap.exists())
             self.assertTrue(plans.exists())
-        self.assertFalse(other.exists())
+        self.assertFalse(other.exists(), output)
 
     def test_caller_with_only_an_argv_match_keeps_remote(self):
         branch = 'feature/caller'
         path = self.add_worktree(branch, merged=True)
-        output = self.run_as_codex(path, 'apply', '--remote-only', via_wrapper=False, cwd=self.root)
+        output = self.run_as_codex(path, 'apply', '--remote-only', cwd=self.root)
         self.assertIn('reason=caller-worktree', output)
         self.assertTrue(self.remote_has(branch))
 
@@ -346,7 +334,7 @@ class CleanReposTests(unittest.TestCase):
         linked = self.add_worktree(branch, merged=True)
         git(self.repo, 'worktree', 'remove', str(linked))
         git(self.repo, 'switch', branch)
-        output = self.run_as_codex(self.repo, 'apply', '--remote-only', '--keep-caller-worktree')
+        output = self.run_as_codex(self.repo, 'apply', '--remote-only')
         self.assertIn('reason=caller-worktree', output)
         self.assertTrue(self.remote_has(branch))
 
@@ -362,7 +350,7 @@ class CleanReposTests(unittest.TestCase):
             exclude.write('.claude/\n')
         root_alias = self.root.with_name('git-alias')
         root_alias.symlink_to(self.root, target_is_directory=True)
-        output = self.run_as_codex(caller, 'apply', '--remote-only', via_wrapper=False, git_root=root_alias)
+        output = self.run_as_codex(caller, 'apply', '--remote-only', git_root=root_alias)
         self.assertIn(f'keep-worktree={caller} branch={caller_branch} reason=caller-worktree', output)
         self.assertIn(f'deleted-remote={primary_branch}', output)
         self.assertFalse(self.remote_has(primary_branch))
@@ -701,7 +689,7 @@ class CleanReposTests(unittest.TestCase):
             self.assertEqual(proc.stdout.readline().strip(), 'ready')
         return proc, marker
 
-    def test_wrapper_opt_in_signals_worker_but_preserves_caller_and_ancestors(self):
+    def test_opt_in_signals_worker_but_preserves_caller_and_ancestors(self):
         branch = 'feature/caller'
         path = self.add_worktree(branch, merged=True)
         worker, marker = self.start_term_worker(path)
@@ -1175,6 +1163,102 @@ class CleanReposTests(unittest.TestCase):
         self.assertTrue(orphan.exists())
         self.run_script('apply')
         self.assertFalse(orphan.exists())
+
+    def test_only_path_limits_cleanup_to_the_targeted_worktree(self):
+        target = self.add_worktree('feature/a', merged=True)
+        other = self.add_worktree('feature/b', merged=True)
+        git(self.repo, 'branch', 'feature/c')
+        git(self.repo, 'push', '-q', 'origin', 'feature/c')
+        recap = self.handoff('repo-feature-a')
+        orphan = self.handoff('repo-feature-gone')
+        trunk_recap = self.handoff('repo-main', days_old=30)
+        output = self.run_script('apply', '--only-path', str(target), GH_OPEN_BRANCHES='')
+        self.assertIn(f'removed-worktree={target}', output)
+        self.assertFalse(target.exists())
+        self.assertFalse(self.branch_exists('feature/a'))
+        self.assertFalse(self.remote_has('feature/a'))
+        self.assertFalse(recap.exists())
+        self.assertTrue(other.exists())
+        self.assertTrue(self.branch_exists('feature/b'))
+        self.assertTrue(self.remote_has('feature/b'))
+        self.assertTrue(self.branch_exists('feature/c'))
+        self.assertTrue(self.remote_has('feature/c'))
+        self.assertTrue(orphan.exists())
+        self.assertTrue(trunk_recap.exists())
+        self.assertNotIn(str(other), output)
+
+    def test_only_path_keeps_an_unremovable_target_with_its_reason(self):
+        unmerged = self.add_worktree('feature/open', merged=False)
+        output = self.run_script('apply', '--only-path', str(unmerged), GH_OPEN_BRANCHES='')
+        self.assertIn(f'keep-worktree={unmerged} branch=feature/open reason=unmerged-worktree', output)
+        dirty = self.add_worktree('feature/dirty', merged=True)
+        (dirty / 'notes.txt').write_text('draft\n')
+        output = self.run_script('apply', '--only-path', str(dirty), GH_OPEN_BRANCHES='')
+        self.assertIn(f'skip-worktree={dirty} branch=feature/dirty reason=uncommitted-changes', output)
+        busy = self.add_worktree('feature/busy', merged=True)
+        agent = self.start_agent('claude', busy)
+        output = self.run_script('apply', '--only-path', str(busy), GH_OPEN_BRANCHES='')
+        self.assertIn(f'keep-worktree={busy} branch=feature/busy reason=agent-session', output)
+        self.assertIsNone(agent.poll())
+        for path in (unmerged, dirty, busy):
+            self.assertTrue(path.exists())
+
+    def test_only_path_skips_repos_without_the_target(self):
+        other = self.root / 'other'
+        git(self.root, 'clone', '-q', str(self.origin), str(other))
+        target = self.add_worktree('feature/a', merged=True)
+        git(other, 'fetch', '-q')
+        git(other, 'branch', '-q', 'feature/a', 'origin/feature/a')
+        output = self.run_script('apply', '--only-path', str(target), GH_OPEN_BRANCHES='')
+        self.assertNotIn('repo=other', output)
+        self.assertTrue(bool(git(other, 'branch', '--list', 'feature/a').strip()))
+
+    def test_only_path_needs_an_absolute_path(self):
+        result = subprocess.run(
+            [shutil.which('bash'), str(SCRIPT), 'scan', str(self.root), '--only-path', 'relative/wt'],
+            env={**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}'}, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('--only-path needs an absolute path', result.stderr)
+
+    def reaper_marker(self, key, path, pid=None, gave_up=None):
+        marker = self.repo / '.git' / 'agent-worktree-reaper' / key
+        marker.mkdir(parents=True)
+        (marker / 'path').write_text(f'{path}\n')
+        if pid:
+            (marker / 'pid').write_text(f'{pid}\n')
+            lstart = subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], text=True, capture_output=True,
+                                    env={**os.environ, 'LC_ALL': 'C'}).stdout
+            (marker / 'lstart').write_text(lstart)
+        if gave_up:
+            (marker / 'gave-up').write_text(f'{gave_up}\n')
+        return marker
+
+    def test_reaper_markers_are_reported_and_orphans_removed(self):
+        open_wt = self.add_worktree('feature/open', merged=False)
+        dead = self.reaper_marker('dead', open_wt)
+        given_up = self.reaper_marker('gave', open_wt, gave_up='unmerged-worktree')
+        alive_proc = self.start_process(self.root)
+        alive = self.reaper_marker('alive', open_wt, pid=alive_proc.pid)
+        orphan = self.reaper_marker('orphan', self.repo / '.claude' / 'worktrees' / 'gone')
+        orphan_alive = self.reaper_marker('orphan-alive', self.repo / 'gone2', pid=alive_proc.pid)
+        scan = self.run_script('scan')
+        self.assertIn(f'stale-reaper-marker={orphan} (worktree gone: removed on apply)', scan)
+        self.assertTrue(orphan.exists())
+        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertIn(f'reaper-stale={open_wt} reason=runner-dead marker={dead}', output)
+        self.assertIn(f'reaper-stale={open_wt} reason=gave-up:unmerged-worktree marker={given_up}', output)
+        self.assertNotIn(f'marker={alive}', output)
+        self.assertIn(f'deleted-reaper-marker={orphan}', output)
+        self.assertFalse(orphan.exists())
+        self.assertTrue(orphan_alive.exists())
+        self.assertTrue(alive.exists())
+
+    def test_only_path_leaves_reaper_markers_alone(self):
+        target = self.add_worktree('feature/a', merged=True)
+        orphan = self.reaper_marker('orphan', self.repo / 'gone')
+        output = self.run_script('apply', '--only-path', str(target), GH_OPEN_BRANCHES='')
+        self.assertNotIn('reaper', output)
+        self.assertTrue(orphan.exists())
 
     def test_handoff_of_a_live_branch_is_kept(self):
         self.add_worktree('feature/wip', merged=False)
