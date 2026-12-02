@@ -53,9 +53,9 @@ The run/job log commands apply to GitHub Actions. For external checks, use the p
 
 ## Step 4 — Output format
 
-Keep this terse:
+Produce this report whenever the workflow ends, including when the PR merged during the loop or the session resumed from a handoff. Keep it terse:
 1. **PR URL** and selected intent/depth
-2. **Review findings** (creation or existing-PR inspection) — confirmed findings, then rejected ones with the reason, or "none"
+2. **Review findings** (creation or existing-PR inspection) — by outcome: fixed, rejected with the reason, awaiting decision with the question to the user, `pre-existing` with the proposed issue; or "none"
 3. **CI summary** — per iteration, which checks failed and what fix was pushed, or "all green from the start"
 4. **Code scanning** — blocking alerts fixed, non-blocking alerts fixed or reported, or "none" / "no code-scanning check"
 5. **Re-reviews** — per iteration, the delta reviewed and its findings, or the exemption and its reason, or "no fix pushed"

@@ -61,7 +61,7 @@ Use the template named by the JSON’s `pr_template` (`source`: `local` → read
 ## Deployment notes
 ## Post-deploy verification
 ```
-Test plan: commands run and results. Screenshots: UI changes only, before/after. Risk: intent and depth with the reason, plus breaking changes. How to revert: revert of the merge, flag, down migration or deployment rollback. Deployment notes: prerequisites before or during deployment (migrations, environment, deployment order, target branch under Gitflow). Post-deploy verification: what to observe after release or deployment, when, and the issue that tracks it.
+Test plan: commands run and results. Screenshots: UI changes only, before/after. Risk: intent and depth with the reason, breaking changes, and review findings left awaiting a decision or `pre-existing` with their proposed issues (or none). How to revert: revert of the merge, flag, down migration or deployment rollback. Deployment notes: prerequisites before or during deployment (migrations, environment, deployment order, target branch under Gitflow). Post-deploy verification: what to observe after release or deployment, when, and the issue that tracks it.
 
 Link the issues the branch works on, found in the task, branch name, commits and session, in the Issues section (Summary when the template has none). Use `Closes #N` (`Closes owner/repo#N` across repositories) only when merging fully meets the issue's closure criterion. Use `Refs #N` for a tracking parent, partial work, or a criterion that needs a release, deployment, publication or later run; name that check under the post-deploy section (Deployment notes when the template has none) and propose a follow-up issue for it, created only with approval. A closing keyword acts only on a PR targeting the default branch: for another target, such as a Gitflow hotfix to `main`, report that the issue must be closed by hand after merge.
 
@@ -92,7 +92,7 @@ Refresh the context after tests/docs, edits, or a base merge so the PR text desc
 
 ## Step 9a — Review the final state
 
-Invoke `$review` for the final code and integration state, passing the selected intent/depth, pinned range and applicable evidence. This skill's invocation is the user's explicit request for the fresh reviewer `review` uses; do not ask again. Reuse an existing review only when its range and relevant inputs still apply; disclose any unavailable independent-review capability. Fix every confirmed `introduced` finding, `important` or `minor`, before pushing, and review those fixes; leave one unfixed only for a design decision or out-of-scope fix, listed in the PR body with its reason and raised with the user. Propose an issue for each actionable `pre-existing` finding not already tracked; create it only with approval. Revisit changed hunks/interactions after post-review edits. Incorporate intent-specific evidence and limitations into the PR body. Do not duplicate a review just because this skill was called by another workflow. If a confirmed finding exposes a missing or outdated convention, or recurs in this PR, propose the policy's durable fix as in Step 4 and wait for approval.
+Invoke `$review` for the final code and integration state, passing the selected intent/depth, pinned range and applicable evidence. This skill's invocation is the user's explicit request for the fresh reviewer `review` uses; do not ask again. Reuse an existing review only when its range and relevant inputs still apply; disclose any unavailable independent-review capability. Settle every `introduced` finding as the policy's **Depth** section requires: fixed before pushing (and the fix reviewed), rejected with its evidence, or awaiting decision only when the fix needs a design decision or exceeds the authorized scope. Severity, the reviewer's impact assessment and an unverified premise do not exempt a finding: check the premise, then fix or reject. Raise a finding awaiting decision with the user as soon as it is known, and keep auto-merge off for it (Step 11). Propose an issue for each actionable `pre-existing` finding not already tracked; create it only with approval. Revisit changed hunks/interactions after post-review edits. Finalize the PR body from the settled state before Step 10: a body drafted while the reviewer ran is revised with the findings awaiting decision, the `pre-existing` findings, the final validation results, intent-specific evidence and limitations. Do not duplicate a review just because this skill was called by another workflow. If a confirmed finding exposes a missing or outdated convention, or recurs in this PR, propose the policy's durable fix as in Step 4 and wait for approval.
 
 ## Step 10 — Push and open
 
@@ -110,7 +110,7 @@ Read the PR back and verify its head SHA matches the reviewed/pushed commit befo
 
 ## Step 11 — Auto-merge
 
-Apply the policy's **Auto-merge** section to the actual PR, including an existing PR you updated. Refresh the method with `pr-context.py --pr <number> --intent <intent>`, reconcile any different armed method and verify the GitHub readback. Respect drafts and `--no-auto-merge`.
+Apply the policy's **Auto-merge** section to the actual PR, including an existing PR you updated. Refresh the method with `pr-context.py --pr <number> --intent <intent>`, reconcile any different armed method and verify the GitHub readback. Respect drafts and `--no-auto-merge`. Skip it, with the reason, while a finding awaits the user's decision.
 
 ## Output format
 
@@ -124,4 +124,4 @@ Don't print the body.
 7. Auto-merge: enabled (method) or skipped (reason)
 8. Issues: closed at merge, referenced, to close by hand, and proposed follow-ups
 9. Expected release: `vX.Y.Z` when `release_please` is `auto_merge` and the title type is releasable, otherwise none
-10. Intent/depth, review findings, validation evidence reused/run, and remaining limitations
+10. Intent/depth, review findings by outcome (fixed, rejected with the reason, awaiting decision with the question to the user, `pre-existing` with the proposed issue), validation evidence reused/run, and remaining limitations
