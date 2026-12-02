@@ -121,6 +121,20 @@ class WorktreeReaperTests(unittest.TestCase):
         self.assertFalse(git(self.repo, 'branch', '--list', 'feature/done').strip())
         self.assertFalse(git(self.repo, 'ls-remote', '--heads', 'origin', 'feature/done').strip())
 
+    def test_reaper_finds_a_worktree_listed_before_others(self):
+        path = self.add_worktree('feature/a-target', merged=False)
+        self.add_worktree('feature/b-other', merged=False)
+        # `| grep -q` membership checks under pipefail only matched the last listed worktree.
+        listed = [line[len('worktree '):] for line in git(self.repo, 'worktree', 'list', '--porcelain').splitlines()
+                  if line.startswith('worktree ')]
+        self.assertNotEqual(listed[-1], str(path))
+        marker = self.started(path, '--interval', '1')
+        self.wait_for(lambda: self.log_has(marker, 'kept reason=unmerged-worktree'), 'unmerged kept')
+        self.add_worktree('feature/c-later', merged=False)
+        self.wait_for(lambda: marker.exists() and (marker / 'log').read_text().count('kept reason=') >= 3,
+                      'runner still checking after a later worktree')
+        self.assertFalse(self.log_has(marker, 'done reason=gone'))
+
     def test_runner_gives_up_after_the_deadline(self):
         path = self.add_worktree('feature/open', merged=False)
         marker = self.started(path, '--max-days', '0')

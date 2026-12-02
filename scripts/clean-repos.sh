@@ -558,7 +558,8 @@ worktree_has_submodules() {
   local path="$1" gitdir
   gitdir="$(git -C "$path" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
   [[ -d "$gitdir/modules" ]] && return 0
-  git -C "$path" submodule status --recursive 2>/dev/null | grep -q '^[^-]'
+  # grep -q would SIGPIPE the writer, which pipefail reports as no match.
+  git -C "$path" submodule status --recursive 2>/dev/null | grep '^[^-]' >/dev/null
 }
 
 # rc 0: no submodule, or every one is proven free of local work. Otherwise rc 1
