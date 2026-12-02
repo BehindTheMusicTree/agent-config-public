@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 
@@ -17,6 +18,12 @@ def run(*args, cwd, env=None):
 
 
 class WorktreePathsTests(unittest.TestCase):
+    def setUp(self):
+        # These throwaway worktrees must not get a detached reaper each.
+        patcher = mock.patch.dict(os.environ, AGENT_WORKTREE_REAPER='off')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_creation_from_linked_worktree_and_collision(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / 'repo'
@@ -27,6 +34,7 @@ class WorktreePathsTests(unittest.TestCase):
             script = str(SCRIPTS / 'new-worktree-setup.sh')
             output = run(script, 'codex', 'feature/one', 'main', cwd=root)
             self.assertIn(f'worktree_path={root.resolve()}/.codex/worktrees/feature-one', output)
+            self.assertIn('reaper=disabled\n', output)
             linked = root / '.codex/worktrees/feature-one'
             output = run(script, 'claude', 'feature/two', 'main', cwd=linked)
             self.assertIn(f'worktree_path={root.resolve()}/.claude/worktrees/feature-two', output)
@@ -247,36 +255,64 @@ class WorktreePathsTests(unittest.TestCase):
                     self.assertEqual(calls.read_text().splitlines(),
                                      ['uv venv --seed .venv', 'pip -m pip install -e .[dev]'])
 
-    def test_cleanup_scans_both_locations_and_skips_shared_projects(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / 'repo'
-            root.mkdir()
-            run('git', 'init', '-q', cwd=root)
-            script_dir = Path(directory) / 'scripts'
-            script_dir.mkdir()
-            script = script_dir / 'cleanup-session.sh'
-            script.write_bytes((SCRIPTS / 'cleanup-session.sh').read_bytes())
-            script.chmod(0o755)
-            stub = script_dir / 'clean-repos.sh'
-            stub.write_text('#!/bin/sh\nexit 0\n')
-            stub.chmod(0o755)
-            docker = script_dir / 'docker'
-            docker.write_text('#!/bin/sh\nprintf "%s\n" "$*" >> "$DOCKER_LOG"\nif [ "$1" = ps ] && [ "$2" = -a ]; then\n'
-                              '  printf "feature-one\\t%s/.codex/worktrees/feature-one\\n" "$TEST_REPO"\n'
-                              '  printf "feature-two\\t%s/.claude/worktrees/feature-two\\n" "$TEST_REPO"\n'
-                              '  printf "shared\\t%s/.codex/worktrees/feature-one\\n" "$TEST_REPO"\n'
-                              'fi\n')
-            docker.chmod(0o755)
-            env = dict(os.environ, PATH=f'{script_dir}:{os.environ["PATH"]}', TEST_REPO=str(root.resolve()), DOCKER_LOG=str(Path(directory) / 'docker.log'))
-            output = run(str(script), 'scan', cwd=root, env=env)
-            self.assertIn('compose-project=feature-one dir=gone', output)
-            self.assertIn('compose-project=feature-two dir=gone', output)
-            self.assertIn('compose-project=shared skipped=shared', output)
-            (root / '.codex/worktrees/feature-one').mkdir(parents=True)
-            docker.write_text(docker.read_text().replace('feature-one\\n', 'feature-one/missing\\n'))
-            run(str(script), 'apply', cwd=root, env=env)
-            self.assertNotIn('compose -p feature-one down', (Path(directory) / 'docker.log').read_text())
+    def fake_docker(self, directory, ps_lines):
+        docker = Path(directory) / 'docker'
+        body = ''.join(f'  printf "%s\\t%s\\n" "{proj}" "{wd}"\n' for proj, wd in ps_lines)
+        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n'
+                          'if [ "$1" = ps ] && [ "$2" = -a ]; then\n' + body + 'fi\n'
+                          'case "$1 $3" in "compose broken"*) exit 1 ;; esac\n'
+                          'case "$1 $2" in *prune*) echo "Total reclaimed space: 0B" ;; esac\n')
+        docker.chmod(0o755)
+        log = Path(directory) / 'docker.log'
+        return dict(os.environ, PATH=f'{directory}:{os.environ["PATH"]}', DOCKER_LOG=str(log)), log
 
+    def test_worktree_compose_downs_only_the_worktrees_own_projects(self):
+        with tempfile.TemporaryDirectory() as directory:
+            wt = Path(directory).resolve() / 'repo/.claude/worktrees/Feature-One'
+            env, log = self.fake_docker(directory, [
+                ('feature-one', f'{wt}'),
+                ('feature-one-db', f'{wt}/infra'),
+                ('broken-feature-one', f'{wt}'),
+                ('shared', f'{wt}'),
+                ('feature-one-elsewhere', f'{wt}-copy'),
+            ])
+            output = run(str(SCRIPTS / 'worktree-compose.sh'), 'down', f'{wt}/', cwd=directory, env=env)
+            self.assertEqual(sorted(output.splitlines()), [
+                'compose-project=broken-feature-one down-failed',
+                'compose-project=feature-one downed',
+                'compose-project=feature-one-db downed',
+                'compose-project=shared skipped=shared',
+            ])
+            calls = log.read_text()
+            self.assertIn('compose -p feature-one down -v --remove-orphans', calls)
+            self.assertNotIn('compose -p shared', calls)
+            self.assertNotIn('prune', calls)
+            result = subprocess.run([str(SCRIPTS / 'worktree-compose.sh'), 'down', 'relative'],
+                                    env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+
+    def test_docker_cleanup_reports_orphans_and_prunes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env, log = self.fake_docker(directory, [
+                ('gone-project', f'{directory}/missing'),
+                ('live-project', directory),
+            ])
+            output = run(str(SCRIPTS / 'docker-cleanup.sh'), cwd=directory, env=env)
+            self.assertIn(f'orphan-compose-project=gone-project dir={directory}/missing', output)
+            self.assertNotIn('live-project', output)
+            for kind in ('containers', 'images', 'networks'):
+                self.assertIn(f'pruned-{kind}=Total reclaimed space: 0B', output)
+            self.assertNotIn('down', log.read_text())
+
+    def test_docker_scripts_skip_without_docker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, PATH='/usr/bin:/bin')
+            if shutil.which('docker', path=env['PATH']):
+                self.skipTest('docker installed in /usr/bin or /bin')
+            self.assertEqual(run(str(SCRIPTS / 'docker-cleanup.sh'), cwd=directory, env=env),
+                             'docker=skipped reason=docker-unavailable\n')
+            self.assertEqual(run(str(SCRIPTS / 'worktree-compose.sh'), 'down', directory, cwd=directory, env=env),
+                             'docker=skipped reason=docker-unavailable\n')
 
 if __name__ == '__main__':
     unittest.main()

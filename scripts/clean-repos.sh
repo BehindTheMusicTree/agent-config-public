@@ -25,6 +25,11 @@
 #                             worktree at this absolute path (and its branch);
 #                             a path is the only handle on a detached HEAD
 #   --only-repo <name>       limit to this repo (repeatable)
+#   --only-path <abs path>   limit to the linked worktree at this absolute path
+#                             (repeatable): only it, its branch (local and
+#                             remote) and that branch's recaps and plans are
+#                             candidates; repos without it are skipped, and
+#                             worktree reaper markers are left alone
 #   --exclude-repo <name>    skip this repo (repeatable)
 #   --local-only              skip remote branch deletion
 #   --remote-only              skip local branch deletion
@@ -69,6 +74,7 @@ remote_only=false
 excludes=()
 exclude_paths=()
 only_repos=()
+only_paths=()
 exclude_repos=()
 stale_empty_days=1
 handoff_days=7
@@ -105,6 +111,10 @@ while [[ $# -gt 0 ]]; do
       fi
       shift 2 ;;
     --only-repo) only_repos+=("$2"); shift 2 ;;
+    --only-path)
+      [[ "${2:-}" == /* ]] || { echo "--only-path needs an absolute path: ${2:-}" >&2; exit 1; }
+      only_paths+=("$(canonical_path "$2")")
+      shift 2 ;;
     --exclude-repo) exclude_repos+=("$2"); shift 2 ;;
     --local-only) local_only=true; shift ;;
     --remote-only) remote_only=true; shift ;;
@@ -833,9 +843,9 @@ handoff_key() { printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-' | tr -s '-'
 # treated as gone (scan's prediction). Prints "<path>\t<reason>" per recap to
 # remove.
 stale_handoffs() {
-  local common refs file stem full rest c b is_protected is_live is_aged is_deleting
+  local common refs file stem full rest c b is_protected is_live is_aged is_deleting is_targeted
   local -a cands=()
-  local -A live=() protected=() trunks=() deleting=() deleting_refs=()
+  local -A live=() protected=() trunks=() deleting=() deleting_refs=() targeted=()
   common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
   # Without the branch list every recap would look orphaned.
   refs="$(git for-each-ref --format='%(refname:lstrip=1)' refs/heads refs/remotes/origin)" \
@@ -855,6 +865,7 @@ stale_handoffs() {
   done <<< "$refs"
   for b in ${repo_excludes[@]+"${repo_excludes[@]}"}; do protected["$(handoff_key "$b")"]=1; done
   for b in "$trunk" main master develop; do trunks["$(handoff_key "$b")"]=1; done
+  for b in ${only_branches[@]+"${only_branches[@]}"}; do targeted["$(handoff_key "$b")"]=1; done
   while IFS= read -r -d '' file; do
     path_excluded "$file" && continue
     if [[ -d "$file" ]]; then
@@ -880,9 +891,10 @@ stale_handoffs() {
       rest="${rest#*-}"
       cands+=("$rest" "-$rest")
     done
-    is_protected=false; is_live=false; is_aged=false; is_deleting=false
+    is_protected=false; is_live=false; is_aged=false; is_deleting=false; is_targeted=false
     for c in "${cands[@]}"; do
       [[ -n "$c" ]] || continue
+      [[ -n "${targeted[$c]:-}" ]] && is_targeted=true
       [[ -n "${protected[$c]:-}" ]] && is_protected=true
       # Trunks never count as live; a live branch named detached-<hex> does.
       if [[ -n "${trunks[$c]:-}" ]]; then
@@ -898,6 +910,8 @@ stale_handoffs() {
     # a trunk (feature-main); trunk and detached recaps expire by age.
     $is_protected && continue
     $is_live && continue
+    # --only-path touches the recaps and plans of the targeted branches only.
+    [[ ${#only_paths[@]} -eq 0 ]] || $is_targeted || continue
     if $is_aged; then
       # A directory's own mtime ignores in-place edits of the files inside.
       if [[ -d "$file" ]]; then
@@ -947,6 +961,47 @@ read_worktrees() {
 
 }
 
+# worktree-reaper.sh keeps one marker directory per linked worktree it watches.
+# Its runner removes the marker when it is done; a dead runner (reboot, kill)
+# or one that gave up leaves it here. Markers of gone worktrees whose runner is
+# dead are removed on apply; the others are reported, never relaunched.
+reaper_markers() {
+  local common dir path pid lstart reason live listed
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+  [[ -d "$common/agent-worktree-reaper" ]] || return 0
+  listed="$(git worktree list --porcelain 2>/dev/null)" || return 0
+  listed="$(sed -n 's/^worktree //p' <<<"$listed")"
+  for dir in "$common"/agent-worktree-reaper/*/; do
+    [[ -d "$dir" ]] || continue
+    dir="${dir%/}"
+    path="$(cat "$dir/path" 2>/dev/null)" || path=""
+    pid="$(cat "$dir/pid" 2>/dev/null)" || pid=""
+    lstart="$(cat "$dir/lstart" 2>/dev/null)" || lstart=""
+    live=false
+    if [[ "$pid" =~ ^[1-9][0-9]*$ && -n "$lstart" ]] \
+       && [[ "$(LC_ALL=C ps -o lstart= -p "$pid" 2>/dev/null)" == "$lstart" ]]; then
+      live=true
+    fi
+    if [[ -z "$path" ]] || ! grep -qxF -- "$path" <<<"$listed"; then
+      $live && continue
+      if [[ "$mode" == scan ]]; then
+        echo "repo=$name stale-reaper-marker=$dir (worktree gone: removed on apply)"
+      elif rm -rf -- "$dir" 2>/dev/null; then
+        echo "repo=$name deleted-reaper-marker=$dir"
+      fi
+      continue
+    fi
+    if [[ -f "$dir/gave-up" ]]; then
+      reason="gave-up:$(tr -s '[:space:]' ' ' < "$dir/gave-up" | sed 's/ $//')"
+    elif ! $live; then
+      reason=runner-dead
+    else
+      continue
+    fi
+    echo "repo=$name reaper-stale=$path reason=$reason marker=$dir"
+  done
+}
+
 original_chain="$(startup_chain)" || original_chain=""
 
 scanned=0; with_candidates=0; clean=0; errors=0; unmerged_total=0; kept_unmerged=0
@@ -960,6 +1015,24 @@ for repo in "$git_root"/*/; do
 
   [[ ${#only_repos[@]} -gt 0 ]] && ! contains "$name" "${only_repos[@]}" && continue
   [[ ${#exclude_repos[@]} -gt 0 ]] && contains "$name" "${exclude_repos[@]}" && continue
+
+  only_branches=()
+  if [[ ${#only_paths[@]} -gt 0 ]]; then
+    cd "$repo"
+    read_worktrees || continue
+    has_target=false
+    for i in "${!worktree_paths[@]}"; do
+      [[ "${worktree_paths[$i]}" != "$main_worktree" ]] || continue
+      if contains "$(canonical_path "${worktree_paths[$i]}")" "${only_paths[@]}"; then
+        has_target=true
+        only_branches+=("${worktree_branches[$i]}")
+      fi
+    done
+    for p in ${detached_paths[@]+"${detached_paths[@]}"}; do
+      contains "$(canonical_path "$p")" "${only_paths[@]}" && has_target=true
+    done
+    $has_target || continue
+  fi
 
   scanned=$((scanned + 1))
   cd "$repo"
@@ -1123,7 +1196,26 @@ for repo in "$git_root"/*/; do
     continue
   fi
 
+  [[ ${#only_paths[@]} -gt 0 ]] || reaper_markers
+
   repo_excludes=("${excludes[@]}")
+  if [[ ${#only_paths[@]} -gt 0 ]]; then
+    # Everything outside the targeted worktrees is excluded, so the regular
+    # selection below only ever sees them and their branches.
+    for i in "${!worktree_paths[@]}"; do
+      contains "$(canonical_path "${worktree_paths[$i]}")" "${only_paths[@]}" \
+        || exclude_paths+=("$(canonical_path "${worktree_paths[$i]}")")
+    done
+    for p in ${detached_paths[@]+"${detached_paths[@]}"}; do
+      contains "$(canonical_path "$p")" "${only_paths[@]}" || exclude_paths+=("$(canonical_path "$p")")
+    done
+    while IFS= read -r b; do
+      [[ -n "$b" && "$b" != remotes/origin/HEAD ]] || continue
+      b="${b#heads/}"
+      b="${b#remotes/origin/}"
+      contains "$b" ${only_branches[@]+"${only_branches[@]}"} || repo_excludes+=("$b")
+    done < <(git for-each-ref --format='%(refname:lstrip=1)' refs/heads refs/remotes/origin)
+  fi
   for i in "${!worktree_paths[@]}"; do
     path_excluded "${worktree_paths[$i]}" && repo_excludes+=("${worktree_branches[$i]}")
   done

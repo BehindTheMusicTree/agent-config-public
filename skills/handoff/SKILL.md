@@ -62,7 +62,7 @@ while IFS= read -r l; do printf '%s\n' "${l//@@RECAP_PATH@@/"$f"}"; done > "$f" 
 AGENT_HANDOFF_EOF
 ```
 
-The path after `written:` is the one Step 5 uses. A recap of the same task is overwritten; another task's recap never is. The common git dir is shared by all worktrees, so the file never shows in `git status` and survives worktree removal. `clean-repos` and `cleanup-session` delete a recap once its branch is gone, and a trunk or detached-HEAD recap after 7 days, with or without a task suffix. Outside a git repository, or when the write fails, no file exists: say so and print the recap in Step 5, replacing `@@RECAP_PATH@@` with `(not written)`.
+The path after `written:` is the one Step 5 uses. A recap of the same task is overwritten; another task's recap never is. The common git dir is shared by all worktrees, so the file never shows in `git status` and survives worktree removal. `clean-repos` and the worktree reaper delete a recap once its branch is gone, and a trunk or detached-HEAD recap after 7 days, with or without a task suffix. Outside a git repository, or when the write fails, no file exists: say so and print the recap in Step 5, replacing `@@RECAP_PATH@@` with `(not written)`.
 
 ## Step 5 — Report
 

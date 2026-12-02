@@ -51,6 +51,10 @@ Reuse a downloaded log only for the same repository, head SHA, run, attempt, and
 
 The run/job log commands apply to GitHub Actions. For external checks, use the provider's linked diagnostics with the same bounded-output discipline; do not invent GitHub run or job IDs. The `CodeQL` check from GitHub code scanning is handled by the collector, not by provider links.
 
+## Task artifacts
+
+When the workflow ends, inventory this task's `.agent-tmp/` and read `.agent-tmp/external-artifacts.md` if present, reconciling it with the external paths used in the conversation. Preserve requested deliverables at their intended destination, delete the external artifacts this task owns that are no longer needed, and report anything retained with its path and reason. Plans under `<git-common-dir>/agent-plans/` are not artifacts to reconcile: they go with their branch. Do not remove the worktree from this session: its reaper (started by `new-worktree` or `refresh-worktree`) removes it, with its branch, plans and compose projects, once the branch is merged and no session uses it.
+
 ## Step 4 — Output format
 
 Produce this report whenever the workflow ends, including when the PR merged during the loop or the session resumed from a handoff. Keep it terse:
@@ -63,3 +67,4 @@ Produce this report whenever the workflow ends, including when the PR merged dur
 7. **Additional issues found** — things CI didn't catch, bullet list, or "none"
 8. **Auto-merge** — enabled, skipped (reason; say if an armed request was disabled), or already merged
 9. **Final state** — clean exit, or which cap was hit and what's still outstanding
+10. **Task artifacts** — deliverables preserved, external artifacts deleted, anything retained with its path and reason, or "none"
