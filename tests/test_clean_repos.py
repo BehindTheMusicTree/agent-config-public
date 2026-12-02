@@ -1215,6 +1215,26 @@ class CleanReposTests(unittest.TestCase):
         self.assertFalse(old.exists())
         self.assertFalse(legacy_old.exists())
 
+    def test_task_handoffs_follow_their_branch_rules(self):
+        self.add_worktree('feature/wip', merged=False)
+        trunk_recent = self.handoff('repo-develop.task-585', days_old=1)
+        trunk_old = self.handoff('repo-main.task-fix-login', days_old=8)
+        detached_old = self.handoff('repo-detached-abc1234.task-592', days_old=8)
+        live = self.handoff('repo-feature-wip.task-585', days_old=30)
+        gone = self.handoff('repo-feature-gone.task-585')
+        scan = self.run_script('scan')
+        self.assertNotIn(str(trunk_recent), scan)
+        self.assertNotIn(str(live), scan)
+        self.assertIn(f'{trunk_old} [older-than-7d]', scan)
+        self.assertIn(f'{detached_old} [older-than-7d]', scan)
+        self.assertIn(f'{gone} [branch-gone]', scan)
+        self.run_script('apply')
+        self.assertTrue(trunk_recent.exists())
+        self.assertTrue(live.exists())
+        self.assertFalse(trunk_old.exists())
+        self.assertFalse(detached_old.exists())
+        self.assertFalse(gone.exists())
+
     def test_excluded_handoff_path_and_branch_are_kept(self):
         by_path = self.handoff('repo-feature-gone')
         by_branch = self.handoff('repo-feature-other')
