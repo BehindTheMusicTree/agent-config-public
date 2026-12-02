@@ -121,7 +121,7 @@ Don't print the body.
 4. CLAUDE.md change, if any
 5. Tests/docs added, if any
 6. **PR URL**
-7. Auto-merge: enabled (method) or skipped (reason)
+7. Auto-merge: enabled (method) or skipped (reason; say if an armed request was disabled)
 8. Issues: closed at merge, referenced, to close by hand, and proposed follow-ups
 9. Expected release: `vX.Y.Z` when `release_please` is `auto_merge` and the title type is releasable, otherwise none
 10. Intent/depth, review findings by outcome (fixed, rejected with the reason, awaiting decision with the question to the user, `pre-existing` with the proposed issue), validation evidence reused/run, and remaining limitations

@@ -64,5 +64,5 @@ Produce this report whenever the workflow ends, including when the PR merged dur
 5. **Re-reviews** — per iteration, the delta reviewed and its findings, or the exemption and its reason, or "no fix pushed"
 6. **Mergeable state** — per iteration, `mergeable`/`mergeStateStatus` seen, and any conflicts resolved, or "mergeable from the start"
 7. **Additional issues found** — things CI didn't catch, bullet list, or "none"
-8. **Auto-merge** — enabled, skipped (reason), or already merged
+8. **Auto-merge** — enabled, skipped (reason; say if an armed request was disabled), or already merged
 9. **Final state** — clean exit, or which cap was hit and what's still outstanding
