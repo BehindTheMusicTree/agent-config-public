@@ -62,18 +62,17 @@ Never include secret values, tokens, passwords or credentials; reference secrets
 
 ```bash
 f='<branch path, or task path on an integration branch or detached HEAD>'
-if [ -e "$f" ] && ! head -n 1 "$f" | grep -qE 'task: <task>$'; then f='<task path>'; fi
-while IFS= read -r l; do printf '%s\n' "${l//@@RECAP_PATH@@/$f}"; done > "$f" <<'AGENT_HANDOFF_EOF'
+if [ -e "$f" ] && ! head -n 1 "$f" | grep -qE 'task: <task>[[:space:]]*$'; then f='<task path>'; fi
+while IFS= read -r l; do printf '%s\n' "${l//@@RECAP_PATH@@/"$f"}"; done > "$f" <<'AGENT_HANDOFF_EOF' && echo "written: $f"
 <recap>
 AGENT_HANDOFF_EOF
-echo "written: $f"
 ```
 
 The path after `written:` is the one Step 5 uses. A recap of the same task is overwritten; another task's recap never is. The common git dir is shared by all worktrees, so the file never shows in `git status` and survives worktree removal. `clean-repos` and `cleanup-session` delete a recap once its branch is gone, and a trunk or detached-HEAD recap after 7 days, with or without a task suffix. Outside a git repository, or when the write fails, no file exists: say so and print the recap in Step 5, replacing `@@RECAP_PATH@@` with `(not written)`.
 
 ## Step 5 — Report
 
-When the file was written, do not print the recap: the file already holds it, and printing would generate it a second time. Reply with only the instruction below, plus the note when it applies (after the block). A restart command (`/exit` or new-session branch) goes alone in a fenced `sh` block, on its own lines, so the user copies it in one selection; the `/clear` branch has no command and stays inline:
+When the file was written, do not print the recap: the file already holds it, and printing would generate it a second time. When the path after `written:` is a task path on a branch that is not an integration branch (the guard diverted it), first say in one line that another task's recap holds the branch path. Reply with only the instruction below, plus the note when it applies (after the block). A restart command (`/exit` or new-session branch) goes alone in a fenced `sh` block, on its own lines, so the user copies it in one selection; the `/clear` branch has no command and stays inline:
 
 - The target client is `claude`, the model flags are empty, and the `launch:` and `resume:` lines of Step 2 show the same non-empty path: "Run `/clear`, then send `@<absolute path of the file written in Step 4>`."
 - Otherwise: "Run `/exit`, then:" followed by the fenced block holding the launch command. `/clear` restarts this client in the launch directory with the current model, so it would keep the wrong client, project instructions or model; `/model` would also save the model as the default for new sessions.
