@@ -25,6 +25,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # A recovery dispatch runs on the head of main: validate the released commit, only once proven to belong to main.
+      - name: Check out the commit being released
+        env:
+          RELEASE_COMMIT: ${{ inputs.release-commit || github.sha }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo 'release-commit must be a full SHA' >&2; exit 1; }
+          git merge-base --is-ancestor "$RELEASE_COMMIT" "$GITHUB_SHA"
+          git checkout --detach "$RELEASE_COMMIT"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
