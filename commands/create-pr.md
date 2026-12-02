@@ -49,14 +49,18 @@ Refresh affected validation after a base merge.
 Use the template named by the JSON’s `pr_template` (`source`: `local` → read the path; `org` → `gh api -H "Accept: application/vnd.github.raw+json" repos/<owner>/.github/contents/<path>`, the part after the colon, because `gh pr create --body-file` bypasses GitHub’s automatic templates). For `none`, use the built-in one:
 ```
 ## Summary
+## Issues
 ## Changes
 ## Test plan
 ## Screenshots
 ## Risk
 ## How to revert
 ## Deployment notes
+## Post-deploy verification
 ```
-Test plan: commands run and results. Screenshots: UI changes only, before/after. Risk: intent and depth with the reason, plus breaking changes. How to revert: revert of the merge, flag, down migration or deployment rollback. Deployment notes: migrations, environment, deployment order, target branch under Gitflow.
+Test plan: commands run and results. Screenshots: UI changes only, before/after. Risk: intent and depth with the reason, plus breaking changes. How to revert: revert of the merge, flag, down migration or deployment rollback. Deployment notes: prerequisites before or during deployment (migrations, environment, deployment order, target branch under Gitflow). Post-deploy verification: what to observe after release or deployment, when, and the issue that tracks it.
+
+Link the issues the branch works on, found in the task, branch name, commits and session, in the Issues section (Summary when the template has none). Use `Closes #N` (`Closes owner/repo#N` across repositories) only when merging fully meets the issue's closure criterion. Use `Refs #N` for a tracking parent, partial work, or a criterion that needs a release, deployment, publication or later run; name that check under the post-deploy section (Deployment notes when the template has none) and propose a follow-up issue for it, created only with approval. A closing keyword acts only on a PR targeting the default branch: for another target, such as a Gitflow hotfix to `main`, report that the issue must be closed by hand after merge.
 
 Fill every section; mark N/A sections as such rather than deleting the heading.
 
@@ -115,5 +119,6 @@ Don't print the body.
 5. Tests/docs added, if any
 6. **PR URL**
 7. Auto-merge: enabled (method) or skipped (reason)
-8. Expected release: `vX.Y.Z` when `release_please` is `auto_merge` and the title type is releasable, otherwise none
-9. Intent/depth, review findings, validation evidence reused/run, and remaining limitations
+8. Issues: closed at merge, referenced, to close by hand, and proposed follow-ups
+9. Expected release: `vX.Y.Z` when `release_please` is `auto_merge` and the title type is releasable, otherwise none
+10. Intent/depth, review findings, validation evidence reused/run, and remaining limitations
