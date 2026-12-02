@@ -38,11 +38,11 @@ deadline 30 docker ps -a --format '{{.Label "com.docker.compose.project"}}\t{{.L
 
 # Compose lowercases the directory name it derives a project name from.
 slug="$(basename "$path" | tr '[:upper:]' '[:lower:]')"
-declare -A seen=()
+seen=$'\n'
 while IFS=$'\t' read -r proj dir; do
-  [[ -n "$proj" && -z "${seen[$proj]:-}" ]] || continue
+  [[ -n "$proj" && "$seen" != *$'\n'"$proj"$'\n'* ]] || continue
   [[ "$dir" == "$path" || "$dir" == "$path/"* ]] || continue
-  seen["$proj"]=1
+  seen+="$proj"$'\n'
   if [[ "$(tr '[:upper:]' '[:lower:]' <<<"$proj")" != *"$slug"* ]]; then
     echo "compose-project=$proj skipped=shared"
     continue

@@ -969,7 +969,8 @@ reaper_markers() {
   local common dir path pid lstart reason live listed
   common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
   [[ -d "$common/agent-worktree-reaper" ]] || return 0
-  listed="$(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')" || return 0
+  listed="$(git worktree list --porcelain 2>/dev/null)" || return 0
+  listed="$(sed -n 's/^worktree //p' <<<"$listed")"
   for dir in "$common"/agent-worktree-reaper/*/; do
     [[ -d "$dir" ]] || continue
     dir="${dir%/}"
