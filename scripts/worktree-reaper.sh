@@ -49,12 +49,15 @@ runner_alive() {
   [[ "$(LC_ALL=C ps -o lstart= -p "$pid" 2>/dev/null)" == "$lstart" ]]
 }
 
-# Linked worktree paths of the repository, physical spelling.
-listed_worktrees() {
-  local main="$1" line
-  git -C "$main" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | while IFS= read -r line; do
-    canonical_dir "$line"
-  done
+# Whether <path> (physical spelling) is a worktree of the repository. No
+# `| grep -q`: it exits on the first match, the writer gets SIGPIPE and
+# pipefail turns the match into a failure for every worktree but the last.
+worktree_listed() {
+  local main="$1" path="$2" line
+  while IFS= read -r line; do
+    [[ "$(canonical_dir "$line")" == "$path" ]] && return 0
+  done < <(git -C "$main" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+  return 1
 }
 
 ensure() {
@@ -80,7 +83,7 @@ ensure() {
   [[ -n "$main" ]] || { echo "reaper=failed reason=worktree-list-failed"; return 0; }
   main="$(canonical_dir "$main")"
   [[ "$path" != "$main" ]] || { echo "reaper=failed reason=main-checkout"; return 0; }
-  listed_worktrees "$main" | grep -qxF -- "$path" || { echo "reaper=failed reason=not-a-linked-worktree"; return 0; }
+  worktree_listed "$main" "$path" || { echo "reaper=failed reason=not-a-linked-worktree"; return 0; }
   branch="$(git -C "$path" branch --show-current 2>/dev/null)"
 
   rel="$path"
@@ -217,7 +220,7 @@ run() {
       log "done reason=repo-gone"
       return 0
     fi
-    if ! listed_worktrees "$main" | grep -qxF -- "$path"; then
+    if ! worktree_listed "$main" "$path"; then
       log "done reason=gone"
       rm -rf -- "$marker"
       return 0
