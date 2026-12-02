@@ -21,7 +21,10 @@ git -C <resume directory> branch --show-current
 git -C <resume directory> rev-parse --short HEAD
 git -C <resume directory> status --short
 git -C <resume directory> worktree list
+git -C <resume directory> symbolic-ref --short refs/remotes/origin/HEAD
 ```
+
+The last command prints `origin/<default branch>`; it may fail when `origin/HEAD` is unset, which only means there is no default branch to add to the integration branches of Step 4.
 
 `<repo>` is the name of the repository's main checkout: the last component of the first path printed by `git -C <resume directory> worktree list`.
 
@@ -36,7 +39,7 @@ The launch command starts the target client in the resume directory with the rec
 - `claude`: `cd '<resume directory>' && claude <model flags> '@<absolute path of the file written in Step 4>'`; the prompt argument expands the `@` reference like a typed message.
 - `codex`: `codex -C '<resume directory>' <model flags> '<instruction to read <absolute path of the file written in Step 4> and resume, in the recap language>'`; the prompt argument is sent as the first message.
 
-Start with a header line: date, `<repo>`, branch and short HEAD SHA from Step 2, the resume directory, the phase and the target client. Then, on the next line, the **Resume check**: if the working directory of the session reading the recap is not the resume directory, that session does nothing else and tells the user to restart with the launch command, preceded by `/exit` when the target client is `claude`. Then, on the next line, the **Reading rule**, in the recap language: never print a whole plan or source file over about 150 lines; locate what you need with `grep -n` and read only those line ranges; do not reread a file you already read or wrote; before editing a file listed under **Following**, read only the range you change; run tests with a quiet reporter or failures-only output. Then these sections:
+Start with a header line: date, `<repo>`, branch and short HEAD SHA from Step 2, the resume directory, the phase, the target client and last `task: <task>`. `<task>` identifies the task the recap continues: the GitHub issue number when the work has one (`585`), otherwise a kebab-case slug of at most 30 characters (`[a-z0-9-]`) naming the task; a session resumed from a recap keeps that recap's `<task>`. Inside the recap, write `@@RECAP_PATH@@` wherever the launch command names the recap file; Step 4 replaces it with the path actually written. Then, on the next line, the **Resume check**: if the working directory of the session reading the recap is not the resume directory, that session does nothing else and tells the user to restart with the launch command, preceded by `/exit` when the target client is `claude`. Then, on the next line, the **Reading rule**, in the recap language: never print a whole plan or source file over about 150 lines; locate what you need with `grep -n` and read only those line ranges; do not reread a file you already read or wrote; before editing a file listed under **Following**, read only the range you change; run tests with a quiet reporter or failures-only output. Then these sections:
 
 - **Context**: concise — the goal in one line, then only the decisions, constraints and facts the next session needs to continue (for example a chosen approach, a rejected alternative, or a pending release confirmation). Preserve the user's task scope, granted authorization and pending confirmations, including any approved release's repositories, version, scope and publication/deployment effects. Do not turn this workflow's read-only restriction into a constraint on resumed work. Distinguish state ("not committed yet", "no PR yet") from an explicit prohibition; do not invent restrictions or discard existing authorization.
 - **Following**: the core of the recap — the one task the next session handles, often a small part of a longer plan, specific enough to execute without rereading this session (files, commands, PR numbers, open questions for the user). A question owed to the user, such as a review finding awaiting a decision, an approval or a proposed issue, comes first, to ask before any other step, with what it blocks; for implementation, name the first file to write. List the files already written for this task with what the next session needs from each (exported symbols, signatures, the part left to change), so it edits them by line range instead of rereading them whole. It alone sets the phase and the model.
@@ -49,11 +52,21 @@ Never include secret values, tokens, passwords or credentials; reference secrets
 
 ## Step 4 — Save
 
-Write the recap to `agent-handoff-<repo>-<name>.md` inside the common git directory printed in Step 2, overwriting any previous recap for that name. Write it with one Bash heredoc (`cat > '<path>' <<'AGENT_HANDOFF_EOF'`), not a file-editing tool: such tools refuse to overwrite a file not read in this session, which would cost a failed call and a read of the old recap. `<name>` is the resume directory's branch; when `git branch --show-current` printed nothing, HEAD is detached and `<name>` is `detached-<short SHA>`. In both `<repo>` and `<name>`, replace every character outside `[A-Za-z0-9._-]` with `-`. Keep the absolute path for Step 5. One file per branch keeps parallel worktree sessions from overwriting each other. The common git dir is shared by all worktrees, so the file never shows in `git status` and survives worktree removal. `clean-repos` and `cleanup-session` delete it once its branch is gone, and a trunk or detached-HEAD recap after 7 days. Outside a git repository, or when the write fails, no file exists: say so and print the recap in Step 5.
+`<name>` is the resume directory's branch; when `git branch --show-current` printed nothing, HEAD is detached and `<name>` is `detached-<short SHA>`. In both `<repo>` and `<name>`, replace every character outside `[A-Za-z0-9._-]` with `-`. Inside the common git directory printed in Step 2, the branch path is `agent-handoff-<repo>-<name>.md` and the task path is `agent-handoff-<repo>-<name>.task-<task>.md`. Several sessions can share an integration branch (`main`, `master`, `develop`, or the branch printed by `symbolic-ref` in Step 2 without its `origin/`) or a detached HEAD, so there the recap goes to the task path. On any other branch git keeps the branch in a single worktree, so the recap goes to the branch path, unless that file already holds another task's recap: then it goes to the task path, and Step 5 says so. Write it with one Bash command applying that guard, not a file-editing tool: such tools refuse to overwrite a file not read in this session, which would cost a failed call and a read of the old recap.
+
+```bash
+f='<branch path, or task path on an integration branch or detached HEAD>'
+if [ -e "$f" ] && ! head -n 1 "$f" | grep -qE 'task: <task>[[:space:]]*$'; then f='<task path>'; fi
+while IFS= read -r l; do printf '%s\n' "${l//@@RECAP_PATH@@/"$f"}"; done > "$f" <<'AGENT_HANDOFF_EOF' && echo "written: $f"
+<recap>
+AGENT_HANDOFF_EOF
+```
+
+The path after `written:` is the one Step 5 uses. A recap of the same task is overwritten; another task's recap never is. The common git dir is shared by all worktrees, so the file never shows in `git status` and survives worktree removal. `clean-repos` and `cleanup-session` delete a recap once its branch is gone, and a trunk or detached-HEAD recap after 7 days, with or without a task suffix. Outside a git repository, or when the write fails, no file exists: say so and print the recap in Step 5, replacing `@@RECAP_PATH@@` with `(not written)`.
 
 ## Step 5 — Report
 
-When the file was written, do not print the recap: the file already holds it, and printing would generate it a second time. Reply with only the instruction below, plus the note when it applies (after the block). A restart command (`/exit` or new-session branch) goes alone in a fenced `sh` block, on its own lines, so the user copies it in one selection; the `/clear` branch has no command and stays inline:
+When the file was written, do not print the recap: the file already holds it, and printing would generate it a second time. When the path after `written:` is a task path on a branch that is not an integration branch (the guard diverted it), first say in one line that another task's recap holds the branch path. Reply with only the instruction below, plus the note when it applies (after the block). A restart command (`/exit` or new-session branch) goes alone in a fenced `sh` block, on its own lines, so the user copies it in one selection; the `/clear` branch has no command and stays inline:
 
 - "Start a new session with:" followed by the fenced block holding the launch command.
 
