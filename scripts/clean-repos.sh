@@ -822,7 +822,8 @@ unmerged_worktree_summary() {
 handoff_key() { printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-' | tr -s '-'; }
 
 # The handoff workflow writes one recap per branch to the common git dir as
-# agent-handoff-<repo>-<branch>.md (earlier versions: agent-handoff-<branch>.md),
+# agent-handoff-<repo>-<branch>[.task-<task>].md (earlier versions:
+# agent-handoff-<branch>.md),
 # with both names reduced to [A-Za-z0-9._-]. A recap only serves resuming its
 # branch, so it is obsolete once the branch is gone. Plan directories
 # (agent-plans/<repo>-<branch>/) follow the same rules. Trunk and detached-HEAD
@@ -832,7 +833,7 @@ handoff_key() { printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-' | tr -s '-'
 # treated as gone (scan's prediction). Prints "<path>\t<reason>" per recap to
 # remove.
 stale_handoffs() {
-  local common refs file stem rest c b is_protected is_live is_aged is_deleting
+  local common refs file stem full rest c b is_protected is_live is_aged is_deleting
   local -a cands=()
   local -A live=() protected=() trunks=() deleting=() deleting_refs=()
   common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
@@ -863,10 +864,17 @@ stale_handoffs() {
       stem="$(handoff_key "${stem%.md}")"
     fi
     [[ -n "$stem" ]] || continue
+    # A task suffix (<branch>.task-<task>) keeps sessions sharing a trunk or
+    # detached HEAD apart; the recap follows the branch lifecycle without it.
+    # The unstripped stem stays a candidate for branches named like that.
+    full="$stem"
+    stem="${stem%%.task-*}"
+    [[ -n "$stem" ]] || continue
     # The repo prefix is the directory name when the recap was written; a
     # renamed or symlinked repo leaves another prefix, and legacy names have
     # none. Every dash-separated suffix of the stem is a possible branch key.
     cands=("$stem")
+    [[ "$full" != "$stem" ]] && cands+=("$full")
     rest="$stem"
     while [[ "$rest" == *-* ]]; do
       rest="${rest#*-}"

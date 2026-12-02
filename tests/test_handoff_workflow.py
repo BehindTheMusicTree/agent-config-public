@@ -30,6 +30,14 @@ class HandoffWorkflowTests(unittest.TestCase):
                 self.assertIn('named by section or line range', text)
                 self.assertNotIn('only the plan files and docs', text)
 
+    def test_recap_is_keyed_by_task(self):
+        for path in ADAPTERS:
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                for phrase in ('.task-<task>.md', 'task: <task>', 'head -n 1', 'written:', '@@RECAP_PATH@@'):
+                    self.assertIn(phrase, text)
+                self.assertNotIn('overwriting any previous recap for that name', text)
+
 
 if __name__ == '__main__':
     unittest.main()
