@@ -248,6 +248,37 @@ class WorktreePathsTests(unittest.TestCase):
                     self.assertEqual(calls.read_text().splitlines(),
                                      ['uv venv --seed .venv', 'pip -m pip install -e .[dev]'])
 
+    def test_requirements_venv_prefers_dev_file(self):
+        for files, expected in (({'requirements.txt': ''}, 'requirements.txt'),
+                                ({'requirements.txt': '', 'requirements-dev.txt': ''}, 'requirements-dev.txt')):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / 'repo'
+                stubs = Path(directory) / 'bin'
+                root.mkdir()
+                stubs.mkdir()
+                calls = Path(directory) / 'calls'
+                (stubs / 'bash').symlink_to(shutil.which('bash'))
+                for name, content in files.items():
+                    (root / name).write_text(content)
+                run('git', 'init', '-q', '-b', 'main', cwd=root)
+                run('git', 'add', '.', cwd=root)
+                run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+                    'commit', '-q', '-m', 'initial', cwd=root)
+                uv = stubs / 'uv'
+                uv.write_text(
+                    f'#!/bin/sh\necho "uv $*" >> "{calls}"\nmkdir -p .venv/bin\n'
+                    f"printf '#!/bin/sh\\nif [ \"$1\" = --version ]; then echo Python 3.12.13; exit 0; fi\\n"
+                    f"echo \"pip $*\" >> \"{calls}\"\\n' > .venv/bin/python\n"
+                    'chmod +x .venv/bin/python\n'
+                )
+                uv.chmod(0o755)
+                env = {**os.environ, 'PATH': f'{stubs}:/usr/bin:/bin:/usr/sbin:/sbin'}
+                output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'feature/x', 'main',
+                             cwd=root, env=env)
+                self.assertIn('install_tool=venv\ninstall_status=ok\n', output)
+                self.assertEqual(calls.read_text().splitlines(),
+                                 ['uv venv --seed .venv', f'pip -m pip install -r {expected}'])
+
     def fake_docker(self, directory, ps_lines):
         docker = Path(directory) / 'docker'
         body = ''.join(f'  printf "%s\\t%s\\n" "{proj}" "{wd}"\n' for proj, wd in ps_lines)
