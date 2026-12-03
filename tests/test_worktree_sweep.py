@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -103,15 +104,26 @@ class WorktreeSweepTests(unittest.TestCase):
         self.assertTrue(self.branch_exists('feat/y'))
         self.assertTrue(self.branch_exists('feat/z'))
 
-    def test_recently_active_worktree_is_kept_silently(self):
+    def test_recently_active_worktree_is_kept_and_logged(self):
         path = self.merged_worktree('.claude/worktrees/feat-x')
-        self.assertEqual(self.sweep(min_idle='60'), '')
+        output = self.sweep(min_idle='60')
+        self.assertIn(f'keep-worktree={path} branch=feat/x reason=recent', output)
+        self.assertTrue(path.exists())
+
+    def test_unmerged_worktree_is_kept_silently(self):
+        path = self.repo / '.claude/worktrees/feat-wip'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'feat/wip', str(path), 'main')
+        (path / 'work.txt').write_text('wip\n')
+        git(path, 'add', '.')
+        git(path, 'commit', '-q', '-m', 'wip')
+        self.assertEqual(self.sweep(), '')
         self.assertTrue(path.exists())
 
     def test_worktree_of_a_running_agent_is_kept(self):
         path = self.merged_worktree('.claude/worktrees/feat-x')
         agent = self.start(str(self.stub('claude', '#!/usr/bin/env bash\nsleep 300; true\n')), cwd=path)
-        self.sweep()
+        output = self.sweep()
+        self.assertRegex(output, f'keep-worktree={re.escape(str(path))} branch=feat/x reason=agent-session')
         self.assertIsNone(agent.poll())
         self.assertTrue(path.exists())
 
