@@ -103,15 +103,18 @@ class WorktreeSweepTests(unittest.TestCase):
         self.assertTrue(self.branch_exists('feat/y'))
         self.assertTrue(self.branch_exists('feat/z'))
 
-    def test_recently_active_worktree_is_kept_silently(self):
+    def test_recently_active_worktree_is_kept_and_logged(self):
         path = self.merged_worktree('.claude/worktrees/feat-x')
-        self.assertEqual(self.sweep(min_idle='60'), '')
+        output = self.sweep(min_idle='60')
+        self.assertIn(f'keep-worktree={path} branch=feat/x reason=recent', output)
         self.assertTrue(path.exists())
 
     def test_worktree_of_a_running_agent_is_kept(self):
         path = self.merged_worktree('.claude/worktrees/feat-x')
         agent = self.start(str(self.stub('claude', '#!/usr/bin/env bash\nsleep 300; true\n')), cwd=path)
-        self.sweep()
+        output = self.sweep()
+        self.assertIn(f'keep-worktree={path}', output)
+        self.assertIn('reason=agent-session', output)
         self.assertIsNone(agent.poll())
         self.assertTrue(path.exists())
 
