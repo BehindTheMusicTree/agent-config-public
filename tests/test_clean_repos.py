@@ -1220,45 +1220,32 @@ class CleanReposTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('--only-path needs an absolute path', result.stderr)
 
-    def reaper_marker(self, key, path, pid=None, gave_up=None):
-        marker = self.repo / '.git' / 'agent-worktree-reaper' / key
-        marker.mkdir(parents=True)
-        (marker / 'path').write_text(f'{path}\n')
-        if pid:
-            (marker / 'pid').write_text(f'{pid}\n')
-            lstart = subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], text=True, capture_output=True,
-                                    env={**os.environ, 'LC_ALL': 'C'}).stdout
-            (marker / 'lstart').write_text(lstart)
-        if gave_up:
-            (marker / 'gave-up').write_text(f'{gave_up}\n')
-        return marker
+    def test_min_idle_minutes_keeps_a_just_created_merged_worktree(self):
+        path = self.add_worktree('feature/a', merged=True)
+        output = self.run_script('apply', '--min-idle-minutes', '60', GH_OPEN_BRANCHES='')
+        self.assertIn(f'keep-worktree={path} branch=feature/a reason=recent', output)
+        self.assertTrue(path.exists())
+        self.assertTrue(self.branch_exists('feature/a'))
+        self.assertTrue(self.remote_has('feature/a'))
+        scan = self.run_script('scan', '--min-idle-minutes', '060')
+        self.assertIn(f'recent (active within 60m, worktree and branch kept): {path}:feature/a', scan)
 
-    def test_reaper_markers_are_reported_and_orphans_removed(self):
-        open_wt = self.add_worktree('feature/open', merged=False)
-        dead = self.reaper_marker('dead', open_wt)
-        given_up = self.reaper_marker('gave', open_wt, gave_up='unmerged-worktree')
-        alive_proc = self.start_process(self.root)
-        alive = self.reaper_marker('alive', open_wt, pid=alive_proc.pid)
-        orphan = self.reaper_marker('orphan', self.repo / '.claude' / 'worktrees' / 'gone')
-        orphan_alive = self.reaper_marker('orphan-alive', self.repo / 'gone2', pid=alive_proc.pid)
-        scan = self.run_script('scan')
-        self.assertIn(f'stale-reaper-marker={orphan} (worktree gone: removed on apply)', scan)
-        self.assertTrue(orphan.exists())
+    def test_without_min_idle_minutes_a_just_created_merged_worktree_is_removed(self):
+        path = self.add_worktree('feature/a', merged=True)
         output = self.run_script('apply', GH_OPEN_BRANCHES='')
-        self.assertIn(f'reaper-stale={open_wt} reason=runner-dead marker={dead}', output)
-        self.assertIn(f'reaper-stale={open_wt} reason=gave-up:unmerged-worktree marker={given_up}', output)
-        self.assertNotIn(f'marker={alive}', output)
-        self.assertIn(f'deleted-reaper-marker={orphan}', output)
-        self.assertFalse(orphan.exists())
-        self.assertTrue(orphan_alive.exists())
-        self.assertTrue(alive.exists())
+        self.assertIn(f'removed-worktree={path}', output)
+        self.assertFalse(path.exists())
 
-    def test_only_path_leaves_reaper_markers_alone(self):
-        target = self.add_worktree('feature/a', merged=True)
-        orphan = self.reaper_marker('orphan', self.repo / 'gone')
-        output = self.run_script('apply', '--only-path', str(target), GH_OPEN_BRANCHES='')
-        self.assertNotIn('reaper', output)
-        self.assertTrue(orphan.exists())
+    def test_min_idle_minutes_rejects_an_invalid_value(self):
+        result = subprocess.run(
+            [shutil.which('bash'), str(SCRIPT), 'scan', str(self.root), '--min-idle-minutes', '-1'],
+            env={**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}'}, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('--min-idle-minutes needs a non-negative integer', result.stderr)
+
+    def test_keeps_worktree_referenced_with_an_at_sign_by_an_agent(self):
+        path = self.add_worktree('feature/a', merged=True)
+        self.assert_session_kept(path, 'feature/a', self.start_agent('claude', self.root, f'@{path}/work.txt'))
 
     def test_handoff_of_a_live_branch_is_kept(self):
         self.add_worktree('feature/wip', merged=False)

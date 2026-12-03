@@ -41,4 +41,3 @@ Keep this terse, built from both scripts' `key=value` output:
 2. Count of env files copied, port variables reassigned, cross-file references rewritten. Relay any `stale_ref=` lines (dead localhost port differing from `.env.example`) as a warning
 3. Whether dependencies were installed (with which package manager)
 4. Dev server result: URLs if `status=ok`, or the blocked/error reason and log tail if not (including `status=needs-decision` — relay the shared-API choice to the user rather than guessing `--own-api`/`--shared-api`)
-5. Reaper: the `reaper=` line, as in `new-worktree`

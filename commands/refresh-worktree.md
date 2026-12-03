@@ -66,14 +66,6 @@ git branch --show-current && git status --short && git log -1 --oneline
 
 Always `-d`, never `-D`. If `-d` refuses, stop and re-run the precheck.
 
-Then hand the worktree to the reaper, which removes it once the new branch is merged and no session uses it any more:
-
-```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/worktree-reaper.sh" ensure "$(pwd -P)"
-```
-
-It prints one `reaper=` line. `reaper=failed reason=<r>` does not block the refresh: report it.
-
 ## Step 9 — Detect how the project is served
 
 First match wins:
@@ -126,4 +118,3 @@ Use the ports actually chosen in Step 10. A server that fails to start → show 
 5. Worktree directory untouched (no `git worktree remove`/`add`)
 6. Serve command(s)
 7. Live URL(s), one per line, flagging any non-default port
-8. Reaper: the `reaper=` line

@@ -53,7 +53,7 @@ The run/job log commands apply to GitHub Actions. For external checks, use the p
 
 ## Task artifacts
 
-When the workflow ends, inventory this task's `.agent-tmp/` and read `.agent-tmp/external-artifacts.md` if present, reconciling it with the external paths used in the conversation. Preserve requested deliverables at their intended destination, delete the external artifacts this task owns that are no longer needed, and report anything retained with its path and reason. Plans under `<git-common-dir>/agent-plans/` are not artifacts to reconcile: they go with their branch. Do not remove the worktree from this session: its reaper (started by `new-worktree` or `refresh-worktree`) removes it, with its branch, plans and compose projects, once the branch is merged and no session uses it.
+When the workflow ends, inventory this task's `.agent-tmp/` and read `.agent-tmp/external-artifacts.md` if present, reconciling it with the external paths used in the conversation. Preserve requested deliverables at their intended destination, delete the external artifacts this task owns that are no longer needed, and report anything retained with its path and reason. Plans under `<git-common-dir>/agent-plans/` are not artifacts to reconcile: they go with their branch. Do not remove the worktree from this session: the worktree reaper job removes it, with its branch, plans and compose projects, once the branch is merged and no session uses it.
 
 ## Step 4 — Output format
 

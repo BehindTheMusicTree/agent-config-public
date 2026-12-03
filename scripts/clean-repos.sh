@@ -28,8 +28,7 @@
 #   --only-path <abs path>   limit to the linked worktree at this absolute path
 #                             (repeatable): only it, its branch (local and
 #                             remote) and that branch's recaps and plans are
-#                             candidates; repos without it are skipped, and
-#                             worktree reaper markers are left alone
+#                             candidates; repos without it are skipped
 #   --exclude-repo <name>    skip this repo (repeatable)
 #   --local-only              skip remote branch deletion
 #   --remote-only              skip local branch deletion
@@ -41,6 +40,8 @@
 #                             branch's recap goes when the branch is gone
 #   --keep-handoffs           never remove handoff recaps
 #   --remove-caller-worktree  allow merged cleanup of the caller's worktree
+#   --min-idle-minutes <n>    keep worktrees created, checked out, reset or
+#                             committed to within the last n minutes (default 0)
 #   --remove-equivalent       apply only: also remove worktrees whose content is
 #                             already on trunk (every commit cherry-merged, or a
 #                             merge into trunk changes nothing) when they are
@@ -78,6 +79,7 @@ only_paths=()
 exclude_repos=()
 stale_empty_days=1
 handoff_days=7
+min_idle_minutes=0
 keep_handoffs=false
 remove_equivalent=false
 remove_caller_worktree=false
@@ -120,6 +122,7 @@ while [[ $# -gt 0 ]]; do
     --remote-only) remote_only=true; shift ;;
     --stale-empty-days) stale_empty_days="$2"; shift 2 ;;
     --handoff-days) handoff_days="$2"; shift 2 ;;
+    --min-idle-minutes) min_idle_minutes="$2"; shift 2 ;;
     --keep-handoffs) keep_handoffs=true; shift ;;
     --remove-equivalent) remove_equivalent=true; shift ;;
     --remove-caller-worktree) remove_caller_worktree=true; shift ;;
@@ -129,9 +132,11 @@ done
 
 [[ "$stale_empty_days" =~ ^[0-9]+$ ]] || { echo "--stale-empty-days needs a non-negative integer: $stale_empty_days" >&2; exit 1; }
 [[ "$handoff_days" =~ ^[0-9]+$ ]] || { echo "--handoff-days needs a non-negative integer: $handoff_days" >&2; exit 1; }
+[[ "$min_idle_minutes" =~ ^[0-9]+$ ]] || { echo "--min-idle-minutes needs a non-negative integer: $min_idle_minutes" >&2; exit 1; }
 # A leading zero would make Bash arithmetic read the value as octal.
 stale_empty_days=$((10#$stale_empty_days))
 handoff_days=$((10#$handoff_days))
+min_idle_minutes=$((10#$min_idle_minutes))
 
 contains() {
   local needle="$1"; shift
@@ -239,6 +244,21 @@ worktree_is_stale_empty() {
   worktree_is_idle "$path" "$3"
 }
 
+# Last checkout, reset or commit in the worktree, or its creation: a session
+# may have just set it up (a reset onto trunk looks merged).
+worktree_recently_active() {
+  local path="$1" newest=0 t
+  (( min_idle_minutes > 0 )) || return 1
+  t="$(git -C "$path" reflog show -n1 --date=unix --format=%gd HEAD 2>/dev/null)" || t=""
+  t="${t##*@\{}"; t="${t%\}}"
+  [[ "$t" =~ ^[0-9]+$ ]] && (( t > newest )) && newest=$t
+  # GNU form first: GNU `stat -f` describes the file system and still prints.
+  t="$(stat -c %Y "$path/.git" 2>/dev/null || stat -f %m "$path/.git" 2>/dev/null)" || t=""
+  [[ "$t" =~ ^[0-9]+$ ]] && (( t > newest )) && newest=$t
+  (( newest == 0 )) && return 0 # unknown: keep
+  (( $(date +%s) - newest < min_idle_minutes * 60 ))
+}
+
 # Nothing uses the worktree: no process mentions its path and none holds a file
 # or cwd in it. Fail closed when lsof is unavailable or reports errors, since an
 # in-use worktree would otherwise look idle.
@@ -312,7 +332,7 @@ classify_process_snapshot() {
       while ((i = index(line, p)) > 0) {
         if (i > 1) before = substr(line, i - 1, 1)
         after = substr(line, i + length(p), 1)
-        if ((before == "" || index(" =:\"" q, before) > 0) &&
+        if ((before == "" || index(" =:@\"" q, before) > 0) &&
             path_end(after) && !in_nested_arg(substr(line, i))) return 1
         before = substr(line, i, 1)
         line = substr(line, i + 1)
@@ -962,47 +982,6 @@ read_worktrees() {
 
 }
 
-# worktree-reaper.sh keeps one marker directory per linked worktree it watches.
-# Its runner removes the marker when it is done; a dead runner (reboot, kill)
-# or one that gave up leaves it here. Markers of gone worktrees whose runner is
-# dead are removed on apply; the others are reported, never relaunched.
-reaper_markers() {
-  local common dir path pid lstart reason live listed
-  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
-  [[ -d "$common/agent-worktree-reaper" ]] || return 0
-  listed="$(git worktree list --porcelain 2>/dev/null)" || return 0
-  listed="$(sed -n 's/^worktree //p' <<<"$listed")"
-  for dir in "$common"/agent-worktree-reaper/*/; do
-    [[ -d "$dir" ]] || continue
-    dir="${dir%/}"
-    path="$(cat "$dir/path" 2>/dev/null)" || path=""
-    pid="$(cat "$dir/pid" 2>/dev/null)" || pid=""
-    lstart="$(cat "$dir/lstart" 2>/dev/null)" || lstart=""
-    live=false
-    if [[ "$pid" =~ ^[1-9][0-9]*$ && -n "$lstart" ]] \
-       && [[ "$(LC_ALL=C ps -o lstart= -p "$pid" 2>/dev/null)" == "$lstart" ]]; then
-      live=true
-    fi
-    if [[ -z "$path" ]] || ! grep -qxF -- "$path" <<<"$listed"; then
-      $live && continue
-      if [[ "$mode" == scan ]]; then
-        echo "repo=$name stale-reaper-marker=$dir (worktree gone: removed on apply)"
-      elif rm -rf -- "$dir" 2>/dev/null; then
-        echo "repo=$name deleted-reaper-marker=$dir"
-      fi
-      continue
-    fi
-    if [[ -f "$dir/gave-up" ]]; then
-      reason="gave-up:$(tr -s '[:space:]' ' ' < "$dir/gave-up" | sed 's/ $//')"
-    elif ! $live; then
-      reason=runner-dead
-    else
-      continue
-    fi
-    echo "repo=$name reaper-stale=$path reason=$reason marker=$dir"
-  done
-}
-
 original_chain="$(startup_chain)" || original_chain=""
 
 scanned=0; with_candidates=0; clean=0; errors=0; unmerged_total=0; kept_unmerged=0
@@ -1197,8 +1176,6 @@ for repo in "$git_root"/*/; do
     continue
   fi
 
-  [[ ${#only_paths[@]} -gt 0 ]] || reaper_markers
-
   repo_excludes=("${excludes[@]}")
   if [[ ${#only_paths[@]} -gt 0 ]]; then
     # Everything outside the targeted worktrees is excluded, so the regular
@@ -1273,6 +1250,7 @@ for repo in "$git_root"/*/; do
     state="$(classify_worktree_processes "$path")"
     process_states["$path"]="$state"
     reason="$(process_keep_reason "$state")"
+    [[ -z "$reason" ]] && worktree_recently_active "$path" && reason=recent
     if [[ -n "$reason" ]]; then
       active_worktrees+=("$path:$br")
       active_branches+=("$br")
@@ -1342,7 +1320,7 @@ for repo in "$git_root"/*/; do
       contains "$path:$br" "${new_empty_worktrees[@]}" && continue
       contains "$path:$br" "${stale_empty_worktrees[@]}" && continue
       contains "$path:$br" "${active_worktrees[@]}" && continue
-      if worktree_equivalence_eligible "$path" "refs/heads/$br" "$br"; then
+      if ! worktree_recently_active "$path" && worktree_equivalence_eligible "$path" "refs/heads/$br" "$br"; then
         state="$(classify_worktree_processes "$path")"
         if [[ "$state" == process-churn ]]; then
           active_worktrees+=("$path:$br")
@@ -1376,7 +1354,7 @@ for repo in "$git_root"/*/; do
         active_reasons+=("$reason")
         continue
       fi
-      if worktree_equivalence_eligible "$path" "$sha" "" && worktree_is_idle "$path" "$state"; then
+      if ! worktree_recently_active "$path" && worktree_equivalence_eligible "$path" "$sha" "" && worktree_is_idle "$path" "$state"; then
         equivalent_worktrees+=("$path:(detached ${sha:0:7})")
         equivalent_branches+=("")
         equivalent_refs+=("$sha")
@@ -1448,6 +1426,7 @@ for repo in "$git_root"/*/; do
       case "${active_reasons[$i]}" in
         caller-worktree) echo "  caller-worktree (caller uses it, worktree and branch kept): ${active_worktrees[$i]}" ;;
         process-churn) echo "  process-churn (cwd observation incomplete, worktree and branch kept): ${active_worktrees[$i]}" ;;
+        recent) echo "  recent (active within ${min_idle_minutes}m, worktree and branch kept): ${active_worktrees[$i]}" ;;
         agent-session) echo "  agent-session (worktree and branch kept): ${active_worktrees[$i]} [pid:agent=${active_details[$i]% }]" ;;
       esac
     done
@@ -1503,6 +1482,12 @@ for repo in "$git_root"/*/; do
     for wt in "${worktree_removals[@]}"; do
       path="${wt%:*}"
       br="${wt##*:}"
+      if worktree_recently_active "$path"; then
+        late_protected["$br"]=1
+        echo "repo=$name skip-worktree=$path branch=$br reason=recent"
+        skipped=$((skipped + 1))
+        continue
+      fi
       if ! stop_worktree_processes "$path"; then
         late_protected["$br"]=1
         echo "repo=$name skip-worktree=$path branch=$br reason=$stop_reason"
