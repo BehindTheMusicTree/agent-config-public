@@ -10,8 +10,8 @@
 # check (merged, clean, no agent session, no process churn, not recently
 # active). The compose projects of each removed worktree are then downed.
 #
-# Only actions, kept or skipped worktrees and failures are printed, so a run with
-# nothing to report is silent.
+# Only actions, merged worktrees kept in use, skips and failures are printed, so a
+# run with nothing to report is silent.
 # --log names the file stdout is appended to; it is truncated above 1 MiB.
 set -uo pipefail
 
@@ -103,7 +103,8 @@ sweep() {
   while IFS= read -r line; do
     if (( status )); then
       emit "$line"
-    elif [[ "$line" =~ ^repo=.*(removed-worktree=|deleted-local=|deleted-remote=|deleted-handoff|keep-worktree=|skip-worktree=|skip-local=|skip-remote=|status=) ]]; then
+    elif [[ "$line" =~ ^repo=.*keep-worktree=.*\ reason=(agent-session|recent|process-churn|caller-worktree) ]] ||
+         [[ "$line" =~ ^repo=.*(removed-worktree=|deleted-local=|deleted-remote=|deleted-handoff|skip-worktree=|skip-local=|skip-remote=|status=) ]]; then
       emit "$line"
     fi
   done <<< "$output"
