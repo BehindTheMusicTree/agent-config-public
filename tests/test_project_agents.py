@@ -10,24 +10,82 @@ RENDER = SCRIPT.parent / 'render-project-rules.py'
 
 
 class ProjectAdapterTests(unittest.TestCase):
-    def test_generate_update_and_protect_local_edits(self):
+    def make_scoped_root(self, directory, entry=None):
+        root = Path(directory)
+        (root / '.agents/rules').mkdir(parents=True)
+        (root / '.agents/rules/python.md').write_text('first\n')
+        entry = entry or {'source': '.agents/rules/python.md', 'paths': ['**/*.py']}
+        (root / '.agents/scopes.json').write_text(json.dumps({'python': entry}))
+        return root
+
+    def run_render(self, root, *args):
+        return subprocess.run([sys.executable, str(RENDER), str(root), *args], capture_output=True, text=True)
+
+    def test_generate_and_update(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / '.agents/rules').mkdir(parents=True)
+            root = self.make_scoped_root(directory)
             rule = root / '.agents/rules/python.md'
-            rule.write_text('first\n')
-            (root / '.agents/scopes.json').write_text(json.dumps({'python': {'source': '.agents/rules/python.md', 'paths': ['**/*.py']}}))
-            command = [sys.executable, str(RENDER), str(root)]
-            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
-            self.assertEqual(subprocess.run(command + ['--apply'], capture_output=True).returncode, 0)
-            self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
-            rule.write_text('second\n')
-            self.assertEqual(subprocess.run(command + ['--apply'], capture_output=True).returncode, 0)
             adapter = root / '.claude/rules/python.md'
+            self.assertNotEqual(self.run_render(root).returncode, 0)
+            self.assertEqual(self.run_render(root, '--apply').returncode, 0)
+            self.assertEqual(self.run_render(root).returncode, 0)
+            rule.write_text('second\n')
+            self.assertEqual(self.run_render(root, '--apply').returncode, 0)
+            self.assertTrue(adapter.read_text().endswith('second\n'))
+            expected = adapter.read_text()
             adapter.write_text('local edit')
-            rule.write_text('third\n')
-            self.assertNotEqual(subprocess.run(command + ['--apply'], capture_output=True).returncode, 0)
-            self.assertEqual(adapter.read_text(), 'local edit')
+            self.assertEqual(self.run_render(root, '--apply').returncode, 0)
+            self.assertEqual(adapter.read_text(), expected)
+            self.assertFalse((root / '.agents/generated-rules.json').exists())
+
+    def test_existing_manifest_is_ignored(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.make_scoped_root(directory)
+            manifest = root / '.agents/generated-rules.json'
+            manifest.write_text('{"python": "stale", "gone": "stale"}\n')
+            self.assertEqual(self.run_render(root, '--apply').returncode, 0)
+            self.assertEqual(manifest.read_text(), '{"python": "stale", "gone": "stale"}\n')
+
+    def test_orphan_adapter_fails_both_modes_and_is_kept(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.make_scoped_root(directory)
+            orphan = root / '.claude/rules/obsolete.md'
+            orphan.parent.mkdir(parents=True)
+            orphan.write_text('obsolete')
+            for args in ((), ('--apply',)):
+                result = self.run_render(root, *args)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('Claude scoped rule has no source; remove it or add its scope', result.stderr)
+            self.assertEqual(orphan.read_text(), 'obsolete')
+            self.assertFalse((root / '.claude/rules/python.md').exists())
+
+    def test_render_and_check_reject_the_same_invalid_scopes(self):
+        invalid = [
+            {'source': '.agents/rules/python.md'},
+            {'source': '.agents/rules/python.md', 'paths': []},
+            {'source': '.agents/rules/python.md', 'paths': ['']},
+            {'source': '../outside.md', 'paths': ['**/*.py']},
+            {'source': '/etc/passwd', 'paths': ['**/*.py']},
+            {'source': '.agents/rules/missing.md', 'paths': ['**/*.py']},
+        ]
+        for entry in invalid:
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as directory:
+                root = self.make_scoped_root(directory, entry)
+                (root / 'AGENTS.md').write_text('Root\n')
+                (root / 'CLAUDE.md').write_text('@AGENTS.md\n')
+                self.assertEqual(self.run_render(root, '--apply').returncode, 1)
+                result = self.run_check(root)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('invalid scopes: Invalid', result.stderr)
+
+    def test_check_runs_isolated_from_another_directory(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as cwd:
+            root = self.make_scoped_root(directory)
+            (root / 'AGENTS.md').write_text('Read .agents/rules/python.md for **/*.py\n')
+            (root / 'CLAUDE.md').write_text('@AGENTS.md\n')
+            self.assertEqual(self.run_render(root, '--apply').returncode, 0)
+            result = subprocess.run([sys.executable, '-I', str(SCRIPT), str(root)], cwd=cwd, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_scoped_rule_checks_both_routes(self):
         with tempfile.TemporaryDirectory() as directory:
