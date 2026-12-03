@@ -208,9 +208,11 @@ elif [[ -f pyproject.toml || -f requirements-dev.txt || -f requirements.txt ]]; 
     install_python=$(.venv/bin/python --version 2>>"$install_log") || install_python="unknown"
     echo "install_python=$install_python"
     if [[ ! -f pyproject.toml ]]; then
-      requirements="requirements.txt"
-      [[ -f requirements-dev.txt ]] && requirements="requirements-dev.txt"
-      .venv/bin/python -m pip install -r "$requirements" >>"$install_log" 2>&1 && install_status="ok"
+      requirements=()
+      for file in requirements.txt requirements-dev.txt; do
+        [[ -f "$file" ]] && requirements+=(-r "$file")
+      done
+      .venv/bin/python -m pip install "${requirements[@]}" >>"$install_log" 2>&1 && install_status="ok"
     elif awk '/^[[:space:]]*\[/{section = ($0 ~ /^[[:space:]]*\[[[:space:]]*["\047]?project["\047]?[[:space:]]*\.[[:space:]]*["\047]?optional-dependencies["\047]?[[:space:]]*\][[:space:]]*(#.*)?$/)} section && /^[[:space:]]*["\047]?dev["\047]?[[:space:]]*=/ {found=1} END {exit !found}' pyproject.toml; then
       .venv/bin/python -m pip install -e ".[dev]" >>"$install_log" 2>&1 && install_status="ok"
     else

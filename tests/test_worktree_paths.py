@@ -248,9 +248,13 @@ class WorktreePathsTests(unittest.TestCase):
                     self.assertEqual(calls.read_text().splitlines(),
                                      ['uv venv --seed .venv', 'pip -m pip install -e .[dev]'])
 
-    def test_requirements_venv_prefers_dev_file(self):
-        for files, expected in (({'requirements.txt': ''}, 'requirements.txt'),
-                                ({'requirements.txt': '', 'requirements-dev.txt': ''}, 'requirements-dev.txt')):
+    def test_requirements_venv_installs_every_requirements_file(self):
+        for files, expected in (
+            ({'requirements-dev.txt': ''}, 'install -r requirements-dev.txt'),
+            ({'requirements.txt': '', 'requirements-dev.txt': ''},
+             'install -r requirements.txt -r requirements-dev.txt'),
+            ({'requirements.txt': '', 'pyproject.toml': '[project]\nname = "x"\n'}, 'install -e .'),
+        ):
             with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory) / 'repo'
                 stubs = Path(directory) / 'bin'
@@ -277,7 +281,7 @@ class WorktreePathsTests(unittest.TestCase):
                              cwd=root, env=env)
                 self.assertIn('install_tool=venv\ninstall_status=ok\n', output)
                 self.assertEqual(calls.read_text().splitlines(),
-                                 ['uv venv --seed .venv', f'pip -m pip install -r {expected}'])
+                                 ['uv venv --seed .venv', f'pip -m pip {expected}'])
 
     def fake_docker(self, directory, ps_lines):
         docker = Path(directory) / 'docker'
