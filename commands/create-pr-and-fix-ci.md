@@ -14,7 +14,7 @@ Otherwise invoke `agent-config:create-pr` once, forwarding intent/depth/base and
 
 ## Step 3 — Loop until CI is clean and the PR is mergeable
 
-Repeat, capped at 5 iterations:
+Repeat, capped at 5 iterations. Read `gh pr view <pr> --json state,mergedAt` at the start of each iteration, before retrying `mergeable: UNKNOWN` and before any push: a state other than `OPEN` ends the loop; report it under **Final state** and push nothing to the branch.
 
 1. Wait for CI to settle and read check status:
    ```bash

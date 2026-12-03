@@ -101,7 +101,7 @@ Push the final reviewed branch for both creation and update, within the authoriz
 git push -u origin <branch-name>
 ```
 
-Then look for an existing PR with the exact source and target. If found, update its title/body with `gh pr edit --body-file` and preserve its draft state unless the user requested a change. Otherwise create it:
+Then look for an existing open PR with the exact source and target; a merged or closed one does not count. If found, update its title/body with `gh pr edit --body-file` and preserve its draft state unless the user requested a change. Otherwise create it:
 ```bash
 gh pr create --base <base-branch> --title "<title>" --body-file <path> [--draft]
 ```
