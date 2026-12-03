@@ -4,6 +4,17 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.0.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v5.0.4...v6.0.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* **project-rules:** drop the generated-rules manifest and share scoped-rule rendering ([#171](https://github.com/BehindTheMusicTree/agent-config-public/issues/171))
+
+### Bug Fixes
+
+* **project-rules:** drop the generated-rules manifest and share scoped-rule rendering ([#171](https://github.com/BehindTheMusicTree/agent-config-public/issues/171)) ([9a1667d](https://github.com/BehindTheMusicTree/agent-config-public/commit/9a1667d2c77056d001f75953e774dce212d3bdf8))
+
 ## [5.0.4](https://github.com/BehindTheMusicTree/agent-config-public/compare/v5.0.3...v5.0.4) (2026-12-03)
 
 
