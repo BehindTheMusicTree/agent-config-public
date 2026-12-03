@@ -26,10 +26,6 @@ Read `apply.txt` and `docker.txt` in the printed directory, then delete that dir
 - `unmerged-worktree` — not proven merged. `ahead=`, `pushed=`, `pr=`, `content-on-trunk=` and `likely-superseded-by=` are context for the user's decision, never a deletion signal.
 - `equivalent-not-enabled` — content already on trunk; rerunning with `--remove-equivalent` removes it.
 
-Worktree reapers (started by `new-worktree` and `refresh-worktree`, one per worktree, which remove it once merged and unused):
-- `reaper-stale=<path> reason=gave-up:<r>|runner-dead marker=<dir>` — that worktree has no working reaper; relay it with the reason. The user decides: fix the cause and run `worktree-reaper.sh ensure <path>` again, or remove it.
-- `deleted-reaper-marker=<dir>` — marker of a worktree already gone, removed.
-
 `docker.txt` holds the machine-wide docker cleanup: `pruned-containers=` / `pruned-images=` / `pruned-networks=` (stopped containers, dangling images, unused networks), `docker-unstick=` when docker did not answer at first, `docker=skipped reason=<r>`. `orphan-compose-project=<p> dir=<dir>` is a compose project whose directory is gone; it is never downed here because its volumes would go with it. List them with the command the user can run: `docker compose -p <p> down -v`.
 
 ## Output format
@@ -37,6 +33,5 @@ Worktree reapers (started by `new-worktree` and `refresh-worktree`, one per work
 1. **Deleted** — per repo: local branches, remote branches, worktrees (with killed processes), handoff recaps
 2. **Skipped** — with reason
 3. **Kept (unmerged)** — per repo: unmerged worktrees with their `ahead/pushed/pr` state and any `likely-superseded-by` hint; the user decides each one
-4. **Reapers** — stale reapers and removed markers, or nothing
-5. **Docker** — pruned summaries, orphan compose projects with their `down` command, or the skip reason
-6. **Totals** — the `summary:` line, plus errored repos with a brief reason
+4. **Docker** — pruned summaries, orphan compose projects with their `down` command, or the skip reason
+5. **Totals** — the `summary:` line, plus errored repos with a brief reason

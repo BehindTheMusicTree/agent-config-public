@@ -63,7 +63,14 @@ Task scratch files belong in the worktree's ignored `.agent-tmp/` directory. Ext
 
 ## Worktree reaper
 
-A session cannot remove the worktree it runs from: the agent, its MCP servers and hooks keep their working directory there. `new-worktree` and `refresh-worktree` therefore start `scripts/worktree-reaper.sh ensure <worktree>`, a detached runner per worktree (marker and log in `<git-common-dir>/agent-worktree-reaper/<key>/`). While a claude or codex process uses the worktree, the runner waits. Otherwise it runs `clean-repos.sh apply --only-path <worktree> --remove-caller-worktree`, which removes only that worktree, its local and remote branch, its plans and handoff recaps, and only when its usual checks pass (merged, clean, no agent session, no process churn); the worktree's own compose projects are then downed (`scripts/worktree-compose.sh`). A kept worktree is retried every 10 minutes for 24 hours, then hourly, and the runner gives up 14 days after it started. `clean-repos` reports worktrees whose runner gave up or died (`reaper-stale=`), deletes the markers of worktrees already gone, and runs the machine-wide docker cleanup (`scripts/docker-cleanup.sh`: prunes, `docker-unstick`, compose projects whose directory is gone). `AGENT_WORKTREE_REAPER=off` disables the runner for test suites that create throwaway worktrees.
+A session cannot remove the worktree it runs from: the agent, its MCP servers and hooks keep their working directory there. A periodic macOS launchd job removes finished agent worktrees instead. Install it once from an installed release, and remove it with `uninstall`; without it nothing is removed automatically:
+
+```bash
+python3 ~/.local/share/agent-config/current-profile/scripts/manage-worktree-reaper.py install
+python3 ~/.local/share/agent-config/current-profile/scripts/manage-worktree-reaper.py uninstall
+```
+
+The job follows releases through the `current-profile` link and runs `scripts/worktree-sweep.sh` every 15 minutes (`--interval`, in seconds, at least 300) and at load, over the repositories directly under `~/git` (`--git-root`). It needs Bash 4 or newer first on `PATH`, plus `git`, `gh` and `lsof`. Only linked worktrees under a repository's `.claude/worktrees` or `.codex/worktrees` are candidates. They go to one `clean-repos.sh apply --only-path … --min-idle-minutes` call, which removes a worktree, its local and remote branch, its plans and handoff recaps only when its usual checks pass (merged, clean, no agent session, no process churn) and the worktree has been idle for 60 minutes (`--min-idle-minutes`). The compose projects of each removed worktree are then downed (`scripts/worktree-compose.sh down`). Actions, skips and failures are logged to `~/.local/share/agent-config/worktree-reaper.log`. The first sweep stops the per-worktree runners of earlier releases and deletes their `agent-worktree-reaper/` markers. `clean-repos` handles the other worktrees and runs the machine-wide docker cleanup (`scripts/docker-cleanup.sh`: prunes, `docker-unstick`, compose projects whose directory is gone).
 
 ## Session handoff
 

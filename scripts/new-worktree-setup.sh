@@ -237,8 +237,4 @@ else
   echo "dev_up_script=none"
 fi
 
-
-# Removes the worktree once its branch is merged and no session uses it.
-"$script_dir/worktree-reaper.sh" ensure "$wt_abs"
-
 echo "status=ok"

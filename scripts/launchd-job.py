@@ -1,0 +1,72 @@
+"""Install and remove macOS launchd jobs owned by agent-config."""
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+
+
+def environment(path):
+    variables = {'PATH': path}
+    for key in ('HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_PLUGIN_CACHE_DIR', 'CODEX_HOME', 'GH_CONFIG_DIR'):
+        if os.environ.get(key):
+            variables[key] = os.environ[key]
+    return variables
+
+
+def install(config, agents, marker):
+    if sys.platform != 'darwin':
+        raise ValueError('Automatic scheduling is supported on macOS only')
+    label = config['Label']
+    target = agents / (label + '.plist')
+    data = plistlib.dumps(config)
+    if target.is_symlink() or marker.is_symlink():
+        raise ValueError('Refusing symlinked scheduler files')
+    if target.exists() and (not marker.exists() or target.read_bytes() != marker.read_bytes()):
+        raise ValueError(f'Refusing to overwrite modified or unmanaged job: {target}')
+    if marker.exists() and not target.exists():
+        raise ValueError(f'Managed scheduler file is missing: {target}')
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    agents.mkdir(parents=True, exist_ok=True)
+    previous = target.read_bytes() if target.exists() else None
+    previous_marker = marker.read_bytes() if marker.exists() else None
+    domain = f'gui/{os.getuid()}'
+    subprocess.run(['launchctl', 'bootout', f'{domain}/{label}'], capture_output=True, check=False)
+    fd, name = tempfile.mkstemp(prefix='.agent-config-', dir=agents)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+        try:
+            os.replace(name, target)
+            marker.write_bytes(data)
+            result = subprocess.run(['launchctl', 'bootstrap', domain, str(target)], capture_output=True, text=True)
+            if result.returncode:
+                raise RuntimeError(f'Failed to start scheduler: {result.stderr.strip()}')
+        except (OSError, RuntimeError):
+            subprocess.run(['launchctl', 'bootout', f'{domain}/{label}'], capture_output=True, check=False)
+            if previous is None:
+                target.unlink(missing_ok=True)
+            else:
+                target.write_bytes(previous)
+            if previous_marker is None:
+                marker.unlink(missing_ok=True)
+            else:
+                marker.write_bytes(previous_marker)
+            if previous is not None:
+                subprocess.run(['launchctl', 'bootstrap', domain, str(target)], capture_output=True, check=False)
+            raise
+    finally:
+        Path(name).unlink(missing_ok=True)
+    return target
+
+
+def uninstall(label, agents, marker):
+    target = agents / (label + '.plist')
+    if target.is_symlink() or marker.is_symlink():
+        raise ValueError('Refusing symlinked scheduler files')
+    if target.exists() and (not marker.exists() or target.read_bytes() != marker.read_bytes()):
+        raise ValueError(f'Refusing to remove modified or unmanaged job: {target}')
+    subprocess.run(['launchctl', 'bootout', f'gui/{os.getuid()}/{label}'], capture_output=True, check=False)
+    target.unlink(missing_ok=True)
+    marker.unlink(missing_ok=True)

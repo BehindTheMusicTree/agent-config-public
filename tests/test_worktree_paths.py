@@ -5,7 +5,6 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 
@@ -18,12 +17,6 @@ def run(*args, cwd, env=None):
 
 
 class WorktreePathsTests(unittest.TestCase):
-    def setUp(self):
-        # These throwaway worktrees must not get a detached reaper each.
-        patcher = mock.patch.dict(os.environ, AGENT_WORKTREE_REAPER='off')
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
     def test_creation_from_linked_worktree_and_collision(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / 'repo'
@@ -34,7 +27,7 @@ class WorktreePathsTests(unittest.TestCase):
             script = str(SCRIPTS / 'new-worktree-setup.sh')
             output = run(script, 'codex', 'feature/one', 'main', cwd=root)
             self.assertIn(f'worktree_path={root.resolve()}/.codex/worktrees/feature-one', output)
-            self.assertIn('reaper=disabled\n', output)
+            self.assertNotIn('reaper=', output)
             linked = root / '.codex/worktrees/feature-one'
             output = run(script, 'claude', 'feature/two', 'main', cwd=linked)
             self.assertIn(f'worktree_path={root.resolve()}/.claude/worktrees/feature-two', output)
