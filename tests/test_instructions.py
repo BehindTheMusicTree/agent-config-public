@@ -53,6 +53,18 @@ class InstructionsTests(unittest.TestCase):
                 self.assertIn(rule['when'], claude['CLAUDE.md'])
                 self.assertIn(str(source), claude['CLAUDE.md'])
 
+    def test_planning_guide_is_routed_once_without_inlining(self):
+        guide = ROOT / 'instructions/rules/implementation-plans.md'
+        sources = {'public': ROOT, 'private': self.private_source()}
+        for agent, entry in [('claude', 'CLAUDE.md'), ('codex', 'AGENTS.md')]:
+            for content in [installer.render(ROOT, agent)[entry], installer.render_sources(sources, agent)[entry]]:
+                with self.subTest(agent=agent):
+                    routes = [line for line in content.splitlines() if str(guide) in line]
+                    self.assertEqual(len(routes), 1)
+                    self.assertIn('in chat or in a file', routes[0])
+                    self.assertIn('during handoff', routes[0])
+                    self.assertNotIn(guide.read_text().splitlines()[0], content)
+
     def test_composed_sources_install_and_restore_original(self):
         private = self.base / 'private'
         (private / 'instructions/rules').mkdir(parents=True)

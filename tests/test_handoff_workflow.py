@@ -23,6 +23,13 @@ class HandoffWorkflowTests(unittest.TestCase):
                 for phrase in ('**Reading rule**', 'grep -n', 'line range', 'already written'):
                     self.assertIn(phrase, text)
 
+    def test_implementation_phase_uses_planning_guide(self):
+        for path in ADAPTERS:
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                self.assertIn('implementation-plans.md', text)
+                self.assertIn('otherwise **Following** is completing the plan', text)
+
     def test_pointers_name_ranges(self):
         for path in ADAPTERS:
             with self.subTest(path=path):
