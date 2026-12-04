@@ -1,5 +1,7 @@
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,6 +26,23 @@ class ValidationTests(unittest.TestCase):
 
     def validate(self):
         return subprocess.run([sys.executable, str(ROOT / 'scripts/validate.py'), str(self.root)], capture_output=True, text=True)
+
+    def test_validation_does_not_write_bytecode_to_engine_snapshot(self):
+        scripts = self.root / '.engine/scripts'
+        scripts.mkdir(parents=True)
+        for filename in ('validate.py', 'sync-claude-plugin.py', 'sync-claude-permissions.py'):
+            shutil.copyfile(ROOT / 'scripts' / filename, scripts / filename)
+
+        env = os.environ.copy()
+        env.pop('PYTHONDONTWRITEBYTECODE', None)
+        env.pop('PYTHONPYCACHEPREFIX', None)
+        result = subprocess.run(
+            [sys.executable, str(scripts / 'validate.py'), str(self.root)],
+            capture_output=True, text=True, env=env,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((scripts / '__pycache__').exists())
 
     def test_missing_counterpart_and_dependency_are_reported(self):
         self.assertEqual(self.validate().returncode, 0)
