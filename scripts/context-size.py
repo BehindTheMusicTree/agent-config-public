@@ -102,7 +102,7 @@ def main():
         tokens, model = measure(args.client)
         if tokens is None or not model:
             raise ValueError('The transcript has no model call with usage yet')
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f'context-size: {exc}', file=sys.stderr)
         return 1
     print(json.dumps({'client': args.client, 'tokens': tokens, 'model': model, 'threshold': threshold,

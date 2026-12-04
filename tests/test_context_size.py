@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -67,6 +68,34 @@ class ContextSizeTests(unittest.TestCase):
         self.assertEqual(ctx.decide(30000, 'claude-opus-5-5', 71000, heavy), 'offer_model_switch')
         self.assertEqual(ctx.decide(30000, 'gpt-6.2-astra', 71000, heavy), 'offer_model_switch')
         self.assertEqual(ctx.decide(30000, 'claude-sonnet-5-5', 71000, heavy), 'none')
+
+    def test_invalid_settings_are_rejected(self):
+        for body in ('{"handoffOfferContextTokens": true, "heavyModels": ["opus"]}',
+                     '{"handoffOfferContextTokens": 0, "heavyModels": ["opus"]}',
+                     '{"handoffOfferContextTokens": 1, "heavyModels": []}',
+                     '{"handoffOfferContextTokens": 1}', '{not json'):
+            with self.subTest(body=body):
+                (self.home / 'references').mkdir(exist_ok=True)
+                (self.home / 'references/handoff-offer.json').write_text(body)
+                with self.assertRaises(ValueError):
+                    ctx.load_settings(self.home)
+        with self.assertRaises(ValueError):
+            ctx.load_settings(self.home / 'missing')
+
+    def test_newest_transcript_wins_and_bad_lines_are_skipped(self):
+        old = self.home / '.claude/projects/-a/sid.jsonl'
+        new = self.home / '.claude/projects/-b/sid.jsonl'
+        write(old, [assistant('claude-opus-5-5', 1, 1, 1)])
+        write(new, [assistant('claude-sonnet-5-5', 5, 0, None)])
+        new.write_text('not json\n' + new.read_text())
+        os.utime(old, (1, 1))
+        self.assertEqual(ctx.measure('claude', {'CLAUDE_CODE_SESSION_ID': 'sid'}, self.home), (5, 'claude-sonnet-5-5'))
+
+    def test_transcript_without_usage_reports_no_tokens(self):
+        write(self.home / '.claude/projects/-a/sid.jsonl', [{'type': 'user'}])
+        write(self.home / '.codex/sessions/2026/12/04/rollout-x-tid.jsonl', [{'type': 'turn_context', 'payload': {'model': 'm'}}])
+        self.assertEqual(ctx.measure('claude', {'CLAUDE_CODE_SESSION_ID': 'sid'}, self.home), (None, None))
+        self.assertEqual(ctx.measure('codex', {'CODEX_THREAD_ID': 'tid'}, self.home), (None, 'm'))
 
 
 if __name__ == '__main__':
