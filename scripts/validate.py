@@ -9,6 +9,9 @@ from pathlib import Path
 
 import yaml
 
+# The validator can run from an immutable release snapshot.
+sys.dont_write_bytecode = True
+
 root = Path(sys.argv[1]).resolve() if len(sys.argv) == 2 else Path(__file__).resolve().parent.parent
 errors = []
 manifests = {}
