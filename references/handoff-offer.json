@@ -1,0 +1,4 @@
+{
+  "handoffOfferContextTokens": 71000,
+  "heavyModels": ["opus", "gpt-6.2-astra"]
+}
