@@ -98,6 +98,13 @@ try:
     permissions.merge_fragments([root])
 except (OSError, ValueError) as exc:
     errors.append(str(exc))
+_spec = importlib.util.spec_from_file_location('compact_limit', engine / 'scripts/sync-compact-limit.py')
+compact = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(compact)
+try:
+    compact.load_policy([engine] if root == engine else [engine, root])
+except (OSError, ValueError) as exc:
+    errors.append(str(exc))
 if errors:
     raise SystemExit('\n'.join(errors))
 print('Manifests, commands, skills, and local references validated')

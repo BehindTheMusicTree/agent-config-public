@@ -53,6 +53,53 @@ class InstructionsTests(unittest.TestCase):
                 self.assertIn(rule['when'], claude['CLAUDE.md'])
                 self.assertIn(str(source), claude['CLAUDE.md'])
 
+    def test_kiro_rules_are_native_steering_files(self):
+        kiro = installer.render(ROOT, 'kiro')
+        common = (ROOT / 'instructions/global.md').read_text().strip()
+        self.assertIn(common, kiro['steering/AGENTS.md'])
+        self.assertIn('## Kiro integration', kiro['steering/AGENTS.md'])
+        self.assertIn('Handoff runtime: `kiro`', kiro['steering/AGENTS.md'])
+        for name, rule in installer.load_scopes(ROOT).items():
+            body = (ROOT / rule['source']).read_text().strip()
+            rendered = kiro[f'steering/agent-config-{name}.md']
+            meta = yaml.safe_load(rendered.split('---', 2)[1])
+            self.assertIn(body, rendered)
+            self.assertNotIn(body, kiro['steering/AGENTS.md'])
+            if 'paths' in rule:
+                self.assertEqual(meta, {'inclusion': 'fileMatch', 'fileMatchPattern': rule['paths']})
+            else:
+                self.assertEqual(meta, {'inclusion': 'auto', 'name': f'agent-config-{name}', 'description': rule['when']})
+
+    def test_pi_routes_rules_and_installs_only_agents_md(self):
+        pi = installer.render(ROOT, 'pi')
+        self.assertEqual(list(pi), ['AGENTS.md'])
+        self.assertIn('## Pi integration', pi['AGENTS.md'])
+        self.assertIn('Handoff runtime: `pi`', pi['AGENTS.md'])
+        for name, rule in installer.load_scopes(ROOT).items():
+            source = ROOT / rule['source']
+            self.assertIn(str(source), pi['AGENTS.md'])
+            self.assertNotIn(source.read_text().strip(), pi['AGENTS.md'])
+        home = self.base / 'pi home'
+        home.mkdir()
+        (home / 'AGENTS.md').write_text('Personal original')
+        installer.apply(installer.prepare(home, pi, agent='pi'))
+        self.assertEqual(installer.prepare(home, pi, agent='pi'), [])
+        installer.apply(installer.prepare(home, {}, restore=True, agent='pi'))
+        self.assertEqual((home / 'AGENTS.md').read_text(), 'Personal original')
+
+    def test_kiro_installs_and_restores_under_steering(self):
+        home = self.base / 'kiro home'
+        (home / 'steering').mkdir(parents=True)
+        (home / 'steering/AGENTS.md').write_text('Personal original')
+        outputs = installer.render_sources({'public': ROOT}, 'kiro')
+        installer.apply(installer.prepare(home, outputs))
+        self.assertEqual(installer.prepare(home, outputs), [])
+        self.assertIn('steering/agent-config-public-python.md', outputs)
+        self.assertTrue((home / 'steering/agent-config-public-python.md').is_file())
+        installer.apply(installer.prepare(home, {}, restore=True))
+        self.assertEqual((home / 'steering/AGENTS.md').read_text(), 'Personal original')
+        self.assertFalse((home / 'steering/agent-config-public-python.md').exists())
+
     def test_planning_guide_is_routed_once_without_inlining(self):
         guide = ROOT / 'instructions/rules/implementation-plans.md'
         sources = {'public': ROOT, 'private': self.private_source()}

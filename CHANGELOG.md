@@ -4,6 +4,35 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.5.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.4.0...v6.5.0) (2026-12-05)
+
+
+### Features
+
+* **compaction:** manage the Kiro threshold from the canonical policy ([#189](https://github.com/BehindTheMusicTree/agent-config-public/issues/189)) ([dce65db](https://github.com/BehindTheMusicTree/agent-config-public/commit/dce65db587abc8013da9838ac14d92d75c59e0b9))
+
+## [6.4.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.3.0...v6.4.0) (2026-12-05)
+
+
+### Features
+
+* manage compaction targets and windows from one canonical policy ([#187](https://github.com/BehindTheMusicTree/agent-config-public/issues/187)) ([8d17359](https://github.com/BehindTheMusicTree/agent-config-public/commit/8d17359804f5f1b252c9b2ceefa75b880b18056f))
+
+## [6.3.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.2.0...v6.3.0) (2026-12-05)
+
+
+### Features
+
+* **handoff:** support native Pi and Kiro sessions ([#185](https://github.com/BehindTheMusicTree/agent-config-public/issues/185)) ([8f19ec2](https://github.com/BehindTheMusicTree/agent-config-public/commit/8f19ec2e3d152456954211971d650611d83320fd))
+
+## [6.2.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.1.0...v6.2.0) (2026-12-05)
+
+
+### Features
+
+* add Kiro CLI target ([#182](https://github.com/BehindTheMusicTree/agent-config-public/issues/182)) ([6038f79](https://github.com/BehindTheMusicTree/agent-config-public/commit/6038f7952c33e0b31969599871d9b9f1f862ab1d))
+* add Pi target ([#183](https://github.com/BehindTheMusicTree/agent-config-public/issues/183)) ([6a2a7f3](https://github.com/BehindTheMusicTree/agent-config-public/commit/6a2a7f382d4e82e5346d98ec881409b36520ef5d))
+
 ## [6.1.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.0.2...v6.1.0) (2026-12-04)
 
 
