@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Derive the Codex auto-compaction threshold from the Claude Code compaction window.
+"""Translate one canonical compaction policy into Codex, Claude Code and Pi settings.
 
-Claude Code compacts at CLAUDE_CODE_AUTO_COMPACT_WINDOW minus an internal reserve, while
-Codex compacts when the active context reaches model_auto_compact_token_limit. The reserve
-is undocumented, so it lives in settings/compact.json; re-measure it with Claude's /context
-("Autocompact buffer") after a Claude Code upgrade.
+settings/compaction-policy.json (shipped by one source) declares the target in tokens. Codex
+compacts when the context reaches model_auto_compact_token_limit, so it gets the target. Claude
+Code compacts at CLAUDE_CODE_AUTO_COMPACT_WINDOW minus an internal reserve that is undocumented,
+so the window is target + claudeCompactReserveTokens (settings/compact.json); re-measure that
+reserve with Claude's /context ("Autocompact buffer") after a Claude Code upgrade. Pi compacts
+when contextTokens > contextWindow - reserveTokens, so each managed model gets
+reserveTokens = reference window - target. Without the policy file nothing is touched.
 """
 import argparse
 import importlib.util
@@ -17,7 +20,17 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 CLAUDE_KEY = 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'
 CODEX_KEY = 'model_auto_compact_token_limit'
-CODEX_LINE = re.compile(rf'^[ \t]*"?{CODEX_KEY}"?[ \t]*=[ \t]*([^#\n]*?)[ \t]*(#.*)?$', re.MULTILINE)
+CODEX_WINDOW_KEY = 'model_context_window'
+POLICY_PATH = 'settings/compaction-policy.json'
+POLICY_KEYS = {'targetTokens', 'piContextWindows', 'codexWindowMode', 'alignPiWindows'}
+DISABLE_KEYS = ('DISABLE_COMPACT', 'DISABLE_AUTO_COMPACT')
+
+
+def key_line(key):
+    return re.compile(rf'^[ \t]*"?{key}"?[ \t]*=[ \t]*([^#\n]*?)[ \t]*(#.*)?$', re.MULTILINE)
+
+
+CODEX_LINE = key_line(CODEX_KEY)
 
 
 def load_reserve(root=ROOT):
@@ -31,37 +44,75 @@ def load_reserve(root=ROOT):
     return reserve
 
 
-def claude_window(claude_home):
-    """Return the configured Claude compaction window, or None when it is not set."""
-    path = claude_home / 'settings.json'
-    if not path.is_file():
+def is_positive_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def load_policy(roots):
+    """Return the validated compaction policy of the single source providing it, or None when none does."""
+    roots = list(roots)
+    providers = [root for root in roots if (root / POLICY_PATH).exists() or (root / POLICY_PATH).is_symlink()]
+    if len(providers) > 1:
+        raise ValueError(f'Exactly one source may provide {POLICY_PATH}, found {len(providers)}')
+    if not providers:
         return None
-    settings = json.loads(path.read_text())
-    env = settings.get('env') if isinstance(settings, dict) else None
-    if not isinstance(settings, dict) or not isinstance(env, (dict, type(None))):
-        raise ValueError(f'{path}: expected an object with an optional "env" object')
-    value = (env or {}).get(CLAUDE_KEY)
-    if value is None:
-        return None
-    if not isinstance(value, (str, int)) or isinstance(value, bool) or not str(value).isdigit():
-        raise ValueError(f'{path}: env.{CLAUDE_KEY} must be a positive integer, got {value!r}')
-    return int(value)
+    path = providers[0] / POLICY_PATH
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f'{path}: must be a regular file')
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except json.JSONDecodeError as error:
+        raise ValueError(f'{path}: invalid JSON: {error}') from error
+    if not isinstance(data, dict) or set(data) != POLICY_KEYS:
+        raise ValueError(f'{path}: expected exactly the keys {sorted(POLICY_KEYS)}')
+    target = data['targetTokens']
+    if not is_positive_int(target):
+        raise ValueError(f'{path}: targetTokens must be a positive integer')
+    if data['codexWindowMode'] != 'model-default':
+        raise ValueError(f'{path}: codexWindowMode must be "model-default"')
+    windows = data['piContextWindows']
+    if not isinstance(windows, dict) or not windows:
+        raise ValueError(f'{path}: piContextWindows must be a non-empty object')
+    for model, window in windows.items():
+        provider, _, name = model.partition('/')
+        if not provider or not name:
+            raise ValueError(f'{path}: piContextWindows key {model!r} must be "provider/modelId"')
+        if not is_positive_int(window) or window <= target:
+            raise ValueError(f'{path}: piContextWindows[{model!r}] must be an integer larger than targetTokens')
+    align = data['alignPiWindows']
+    if (not isinstance(align, list) or not all(isinstance(model, str) for model in align)
+            or len(set(align)) != len(align)):
+        raise ValueError(f'{path}: alignPiWindows must be a list of distinct model IDs')
+    unknown = [model for model in align if model not in windows]
+    if unknown:
+        raise ValueError(f'{path}: alignPiWindows entries missing from piContextWindows: {unknown}')
+    reserve_roots = [root for root in roots if (root / 'settings/compact.json').is_file()]
+    if len(reserve_roots) != 1:
+        raise ValueError(f'Exactly one source must provide settings/compact.json, found {len(reserve_roots)}')
+    return {'target': target, 'claude_window': target + load_reserve(reserve_roots[0]),
+            'pi_windows': dict(windows), 'align': list(align)}
 
 
-def codex_limit(window, reserve):
-    limit = window - reserve
-    if limit <= 0:
-        raise ValueError(f'{CLAUDE_KEY}={window} is not larger than the Claude reserve ({reserve})')
-    return limit
-
-
-def render_codex(text, limit):
-    """Set the top-level Codex key, accepting an edit only if it changes nothing else once parsed."""
+def render_codex(text, limit, remove=None):
+    """Set the top-level Codex key (and drop a top-level key), accepting an edit only if it changes nothing else once parsed."""
     try:
         import tomllib
     except ModuleNotFoundError as error:
         raise ValueError('Deriving the Codex compaction threshold requires Python 3.11+ (tomllib)') from error
     original = tomllib.loads(text)
+    if remove and remove in original:
+        wanted = {key: value for key, value in original.items() if key != remove}
+        for match in key_line(remove).finditer(text):
+            end = match.end() + 1 if text[match.end():match.end() + 1] == '\n' else match.end()
+            candidate = text[:match.start()] + text[end:]
+            try:
+                if tomllib.loads(candidate) == wanted:
+                    text, original = candidate, wanted
+                    break
+            except tomllib.TOMLDecodeError:
+                continue
+        else:
+            raise ValueError(f'Cannot safely remove top-level {remove}; delete it by hand')
     expected = {**original, CODEX_KEY: limit}
     line = f'{CODEX_KEY} = {limit}'
     candidates = [text[:m.start()] + line + (f' {m.group(2)}' if m.group(2) else '') + text[m.end():]
@@ -75,50 +126,137 @@ def render_codex(text, limit):
     raise ValueError(f'Cannot safely set top-level {CODEX_KEY}; set it to {limit} by hand')
 
 
-def prepare(claude_home, codex_home, root=ROOT):
+def refuse_unsafe(path, home):
+    if path.is_symlink() or not path.resolve().is_relative_to(home.resolve()):
+        raise ValueError(f'Refusing to edit symlinked or external file: {path}')
+
+
+def prepare_codex(policy, codex_home):
     """Return (path, before, after) snapshots compatible with install-instructions.apply()."""
-    window = claude_window(claude_home)
-    if window is None:
-        return []
-    limit = codex_limit(window, load_reserve(root))
     path = codex_home / 'config.toml'
-    if path.is_symlink() or not path.resolve().is_relative_to(codex_home.resolve()):
-        raise ValueError(f'Refusing to edit symlinked or external Codex config: {path}')
+    refuse_unsafe(path, codex_home)
     before = {'text': path.read_text(encoding='utf-8'), 'mode': path.stat().st_mode & 0o777} if path.exists() else None
-    after = {'text': render_codex(before['text'] if before else '', limit),
+    after = {'text': render_codex(before['text'] if before else '', policy['target'], CODEX_WINDOW_KEY),
              'mode': before['mode'] if before else 0o600}
     return [] if before == after else [(path, before, after)]
+
+
+def dump(data):
+    return json.dumps(data, indent=2, ensure_ascii=False) + '\n'
+
+
+def read_json_object(path, home):
+    """Return (snapshot, parsed object) of an optional JSON file, refusing links and non-objects."""
+    refuse_unsafe(path, home)
+    if not path.exists():
+        return None, {}
+    snapshot = {'text': path.read_text(encoding='utf-8'), 'mode': path.stat().st_mode & 0o777}
+    try:
+        data = json.loads(snapshot['text'])
+    except json.JSONDecodeError as error:
+        raise ValueError(f'{path}: invalid JSON: {error}') from error
+    if not isinstance(data, dict):
+        raise ValueError(f'{path}: expected a JSON object')
+    return snapshot, data
+
+
+def child_object(parent, key, path, label):
+    value = parent.setdefault(key, {})
+    if not isinstance(value, dict):
+        raise ValueError(f'{path}: {label} must be an object')
+    return value
+
+
+def json_change(path, before, data):
+    if before is not None and json.loads(before['text']) == data:
+        return []
+    return [(path, before, {'text': dump(data), 'mode': before['mode'] if before else 0o600})]
+
+
+def prepare_pi(policy, pi_home):
+    changes = []
+    path = pi_home / 'settings.json'
+    before, data = read_json_object(path, pi_home)
+    compaction = child_object(data, 'compaction', path, 'compaction')
+    compaction['enabled'] = True
+    overrides = child_object(compaction, 'modelOverrides', path, 'compaction.modelOverrides')
+    for model, window in policy['pi_windows'].items():
+        entry = child_object(overrides, model, path, f'compaction.modelOverrides[{model!r}]')
+        entry['reserveTokens'] = window - policy['target']
+    changes.extend(json_change(path, before, data))
+    if policy['align']:
+        path = pi_home / 'models.json'
+        before, data = read_json_object(path, pi_home)
+        providers = child_object(data, 'providers', path, 'providers')
+        for model in policy['align']:
+            provider, _, name = model.partition('/')
+            entry = child_object(child_object(child_object(providers, provider, path, f'providers.{provider}'),
+                                              'modelOverrides', path, f'providers.{provider}.modelOverrides'),
+                                 name, path, f'providers.{provider}.modelOverrides[{name!r}]')
+            entry['contextWindow'] = policy['pi_windows'][model]
+        changes.extend(json_change(path, before, data))
+    return changes
+
+
+def compose_claude(policy, claude_home, base=()):
+    """Set the Claude window on top of pending changes to settings.json, so the file is written once."""
+    path = claude_home / 'settings.json'
+    refuse_unsafe(path, claude_home)
+    base = list(base)
+    index = next((i for i, change in enumerate(base) if change[0] == path), None)
+    if index is None:
+        before, data = read_json_object(path, claude_home)
+        pending = None
+    else:
+        _, before, pending = base[index]
+        data = json.loads(pending['text'])
+        if not isinstance(data, dict):
+            raise ValueError(f'{path}: expected a JSON object')
+    env = child_object(data, 'env', path, 'env')
+    for key in DISABLE_KEYS:
+        if str(env.get(key, '')).lower() in ('1', 'true'):
+            raise ValueError(f'{path}: env.{key} disables compaction, so {CLAUDE_KEY} cannot take effect; remove it')
+    env[CLAUDE_KEY] = str(policy['claude_window'])
+    if index is None:
+        return base + json_change(path, before, data)
+    if json.loads(pending['text']) != data:
+        base[index] = (path, before, {'text': dump(data), 'mode': pending['mode']})
+    return base
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--claude-home', type=Path, default=Path(os.environ.get('CLAUDE_CONFIG_DIR', Path.home() / '.claude')))
     parser.add_argument('--codex-home', type=Path, default=Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')))
+    parser.add_argument('--pi-home', type=Path, help='also manage Pi compaction and declared windows there')
+    parser.add_argument('--source', type=Path, action='append', help='source root providing the policy (repeatable); defaults to this repository')
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--apply', action='store_true', help='write the derived Codex threshold')
-    mode.add_argument('--check', action='store_true', help='exit nonzero if Codex differs from Claude')
+    mode.add_argument('--apply', action='store_true', help='write the managed compaction settings')
+    mode.add_argument('--check', action='store_true', help='exit nonzero if a managed setting differs')
     args = parser.parse_args()
+    roots = [path.expanduser().resolve() for path in args.source] if args.source else [ROOT]
+    policy = load_policy(roots)
+    if policy is None:
+        print(f'No {POLICY_PATH} in the given sources; compaction settings are left unchanged')
+        return 0
     claude_home = args.claude_home.expanduser().resolve()
     codex_home = args.codex_home.expanduser().resolve()
-    window = claude_window(claude_home)
-    if window is None:
-        print(f'{CLAUDE_KEY} is not set in {claude_home / "settings.json"}; Codex is left unchanged')
-        return 0
-    reserve = load_reserve()
-    summary = f'Claude window {window} - reserve {reserve} = Codex {CODEX_KEY} {codex_limit(window, reserve)}'
-    changes = prepare(claude_home, codex_home)
+    changes = compose_claude(policy, claude_home) + prepare_codex(policy, codex_home)
+    if args.pi_home:
+        changes += prepare_pi(policy, args.pi_home.expanduser().resolve())
+    summary = (f'target {policy["target"]}: Codex {CODEX_KEY} {policy["target"]}, '
+               f'Claude {CLAUDE_KEY} {policy["claude_window"]}, Pi reserves = window - target')
     if not changes:
         print(f'Up to date: {summary}')
         return 0
-    path = changes[0][0]
     if args.apply:
         spec = importlib.util.spec_from_file_location('global_instructions', ROOT / 'scripts/install-instructions.py')
         instructions = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(instructions)
         instructions.apply(changes)
-        print(f'Updated {path}: {summary}. Restart Codex to apply.')
+        print(f'Updated {", ".join(str(path) for path, _, _ in changes)}: {summary}. Restart the agents to apply.')
         return 0
-    print(f'Out of date: {path} ({summary})')
+    print(f'Out of date: {", ".join(str(path) for path, _, _ in changes)} ({summary})')
     return 1 if args.check else 0
 
 

@@ -160,19 +160,106 @@ class LocalReleaseTests(unittest.TestCase):
             self.execute()
         self.assertEqual(ignore.read_text(), 'personal-rule\n')
 
-    def test_derives_codex_compaction_threshold_and_rolls_it_back(self):
+    POLICY = {'targetTokens': 145000, 'codexWindowMode': 'model-default',
+              'piContextWindows': {'openai-codex/gpt-6.2-sol': 500000}, 'alignPiWindows': ['openai-codex/gpt-6.2-sol']}
+
+    def add_policy(self, root):
+        (root / 'settings').mkdir(exist_ok=True)
+        (root / 'skills/ops').mkdir(parents=True, exist_ok=True)
+        if root != self.repo:
+            (root / 'skills/ops/SKILL.md').write_text('# ops\n')
+            (root / 'instructions').mkdir(exist_ok=True)
+            (root / 'instructions/global.md').write_text('Private instructions')
+            (root / 'instructions/rules').mkdir(exist_ok=True)
+            (root / 'instructions/rules/internal.md').write_text('Private rule')
+            (root / 'instructions/scopes.json').write_text(json.dumps({
+                'internal': {'source': 'instructions/rules/internal.md', 'when': 'Working internally'}}))
+        (root / 'settings/compaction-policy.json').write_text(json.dumps(self.POLICY))
+
+    def test_without_a_policy_compaction_settings_are_left_alone(self):
         self.claude.mkdir()
         self.codex.mkdir()
-        (self.claude / 'settings.json').write_text('{"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "160000"}}')
-        (self.codex / 'config.toml').write_text('model = "x"\n')
+        (self.claude / 'settings.json').write_text('{"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1"}}')
+        (self.codex / 'config.toml').write_text('model_context_window = 872000\n')
+        source = self.execute()
+        self.assertEqual((self.codex / 'config.toml').read_text(), 'model_context_window = 872000\n')
+        self.assertIn('"1"', (self.claude / 'settings.json').read_text())
+        self.assertEqual(sync.compaction_changes_source(source, self.claude, self.codex), [])
+
+    def test_applies_the_policy_after_the_plugin_install_and_rolls_back(self):
+        pi = self.base / 'pi'
+        self.add_policy(self.repo)
+        self.git('add', '.')
+        self.git('commit', '-qm', 'policy')
+        self.git('tag', '-f', 'v1.0.0')
+        self.claude.mkdir()
+        self.codex.mkdir()
+        (self.codex / 'config.toml').write_text('model_context_window = 872000\nmodel = "x"\n')
+        settings = self.claude / 'settings.json'
+        settings.write_text('{"model": "opus"}')
         self.plugin.side_effect = RuntimeError('installation failed')
         with self.assertRaises(RuntimeError):
-            self.execute()
-        self.assertEqual((self.codex / 'config.toml').read_text(), 'model = "x"\n')
-        self.plugin.side_effect = None
-        self.execute()
-        limit = 160000 - sync.compact.load_reserve()
-        self.assertEqual((self.codex / 'config.toml').read_text(), f'model_auto_compact_token_limit = {limit}\nmodel = "x"\n')
+            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+        self.assertEqual((self.codex / 'config.toml').read_text(), 'model_context_window = 872000\nmodel = "x"\n')
+        self.assertFalse((pi / 'settings.json').exists())
+        self.assertFalse((pi / 'models.json').exists())
+
+        def install(*_):
+            settings.write_text('{"model": "opus", "enabledPlugins": {"x": true}}')
+
+        self.plugin.side_effect = install
+        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+        self.assertEqual((self.codex / 'config.toml').read_text(), 'model_auto_compact_token_limit = 145000\nmodel = "x"\n')
+        self.assertEqual(json.loads(settings.read_text()), {
+            'model': 'opus', 'enabledPlugins': {'x': True}, 'env': {'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '170000'}})
+        self.assertEqual(json.loads((pi / 'settings.json').read_text())['compaction']['modelOverrides'],
+                         {'openai-codex/gpt-6.2-sol': {'reserveTokens': 355000}})
+        self.assertEqual(json.loads((pi / 'models.json').read_text())['providers']['openai-codex']['modelOverrides'],
+                         {'gpt-6.2-sol': {'contextWindow': 500000}})
+        self.assertEqual(sync.compaction_changes_source(source, self.claude, self.codex), [])
+        self.assertEqual(sync.pi_compaction_paths([source], pi), [])
+        for drift in (lambda: settings.write_text('{}'),
+                      lambda: (self.codex / 'config.toml').write_text('model_context_window = 1\n')):
+            drift()
+            self.assertNotEqual(sync.compaction_changes_source(source, self.claude, self.codex), [])
+            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+            self.assertEqual(sync.compaction_changes_source(source, self.claude, self.codex), [])
+        (pi / 'settings.json').write_text('{}')
+        self.assertEqual([path.name for path in sync.pi_compaction_paths([source], pi)], ['settings.json'])
+
+    def test_multisource_policy_shares_one_claude_write_with_permissions(self):
+        private = self.base / 'private'
+        private.mkdir()
+        self.add_policy(private)
+        (self.repo / 'settings/permissions.json').write_text(json.dumps({'allow': ['Bash(a)']}))
+        self.git('add', '.')
+        self.git('commit', '-qm', 'permissions')
+        self.claude.mkdir()
+        self.codex.mkdir()
+        settings = self.claude / 'settings.json'
+        settings.write_text('{}')
+        sources = {'public': self.repo, 'private': private}
+
+        def install(*_):
+            settings.write_text('{"enabledPlugins": {"x": true}}')
+
+        with patch.object(sync.plugins, 'prepare_sources', return_value={}), patch.object(
+                sync.plugins, 'install_sources', side_effect=install):
+            sync.synchronize_sources(sources, self.claude, self.codex, self.base / 'marketplaces')
+        self.assertEqual(json.loads(settings.read_text()), {
+            'enabledPlugins': {'x': True}, 'permissions': {'allow': ['Bash(a)']},
+            'env': {'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '170000'}})
+        self.assertIn('model_auto_compact_token_limit = 145000', (self.codex / 'config.toml').read_text())
+        changes = sync.plan_sources(sources, self.claude, self.codex)[2]
+        self.assertEqual([path for path, _, _ in changes if path in (settings, self.codex / 'config.toml')], [])
+
+    def test_multisource_rejects_two_policy_providers(self):
+        private = self.base / 'private'
+        private.mkdir()
+        self.add_policy(private)
+        self.add_policy(self.repo)
+        with self.assertRaisesRegex(ValueError, 'Exactly one source'):
+            sync.plan_sources({'public': self.repo, 'private': private}, self.claude, self.codex)
 
     def test_merges_managed_claude_permissions_after_the_plugin_install(self):
         self.claude.mkdir()
