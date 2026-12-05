@@ -2,6 +2,8 @@ import importlib.util
 import json
 from decimal import Decimal
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -257,6 +259,26 @@ class CompactLimitTests(unittest.TestCase):
                            'piContextWindows': {'a/b': 500000}, 'alignPiWindows': []})
         [(_, _, after)] = compact.prepare_kiro(self.policy(), self.kiro)
         self.assertEqual(after['text'].count('"compaction.autoCompactionThreshold": 25,'), 1)
+
+    def test_kiro_threshold_outside_the_open_range_is_rejected(self):
+        for window in (10 ** 11, 145001):
+            self.write_policy({**POLICY, 'kiroContextWindow': window})
+            with self.assertRaisesRegex(ValueError, 'outside'):
+                self.policy()
+
+    def test_main_check_and_apply_manage_kiro(self):
+        self.write_policy({**POLICY, 'kiroContextWindow': 1000000})
+        command = [sys.executable, str(ROOT / 'scripts/sync-compact-limit.py'), '--source', str(self.engine),
+                   '--source', str(self.private), '--claude-home', str(self.claude), '--codex-home', str(self.codex),
+                   '--kiro-home', str(self.kiro)]
+        check = subprocess.run(command + ['--check'], capture_output=True, text=True)
+        self.assertEqual(check.returncode, 1)
+        self.assertIn('settings/cli.json', check.stdout)
+        self.assertIn('compaction.autoCompactionThreshold 14.5 (% of 1000000)', check.stdout)
+        subprocess.run(command + ['--apply'], capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads((self.kiro / 'settings/cli.json').read_text()), {
+            'compaction.autoCompactionThreshold': 14.5, 'chat.disableAutoCompaction': False})
+        self.assertEqual(subprocess.run(command + ['--check'], capture_output=True, text=True).returncode, 0)
 
 
 if __name__ == '__main__':

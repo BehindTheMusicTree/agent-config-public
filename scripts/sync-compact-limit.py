@@ -280,7 +280,7 @@ def main():
         changes += prepare_kiro(policy, args.kiro_home.expanduser().resolve())
     summary = (f'target {policy["target"]}: Codex {CODEX_KEY} {policy["target"]}, '
                f'Claude {CLAUDE_KEY} {policy["claude_window"]}, Pi reserves = window - target'
-               + (f', Kiro {KIRO_THRESHOLD_KEY} {policy["kiro_threshold"]} (% of {policy["kiro_window"]})'
+               + (f', Kiro {KIRO_THRESHOLD_KEY} {kiro_threshold_value(policy["kiro_threshold"])} (% of {policy["kiro_window"]})'
                   if policy['kiro_threshold'] is not None else ''))
     if not changes:
         print(f'Up to date: {summary}')
