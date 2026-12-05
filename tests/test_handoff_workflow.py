@@ -30,6 +30,36 @@ class HandoffWorkflowTests(unittest.TestCase):
                 self.assertIn('implementation-plans.md', text)
                 self.assertIn('otherwise **Following** is completing the plan', text)
 
+    def test_all_targets_share_model_selection_and_launch_contract(self):
+        for path in ADAPTERS:
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                for phrase in ('`claude`, `codex`, `pi` or `kiro`', 'the active Pi model family',
+                               '`openai-codex`', '`anthropic`', 'optional `kiro` column',
+                               "&& pi <model flags> '@", 'resume from the attached recap',
+                               '&& kiro-cli chat <model flags>', '`--thinking <effort>`'):
+                    self.assertIn(phrase, text)
+
+    def test_shared_skill_identifies_native_pi_and_kiro_sessions(self):
+        skill = (ROOT / ADAPTERS[0]).read_text()
+        pi_probe, = (line for line in skill.splitlines() if line.startswith("printf 'pi:"))
+        for env, expected in (
+            ({}, 'pi: \nprovider: \nmodel: \n'),
+            ({'PI_CODING_AGENT': 'true', 'PI_PROVIDER': 'openai-codex', 'PI_MODEL': 'gpt-6.2-sol'},
+             'pi: true\nprovider: openai-codex\nmodel: gpt-6.2-sol\n'),
+        ):
+            with self.subTest(env=env):
+                result = subprocess.run(['/bin/bash', '-uc', pi_probe], env=env,
+                                        capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout, expected)
+        for client in ('pi', 'kiro'):
+            with self.subTest(client=client):
+                adapter = (ROOT / 'adapters' / f'{client}.md').read_text()
+                marker = f'Handoff runtime: `{client}`'
+                self.assertIn(marker, adapter)
+                self.assertIn(marker, skill)
+                self.assertNotIn(f'has no {client.capitalize()} target', adapter)
+
     def test_pointers_name_ranges(self):
         for path in ADAPTERS:
             with self.subTest(path=path):

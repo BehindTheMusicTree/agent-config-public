@@ -58,6 +58,7 @@ class InstructionsTests(unittest.TestCase):
         common = (ROOT / 'instructions/global.md').read_text().strip()
         self.assertIn(common, kiro['steering/AGENTS.md'])
         self.assertIn('## Kiro integration', kiro['steering/AGENTS.md'])
+        self.assertIn('Handoff runtime: `kiro`', kiro['steering/AGENTS.md'])
         for name, rule in installer.load_scopes(ROOT).items():
             body = (ROOT / rule['source']).read_text().strip()
             rendered = kiro[f'steering/agent-config-{name}.md']
@@ -73,6 +74,7 @@ class InstructionsTests(unittest.TestCase):
         pi = installer.render(ROOT, 'pi')
         self.assertEqual(list(pi), ['AGENTS.md'])
         self.assertIn('## Pi integration', pi['AGENTS.md'])
+        self.assertIn('Handoff runtime: `pi`', pi['AGENTS.md'])
         for name, rule in installer.load_scopes(ROOT).items():
             source = ROOT / rule['source']
             self.assertIn(str(source), pi['AGENTS.md'])
