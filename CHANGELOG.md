@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.4.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.3.0...v6.4.0) (2026-12-05)
+
+
+### Features
+
+* manage compaction targets and windows from one canonical policy ([#187](https://github.com/BehindTheMusicTree/agent-config-public/issues/187)) ([8d17359](https://github.com/BehindTheMusicTree/agent-config-public/commit/8d17359804f5f1b252c9b2ceefa75b880b18056f))
+
 ## [6.3.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.2.0...v6.3.0) (2026-12-05)
 
 
