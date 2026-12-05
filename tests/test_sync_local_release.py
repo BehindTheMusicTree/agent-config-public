@@ -83,7 +83,7 @@ class LocalReleaseTests(unittest.TestCase):
     def test_failed_install_restores_kiro_skills_and_steering(self):
         kiro = self.base / 'kiro'
         self.plugin.side_effect = RuntimeError('plugin failed')
-        with self.assertRaisesRegex(RuntimeError, 'Codex, Kiro and instructions restored'):
+        with self.assertRaisesRegex(RuntimeError, 'local skills and instructions restored'):
             sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
         self.assertFalse((kiro / 'skills/example').exists())
         self.assertFalse((kiro / 'steering/AGENTS.md').exists())
@@ -100,6 +100,34 @@ class LocalReleaseTests(unittest.TestCase):
         self.assertNotEqual(sync.kiro_drift({'public': self.repo}, self.base / 'kiro-empty'), [])
         with self.assertRaisesRegex(ValueError, 'must be distinct'):
             sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=self.codex)
+
+    def test_pi_is_synchronized_alongside_kiro_and_drift_is_reported(self):
+        kiro, pi = self.base / 'kiro', self.base / 'pi'
+        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro, pi_home=pi)
+        self.assertEqual((pi / 'skills/example').resolve(), source / 'skills/example')
+        self.assertEqual((kiro / 'skills/example').resolve(), source / 'skills/example')
+        entry = (pi / 'AGENTS.md').read_text()
+        self.assertIn('## Pi integration', entry)
+        self.assertIn(str(source), entry)
+        self.assertFalse((pi / 'steering').exists())
+        self.assertEqual(sync.pi_drift_source(source, pi), [])
+        self.assertNotEqual(sync.pi_drift_source(source, self.base / 'pi-empty'), [])
+        self.assertNotEqual(sync.pi_drift({'public': self.repo}, self.base / 'pi-empty'), [])
+        (pi / 'AGENTS.md').write_text('local edit')
+        with self.assertRaises(ValueError):
+            sync.pi_drift_source(source, pi)
+
+    def test_failed_install_restores_pi_and_distinct_directories_are_enforced(self):
+        pi = self.base / 'pi'
+        self.plugin.side_effect = RuntimeError('plugin failed')
+        with self.assertRaisesRegex(RuntimeError, 'local skills and instructions restored'):
+            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+        self.assertFalse((pi / 'skills/example').exists())
+        self.assertFalse((pi / 'AGENTS.md').exists())
+        with self.assertRaisesRegex(ValueError, 'Kiro and Pi skill directories must be distinct'):
+            sync.ensure_distinct_skills(self.codex, self.base / 'shared', self.base / 'shared')
+        with self.assertRaisesRegex(ValueError, 'Codex and Pi skill directories must be distinct'):
+            sync.ensure_distinct_skills(self.codex, None, self.codex)
 
     def test_instruction_outputs_are_limited_to_their_agent(self):
         outputs = sync.instructions.render(self.repo, 'kiro')
@@ -214,7 +242,7 @@ class LocalReleaseTests(unittest.TestCase):
         (self.claude / 'CLAUDE.md').write_text('original Claude')
         (self.codex / 'AGENTS.md').write_text('original Codex')
         self.plugin.side_effect = RuntimeError('installation failed')
-        with self.assertRaisesRegex(RuntimeError, 'Codex and instructions restored'):
+        with self.assertRaisesRegex(RuntimeError, 'local skills and instructions restored'):
             self.execute()
         self.assertEqual((self.claude / 'CLAUDE.md').read_text(), 'original Claude')
         self.assertEqual((self.codex / 'AGENTS.md').read_text(), 'original Codex')
@@ -266,7 +294,7 @@ class LocalReleaseTests(unittest.TestCase):
         }))
         with patch.object(sync.plugins, 'prepare_sources', return_value={}), patch.object(
                 sync.plugins, 'install_sources', side_effect=RuntimeError('failed')):
-            with self.assertRaisesRegex(RuntimeError, 'Codex and instructions restored'):
+            with self.assertRaisesRegex(RuntimeError, 'local skills and instructions restored'):
                 sync.synchronize_sources({'public': self.repo, 'private': private}, self.claude, self.codex,
                                          self.base / 'marketplaces')
         self.assertFalse((self.codex / 'skills/ops').exists())

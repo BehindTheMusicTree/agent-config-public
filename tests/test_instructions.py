@@ -69,6 +69,22 @@ class InstructionsTests(unittest.TestCase):
             else:
                 self.assertEqual(meta, {'inclusion': 'auto', 'name': f'agent-config-{name}', 'description': rule['when']})
 
+    def test_pi_routes_rules_and_installs_only_agents_md(self):
+        pi = installer.render(ROOT, 'pi')
+        self.assertEqual(list(pi), ['AGENTS.md'])
+        self.assertIn('## Pi integration', pi['AGENTS.md'])
+        for name, rule in installer.load_scopes(ROOT).items():
+            source = ROOT / rule['source']
+            self.assertIn(str(source), pi['AGENTS.md'])
+            self.assertNotIn(source.read_text().strip(), pi['AGENTS.md'])
+        home = self.base / 'pi home'
+        home.mkdir()
+        (home / 'AGENTS.md').write_text('Personal original')
+        installer.apply(installer.prepare(home, pi, agent='pi'))
+        self.assertEqual(installer.prepare(home, pi, agent='pi'), [])
+        installer.apply(installer.prepare(home, {}, restore=True, agent='pi'))
+        self.assertEqual((home / 'AGENTS.md').read_text(), 'Personal original')
+
     def test_kiro_installs_and_restores_under_steering(self):
         home = self.base / 'kiro home'
         (home / 'steering').mkdir(parents=True)

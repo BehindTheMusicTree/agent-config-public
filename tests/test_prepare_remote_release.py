@@ -28,9 +28,26 @@ class RemoteReleaseTests(unittest.TestCase):
 
     def test_kiro_home_reaches_only_snapshots_that_support_it(self):
         home = Path('/kiro')
-        self.assertEqual(remote.kiro_arguments(lambda a, kiro_home=None: None, home), {'kiro_home': home})
-        self.assertEqual(remote.kiro_arguments(lambda a: None, home), {})
-        self.assertEqual(remote.kiro_arguments(lambda a, kiro_home=None: None, None), {})
+        self.assertEqual(remote.target_arguments(lambda a, kiro_home=None: None, kiro_home=home), {'kiro_home': home})
+        self.assertEqual(remote.target_arguments(lambda a: None, kiro_home=home), {})
+        self.assertEqual(remote.target_arguments(lambda a, kiro_home=None: None, kiro_home=None), {})
+
+    def test_pi_home_reaches_only_snapshots_that_support_it(self):
+        home = Path('/pi')
+        self.assertEqual(remote.target_arguments(lambda a, pi_home=None: None, kiro_home=Path('/k'), pi_home=home), {'pi_home': home})
+        self.assertEqual(remote.target_arguments(lambda a, kiro_home=None, pi_home=None: None, kiro_home=Path('/k'), pi_home=home),
+                         {'kiro_home': Path('/k'), 'pi_home': home})
+
+    def test_pi_drift_fails_the_check_only_when_the_snapshot_can_report_it(self):
+        class Fake: pass
+        fake = Fake()
+        remote.target_drift(fake, 'source', None, Path('/pi'), False)
+        fake.pi_drift_source = lambda *args: []
+        remote.target_drift(fake, 'source', None, Path('/pi'), False)
+        fake.pi_drift_source = lambda *args: [Path('/pi/AGENTS.md')]
+        remote.target_drift(fake, 'source', None, None, False)
+        with self.assertRaisesRegex(ValueError, 'Pi skills or instructions differ from active release'):
+            remote.target_drift(fake, 'source', None, Path('/pi'), False)
 
     def test_profile_uses_dependency_pinned_by_private_release(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -85,7 +102,7 @@ class RemoteReleaseTests(unittest.TestCase):
                 # Kiro is checked only when requested and supported by the snapshot.
                 self.assertEqual(remote.check_profile({}, releases, root / 'claude', root / 'codex', root / 'kiro'), sources)
                 fake.kiro_drift = lambda *args: [root / 'kiro/skills/review']
-                with self.assertRaisesRegex(ValueError, 'Kiro skills or steering differ'):
+                with self.assertRaisesRegex(ValueError, 'Kiro skills or instructions differ'):
                     remote.check_profile({}, releases, root / 'claude', root / 'codex', root / 'kiro')
                 self.assertEqual(remote.check_profile({}, releases, root / 'claude', root / 'codex'), sources)
                 calls = []
