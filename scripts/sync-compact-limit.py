@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Translate one canonical compaction policy into Codex, Claude Code and Pi settings.
+"""Translate one canonical compaction policy into Codex, Claude Code, Pi and Kiro settings.
 
 settings/compaction-policy.json (shipped by one source) declares the target in tokens. Codex
 compacts when the context reaches model_auto_compact_token_limit, so it gets the target. Claude
@@ -7,9 +7,12 @@ Code compacts at CLAUDE_CODE_AUTO_COMPACT_WINDOW minus an internal reserve that 
 so the window is target + claudeCompactReserveTokens (settings/compact.json); re-measure that
 reserve with Claude's /context ("Autocompact buffer") after a Claude Code upgrade. Pi compacts
 when contextTokens > contextWindow - reserveTokens, so each managed model gets
-reserveTokens = reference window - target. Without the policy file nothing is touched.
+reserveTokens = reference window - target. Kiro only has a percentage, so with the optional
+kiroContextWindow the threshold is 100 * target / window (two decimals, as Kiro accepts). Without
+the policy file nothing is touched.
 """
 import argparse
+from decimal import Decimal, ROUND_HALF_EVEN
 import importlib.util
 import json
 import os
@@ -23,6 +26,9 @@ CODEX_KEY = 'model_auto_compact_token_limit'
 CODEX_WINDOW_KEY = 'model_context_window'
 POLICY_PATH = 'settings/compaction-policy.json'
 POLICY_KEYS = {'targetTokens', 'piContextWindows', 'codexWindowMode', 'alignPiWindows'}
+OPTIONAL_POLICY_KEYS = {'kiroContextWindow'}
+KIRO_THRESHOLD_KEY = 'compaction.autoCompactionThreshold'
+KIRO_DISABLE_KEY = 'chat.disableAutoCompaction'
 DISABLE_KEYS = ('DISABLE_COMPACT', 'DISABLE_AUTO_COMPACT')
 
 
@@ -63,8 +69,8 @@ def load_policy(roots):
         data = json.loads(path.read_text(encoding='utf-8'))
     except json.JSONDecodeError as error:
         raise ValueError(f'{path}: invalid JSON: {error}') from error
-    if not isinstance(data, dict) or set(data) != POLICY_KEYS:
-        raise ValueError(f'{path}: expected exactly the keys {sorted(POLICY_KEYS)}')
+    if not isinstance(data, dict) or not POLICY_KEYS <= set(data) <= POLICY_KEYS | OPTIONAL_POLICY_KEYS:
+        raise ValueError(f'{path}: expected the keys {sorted(POLICY_KEYS)} and optionally {sorted(OPTIONAL_POLICY_KEYS)}')
     target = data['targetTokens']
     if not is_positive_int(target):
         raise ValueError(f'{path}: targetTokens must be a positive integer')
@@ -86,11 +92,20 @@ def load_policy(roots):
     unknown = [model for model in align if model not in windows]
     if unknown:
         raise ValueError(f'{path}: alignPiWindows entries missing from piContextWindows: {unknown}')
+    kiro_window = data.get('kiroContextWindow')
+    kiro_threshold = None
+    if 'kiroContextWindow' in data:
+        if not is_positive_int(kiro_window) or kiro_window <= target:
+            raise ValueError(f'{path}: kiroContextWindow must be an integer larger than targetTokens')
+        kiro_threshold = (Decimal(100) * target / kiro_window).quantize(Decimal('0.01'), rounding=ROUND_HALF_EVEN)
+        if not 0 < kiro_threshold < 100:
+            raise ValueError(f'{path}: kiroContextWindow gives a threshold outside (0, 100): {kiro_threshold}')
     reserve_roots = [root for root in roots if (root / 'settings/compact.json').is_file()]
     if len(reserve_roots) != 1:
         raise ValueError(f'Exactly one source must provide settings/compact.json, found {len(reserve_roots)}')
     return {'target': target, 'claude_window': target + load_reserve(reserve_roots[0]),
-            'pi_windows': dict(windows), 'align': list(align)}
+            'pi_windows': dict(windows), 'align': list(align),
+            'kiro_window': kiro_window, 'kiro_threshold': kiro_threshold}
 
 
 def render_codex(text, limit, remove=None):
@@ -198,6 +213,22 @@ def prepare_pi(policy, pi_home):
     return changes
 
 
+def kiro_threshold_value(threshold):
+    """Return the threshold as a JSON number: an integer when whole, else a float with at most two decimals."""
+    return int(threshold) if threshold == threshold.to_integral_value() else float(threshold)
+
+
+def prepare_kiro(policy, kiro_home):
+    """Manage Kiro's global threshold and keep automatic compaction on; no-op without kiroContextWindow."""
+    if policy['kiro_threshold'] is None:
+        return []
+    path = kiro_home / 'settings/cli.json'
+    before, data = read_json_object(path, kiro_home)
+    data[KIRO_THRESHOLD_KEY] = kiro_threshold_value(policy['kiro_threshold'])
+    data[KIRO_DISABLE_KEY] = False
+    return json_change(path, before, data)
+
+
 def compose_claude(policy, claude_home, base=()):
     """Set the Claude window on top of pending changes to settings.json, so the file is written once."""
     path = claude_home / 'settings.json'
@@ -229,6 +260,7 @@ def main():
     parser.add_argument('--claude-home', type=Path, default=Path(os.environ.get('CLAUDE_CONFIG_DIR', Path.home() / '.claude')))
     parser.add_argument('--codex-home', type=Path, default=Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')))
     parser.add_argument('--pi-home', type=Path, help='also manage Pi compaction and declared windows there')
+    parser.add_argument('--kiro-home', type=Path, help='also manage the Kiro compaction threshold there')
     parser.add_argument('--source', type=Path, action='append', help='source root providing the policy (repeatable); defaults to this repository')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--apply', action='store_true', help='write the managed compaction settings')
@@ -244,8 +276,12 @@ def main():
     changes = compose_claude(policy, claude_home) + prepare_codex(policy, codex_home)
     if args.pi_home:
         changes += prepare_pi(policy, args.pi_home.expanduser().resolve())
+    if args.kiro_home:
+        changes += prepare_kiro(policy, args.kiro_home.expanduser().resolve())
     summary = (f'target {policy["target"]}: Codex {CODEX_KEY} {policy["target"]}, '
-               f'Claude {CLAUDE_KEY} {policy["claude_window"]}, Pi reserves = window - target')
+               f'Claude {CLAUDE_KEY} {policy["claude_window"]}, Pi reserves = window - target'
+               + (f', Kiro {KIRO_THRESHOLD_KEY} {policy["kiro_threshold"]} (% of {policy["kiro_window"]})'
+                  if policy['kiro_threshold'] is not None else ''))
     if not changes:
         print(f'Up to date: {summary}')
         return 0

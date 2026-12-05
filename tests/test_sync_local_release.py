@@ -227,6 +227,27 @@ class LocalReleaseTests(unittest.TestCase):
         (pi / 'settings.json').write_text('{}')
         self.assertEqual([path.name for path in sync.pi_compaction_paths([source], pi)], ['settings.json'])
 
+    def test_kiro_threshold_is_applied_checked_and_rolled_back(self):
+        kiro = self.base / 'kiro'
+        (self.repo / 'settings').mkdir(exist_ok=True)
+        (self.repo / 'settings/compaction-policy.json').write_text(json.dumps({**self.POLICY, 'kiroContextWindow': 1000000}))
+        self.git('add', '.')
+        self.git('commit', '-qm', 'policy')
+        self.git('tag', '-f', 'v1.0.0')
+        self.plugin.side_effect = RuntimeError('installation failed')
+        with self.assertRaises(RuntimeError):
+            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
+        self.assertFalse((kiro / 'settings/cli.json').exists())
+        self.plugin.side_effect = None
+        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
+        self.assertEqual(json.loads((kiro / 'settings/cli.json').read_text()), {
+            'compaction.autoCompactionThreshold': 14.5, 'chat.disableAutoCompaction': False})
+        self.assertEqual(sync.kiro_compaction_paths([source], kiro), [])
+        self.assertEqual(sync.kiro_drift_source(source, kiro), [])
+        (kiro / 'settings/cli.json').write_text('{}')
+        self.assertEqual([path.name for path in sync.kiro_drift_source(source, kiro)], ['cli.json'])
+        self.assertIn('cli.json', [path.name for path in sync.kiro_drift({'public': source}, kiro)])
+
     def test_multisource_policy_shares_one_claude_write_with_permissions(self):
         private = self.base / 'private'
         private.mkdir()
