@@ -63,6 +63,51 @@ class LocalReleaseTests(unittest.TestCase):
         self.assertTrue((self.claude / 'CLAUDE.md').is_file())
         self.assertEqual(self.execute(), source)
 
+    def test_kiro_is_synchronized_checked_and_rolled_back(self):
+        kiro = self.base / 'kiro'
+        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
+        self.assertEqual((kiro / 'skills/example').resolve(), source / 'skills/example')
+        self.assertIn(str(source), (kiro / 'steering/AGENTS.md').read_text())
+        self.assertTrue((kiro / '.agent-config-instructions.json').is_file())
+        with patch.object(sync.plugins, 'prepare_sources', return_value={}), patch.object(
+                sync.plugins, 'install_sources'):
+            sync.synchronize_sources({'public': self.repo}, self.claude, self.codex, self.base / 'marketplaces',
+                                     kiro_home=self.base / 'kiro-multi')
+        self.assertTrue((self.base / 'kiro-multi/skills/example').is_symlink())
+        self.assertEqual(sync.plan_sources({'public': self.repo}, self.claude, self.codex,
+                                           kiro_home=self.base / 'kiro-multi')[2], [])
+        (self.base / 'kiro-multi/steering/AGENTS.md').write_text('local edit')
+        with self.assertRaises(ValueError):
+            sync.plan_sources({'public': self.repo}, self.claude, self.codex, kiro_home=self.base / 'kiro-multi')
+
+    def test_failed_install_restores_kiro_skills_and_steering(self):
+        kiro = self.base / 'kiro'
+        self.plugin.side_effect = RuntimeError('plugin failed')
+        with self.assertRaisesRegex(RuntimeError, 'Codex, Kiro and instructions restored'):
+            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
+        self.assertFalse((kiro / 'skills/example').exists())
+        self.assertFalse((kiro / 'steering/AGENTS.md').exists())
+        self.assertFalse((self.codex / 'skills/example').exists())
+
+    def test_kiro_drift_is_reported_and_shared_skill_directory_rejected(self):
+        kiro = self.base / 'kiro'
+        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
+        self.assertEqual(sync.kiro_drift_source(source, kiro), [])
+        self.assertNotEqual(sync.kiro_drift_source(source, self.base / 'kiro-empty'), [])
+        (kiro / 'skills/example').unlink()
+        with self.assertRaisesRegex(ValueError, 'Managed link was modified or removed'):
+            sync.kiro_drift_source(source, kiro)
+        self.assertNotEqual(sync.kiro_drift({'public': self.repo}, self.base / 'kiro-empty'), [])
+        with self.assertRaisesRegex(ValueError, 'must be distinct'):
+            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=self.codex)
+
+    def test_instruction_outputs_are_limited_to_their_agent(self):
+        outputs = sync.instructions.render(self.repo, 'kiro')
+        with self.assertRaisesRegex(ValueError, 'Unexpected codex output'):
+            sync.instructions.prepare(self.codex, outputs, agent='codex')
+        with self.assertRaisesRegex(ValueError, 'Unexpected kiro output'):
+            sync.instructions.prepare(self.base / 'kiro', sync.instructions.render(self.repo, 'claude'), agent='kiro')
+
     def test_installs_global_ignore_and_reports_drift(self):
         with patch.object(sync.plugins, 'prepare_sources', return_value={}), patch.object(
                 sync.plugins, 'install_sources'):

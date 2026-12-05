@@ -58,6 +58,28 @@ def reject_workflow_policies(root):
         raise ValueError(f'Workflow policies are no longer supported; merge them into the workflow sources: {root / "instructions/workflows"}')
 
 
+def entry_name(agent):
+    return {'claude': 'CLAUDE.md', 'kiro': 'steering/AGENTS.md'}.get(agent, 'AGENTS.md')
+
+
+def native_rule(agent, relative, rule, notice, body):
+    """Return a rule file the client loads itself, or None when the rule must be routed from the entrypoint."""
+    if agent == 'claude' and 'paths' in rule:
+        header = '---\npaths: ' + json.dumps(rule['paths']) + '\n---\n\n'
+    elif agent == 'kiro' and 'paths' in rule:
+        header = '---\ninclusion: fileMatch\nfileMatchPattern: ' + json.dumps(rule['paths']) + '\n---\n\n'
+    elif agent == 'kiro':
+        name = Path(relative).stem
+        header = ('---\ninclusion: auto\nname: ' + json.dumps(name) + '\ndescription: ' + json.dumps(rule['when']) + '\n---\n\n')
+    else:
+        return None
+    return relative, header + notice + '\n' + body + '\n'
+
+
+def rule_directory(agent):
+    return 'steering' if agent == 'kiro' else 'rules'
+
+
 def render(root, agent):
     root = root.resolve()
     reject_workflow_policies(root)
@@ -69,21 +91,22 @@ def render(root, agent):
     for name, rule in load_scopes(root).items():
         body = read_source(root, rule['source'])
         source = root / rule['source']
-        if 'paths' in rule and agent == 'claude':
-            header = '---\npaths: ' + json.dumps(rule['paths']) + '\n---\n\n'
-            outputs[f'rules/agent-config-{name}.md'] = header + notice + '\n' + body + '\n'
+        native = native_rule(agent, f'{rule_directory(agent)}/agent-config-{name}.md', rule, notice, body)
+        if native:
+            outputs[native[0]] = native[1]
         else:
             condition = rule.get('when') or ('Working on files matching ' + ', '.join(f'`{p}`' for p in rule['paths']))
             routing.append(f'- {condition}: read `{source}`. Apply only within that scope.')
-    entry = 'CLAUDE.md' if agent == 'claude' else 'AGENTS.md'
-    outputs[entry] = notice + '\n' + common + '\n\n' + adapter + '\n\n' + '\n'.join(routing) + '\n'
+    entry = entry_name(agent)
+    sections = [common, adapter] + (['\n'.join(routing)] if len(routing) > 1 else [])
+    outputs[entry] = notice + '\n' + '\n\n'.join(sections) + '\n'
     return outputs
 
 
 def render_sources(sources, agent):
     if not sources:
         raise ValueError('No instruction sources specified')
-    entry = 'CLAUDE.md' if agent == 'claude' else 'AGENTS.md'
+    entry = entry_name(agent)
     notices = []
     sections = []
     routing = []
@@ -105,12 +128,12 @@ def render_sources(sources, agent):
         for rule_name, rule in load_scopes(root).items():
             source = root / rule['source']
             body = read_source(root, rule['source'])
-            if 'paths' in rule and agent == 'claude':
-                relative = f'rules/agent-config-{name}-{rule_name}.md'
+            relative = f'{rule_directory(agent)}/agent-config-{name}-{rule_name}.md'
+            native = native_rule(agent, relative, rule, notice, body)
+            if native:
                 if relative in outputs:
                     raise ValueError(f'Instruction rule collision: {relative}')
-                header = '---\npaths: ' + json.dumps(rule['paths']) + '\n---\n\n'
-                outputs[relative] = header + notice + '\n' + body + '\n'
+                outputs[relative] = native[1]
             else:
                 condition = rule.get('when') or ('Working on files matching ' + ', '.join(f'`{p}`' for p in rule['paths']))
                 routing.append(f'- {condition}: read `{source}`. Apply only within that scope.')
@@ -120,9 +143,16 @@ def render_sources(sources, agent):
     return outputs
 
 
+AGENT_PATHS = {
+    'claude': re.compile(r'CLAUDE\.md|rules/agent-config-[a-z0-9-]+\.md'),
+    'codex': re.compile(r'AGENTS\.md'),
+    'kiro': re.compile(r'steering/(?:AGENTS|agent-config-[a-z0-9-]+)\.md'),
+}
+
+
 def safe_target(home, relative, legacy=False):
-    if (relative not in ('CLAUDE.md', 'AGENTS.md', STATE)
-            and not re.fullmatch(r'rules/agent-config-[a-z0-9-]+\.md', relative)
+    if (relative not in ('CLAUDE.md', 'AGENTS.md', 'steering/AGENTS.md', STATE)
+            and not re.fullmatch(r'(?:rules|steering)/agent-config-[a-z0-9-]+\.md', relative)
             and not (legacy and LEGACY_POLICY.fullmatch(relative))):
         raise ValueError(f'Unexpected managed path: {relative}')
     target = home / relative
@@ -181,7 +211,11 @@ def write_snapshot(path, value):
         Path(temp).unlink(missing_ok=True)
 
 
-def prepare(home, outputs, restore=False):
+def prepare(home, outputs, restore=False, agent=None):
+    if agent is not None:
+        unexpected = [relative for relative in outputs if not AGENT_PATHS[agent].fullmatch(relative)]
+        if unexpected:
+            raise ValueError(f'Unexpected {agent} output: {unexpected[0]}')
     state_path = safe_target(home, STATE)
     old_state = snapshot(state_path)
     state = json.loads(old_state['text']) if old_state else {'version': 1, 'files': {}}
@@ -231,9 +265,11 @@ def apply(changes):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--agent', choices=['claude', 'codex', 'all'], default='all')
+    parser.add_argument('--agent', choices=['claude', 'codex', 'kiro', 'all'], default='all',
+                        help='all means claude and codex; kiro is installed only on request')
     parser.add_argument('--claude-home', type=Path, default=Path(os.environ.get('CLAUDE_CONFIG_DIR', Path.home() / '.claude')))
     parser.add_argument('--codex-home', type=Path, default=Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')))
+    parser.add_argument('--kiro-home', type=Path, default=Path.home() / '.kiro')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--apply', action='store_true', help='install generated instructions')
     mode.add_argument('--restore', action='store_true', help='restore the files saved before first installation')
@@ -247,7 +283,7 @@ def main():
             print(f'WARNING: {override} masks AGENTS.md; it will not be modified.', file=sys.stderr)
             if not args.restore:
                 raise ValueError('Resolve the active Codex global override before installation')
-        changes.extend(prepare(home, render(ROOT, agent), args.restore))
+        changes.extend(prepare(home, render(ROOT, agent), args.restore, agent))
     if not args.restore:
         changes.extend(prepare_git_ignore())
     if len({path for path, _, _ in changes}) != len(changes):
