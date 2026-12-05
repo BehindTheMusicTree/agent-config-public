@@ -235,7 +235,7 @@ def check_profile(profile, releases, claude_home, codex_home, kiro_home=None, pi
     sync.plugins.verify_sources(prepared, claude_home)
     _, links, changes = sync.plan_sources(sources, claude_home, codex_home)
     if links or changes:
-        raise ValueError('Skills, instructions, global Git ignores, the Codex compaction threshold or the Codex hooks differ from active sources')
+        raise ValueError('Skills, instructions, global Git ignores, the compaction settings or the Codex hooks differ from active sources')
     target_drift(sync, sources, kiro_home, pi_home, True)
     return sources
 
@@ -268,7 +268,10 @@ def check_remote(repo, version, releases, claude_home, codex_home, kiro_home=Non
     for agent, home in (('claude', claude_home), ('codex', codex_home)):
         if sync.instructions.prepare(home, sync.instructions.render(source, agent)):
             raise ValueError(f'{agent} global instructions differ from active release')
-    if sync.compact.prepare(claude_home, codex_home, source):
+    if hasattr(sync, 'compaction_changes_source'):
+        if sync.compaction_changes_source(source, claude_home, codex_home):
+            raise ValueError('Claude or Codex compaction settings differ from the active release policy')
+    elif sync.compact.prepare(claude_home, codex_home, source):  # releases that derive Codex from Claude
         raise ValueError('Codex compaction threshold differs from the Claude compaction window')
     if sync.codex_hooks.prepare(codex_home, source):
         raise ValueError('Codex graphify hook differs from the active release')

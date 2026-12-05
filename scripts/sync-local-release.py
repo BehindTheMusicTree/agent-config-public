@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synchronize Codex and optional Kiro and Pi skills, global instructions, the derived Codex compaction threshold, managed Claude permissions and the Codex graphify hook from a local release tag."""
+"""Synchronize Codex and optional Kiro and Pi skills, global instructions, the canonical compaction policy, managed Claude permissions and the Codex graphify hook from a local release tag."""
 import argparse
 import importlib.util
 import os
@@ -36,12 +36,16 @@ def plan_sources(sources, claude_home, codex_home, adopt_from=None, remove_sourc
     changes = []
     for agent, home in (('claude', claude_home), ('codex', codex_home), *extra_agents(kiro_home, pi_home)):
         changes.extend(instructions.prepare(home, instructions.render_sources(sources, agent), agent=agent))
-    if compact.claude_window(claude_home) is not None:
-        changes.extend(compact.prepare(claude_home, codex_home, compact_root(sources)))
+    policy = compact.load_policy(sources.values())
+    if policy is not None:
+        changes.extend(compact.prepare_codex(policy, codex_home))
+        if pi_home:
+            changes.extend(compact.prepare_pi(policy, pi_home))
     # Always prepared, so malformed settings fail before any side effect; applied later when excluded here.
     permission_changes = permissions.prepare(claude_home, list(sources.values()))
+    claude_changes = compact.compose_claude(policy, claude_home, permission_changes) if policy else permission_changes
     if include_permissions:
-        changes.extend(permission_changes)
+        changes.extend(claude_changes)
     changes.extend(codex_hooks.prepare(codex_home, hooks_root(sources)))
     changes.extend(instructions.prepare_git_ignore())
     if len({path for path, _, _ in changes}) != len(changes):
@@ -94,20 +98,25 @@ def kiro_drift_source(source, kiro_home):
     return target_drift_source(source, 'kiro', kiro_home)
 
 
+def pi_compaction_paths(roots, pi_home):
+    policy = compact.load_policy(roots)
+    return [path for path, _, _ in compact.prepare_pi(policy, pi_home)] if policy else []
+
+
 def pi_drift(sources, pi_home):
-    return target_drift(sources, 'pi', pi_home)
+    return target_drift(sources, 'pi', pi_home) + pi_compaction_paths(sources.values(), pi_home)
 
 
 def pi_drift_source(source, pi_home):
-    return target_drift_source(source, 'pi', pi_home)
+    return target_drift_source(source, 'pi', pi_home) + pi_compaction_paths([source], pi_home)
 
 
-def compact_root(sources):
-    """Return the single source that ships settings/compact.json."""
-    roots = [root for root in sources.values() if (root / 'settings/compact.json').is_file()]
-    if len(roots) != 1:
-        raise ValueError(f'Exactly one source must provide settings/compact.json, found {len(roots)}')
-    return roots[0]
+def compaction_changes_source(source, claude_home, codex_home):
+    """Return the Claude and Codex compaction changes of a single release; empty without a policy."""
+    policy = compact.load_policy([source])
+    if policy is None:
+        return []
+    return compact.compose_claude(policy, claude_home) + compact.prepare_codex(policy, codex_home)
 
 
 def hooks_root(sources):
@@ -128,7 +137,12 @@ def synchronize_source(source, claude_home, codex_home, adopt_from=None, kiro_ho
     changes = []
     for agent, home in (('claude', claude_home), ('codex', codex_home), *extra_agents(kiro_home, pi_home)):
         changes.extend(instructions.prepare(home, instructions.render(source, agent), agent=agent))
-    changes.extend(compact.prepare(claude_home, codex_home, source))
+    policy = compact.load_policy([source])
+    if policy is not None:
+        changes.extend(compact.prepare_codex(policy, codex_home))
+        if pi_home:
+            changes.extend(compact.prepare_pi(policy, pi_home))
+        compact.compose_claude(policy, claude_home)  # fail before any side effect; written after the plugin install
     changes.extend(codex_hooks.prepare(codex_home, source))
     changes.extend(instructions.prepare_git_ignore())
     if len({path for path, _, _ in changes}) != len(changes):
@@ -139,7 +153,7 @@ def synchronize_source(source, claude_home, codex_home, adopt_from=None, kiro_ho
         extra.append((home / 'skills', extra_desired, extra_changes))
     _apply_plan(destination, desired, link_changes, changes,
                 lambda: plugins.install(source, claude_home, source.parent.parent / 'marketplaces'),
-                extra_skills=extra)
+                (lambda: compact.compose_claude(policy, claude_home)) if policy else None, extra)
     return source
 
 
@@ -150,9 +164,14 @@ def synchronize_sources(sources, claude_home, codex_home, stages, adopt_from=Non
                                                   include_permissions=False, kiro_home=kiro_home, pi_home=pi_home)
     extra = plan_extra_skills(sources, kiro_home, pi_home, remove_sources)
     prepared = plugins.prepare_sources(sources, stages)
+    policy = compact.load_policy(sources.values())
+
+    def late_claude_changes():
+        base = permissions.prepare(claude_home, list(sources.values()))
+        return compact.compose_claude(policy, claude_home, base) if policy else base
+
     _apply_plan(codex_home / 'skills', desired, link_changes, changes,
-                lambda: plugins.install_sources(prepared, claude_home),
-                lambda: permissions.prepare(claude_home, list(sources.values())), extra)
+                lambda: plugins.install_sources(prepared, claude_home), late_claude_changes, extra)
     return sources
 
 
