@@ -4,6 +4,14 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.2.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.1.0...v6.2.0) (2026-12-05)
+
+
+### Features
+
+* add Kiro CLI target ([#182](https://github.com/BehindTheMusicTree/agent-config-public/issues/182)) ([6038f79](https://github.com/BehindTheMusicTree/agent-config-public/commit/6038f7952c33e0b31969599871d9b9f1f862ab1d))
+* add Pi target ([#183](https://github.com/BehindTheMusicTree/agent-config-public/issues/183)) ([6a2a7f3](https://github.com/BehindTheMusicTree/agent-config-public/commit/6a2a7f382d4e82e5346d98ec881409b36520ef5d))
+
 ## [6.1.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.0.2...v6.1.0) (2026-12-04)
 
 
