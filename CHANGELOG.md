@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.3.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.2.0...v6.3.0) (2026-12-05)
+
+
+### Features
+
+* **handoff:** support native Pi and Kiro sessions ([#185](https://github.com/BehindTheMusicTree/agent-config-public/issues/185)) ([8f19ec2](https://github.com/BehindTheMusicTree/agent-config-public/commit/8f19ec2e3d152456954211971d650611d83320fd))
+
 ## [6.2.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.1.0...v6.2.0) (2026-12-05)
 
 
