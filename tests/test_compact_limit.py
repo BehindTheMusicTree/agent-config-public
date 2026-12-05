@@ -1,6 +1,9 @@
 import importlib.util
 import json
+from decimal import Decimal
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -27,7 +30,8 @@ class CompactLimitTests(unittest.TestCase):
         self.claude = base / 'claude'
         self.codex = base / 'codex'
         self.pi = base / 'pi'
-        for home in (self.claude, self.codex, self.pi):
+        self.kiro = base / 'kiro'
+        for home in (self.claude, self.codex, self.pi, self.kiro):
             home.mkdir()
         self.engine = base / 'engine'
         (self.engine / 'settings').mkdir(parents=True)
@@ -64,6 +68,9 @@ class CompactLimitTests(unittest.TestCase):
             {**POLICY, 'piContextWindows': {'nomodel': 500000}, 'alignPiWindows': []},
             {**POLICY, 'alignPiWindows': ['openai-codex/unknown']},
             {**POLICY, 'alignPiWindows': ['openai-codex/gpt-6.2-sol'] * 2},
+            {**POLICY, 'kiroContextWindow': 145000},
+            {**POLICY, 'kiroContextWindow': True},
+            {**POLICY, 'kiroContextWindow': '1000000'},
         ]
         for data in bad:
             self.write_policy(data)
@@ -205,6 +212,73 @@ class CompactLimitTests(unittest.TestCase):
     def test_pi_without_aligned_models_leaves_models_json_alone(self):
         self.write_policy({**POLICY, 'alignPiWindows': []})
         self.assertEqual([path.name for path, _, _ in compact.prepare_pi(self.policy(), self.pi)], ['settings.json'])
+
+    def test_kiro_is_untouched_without_a_kiro_window(self):
+        (self.kiro / 'settings').mkdir()
+        (self.kiro / 'settings/cli.json').write_text('{"compaction.autoCompactionThreshold": 80}')
+        self.assertIsNone(self.policy()['kiro_threshold'])
+        self.assertEqual(compact.prepare_kiro(self.policy(), self.kiro), [])
+
+    def test_kiro_sets_threshold_and_keeps_sibling_keys(self):
+        self.write_policy({**POLICY, 'kiroContextWindow': 1000000})
+        (self.kiro / 'settings').mkdir()
+        (self.kiro / 'settings/cli.json').write_text(json.dumps({
+            'chat.defaultModel': 'claude-opus-5.5', 'compaction.autoCompactionThreshold': 80,
+            'chat.disableAutoCompaction': True}))
+        self.assertEqual(self.policy()['kiro_threshold'], Decimal('14.50'))
+        [(path, _, after)] = compact.prepare_kiro(self.policy(), self.kiro)
+        self.assertEqual(path, self.kiro / 'settings/cli.json')
+        self.assertEqual(json.loads(after['text']), {
+            'chat.defaultModel': 'claude-opus-5.5', 'compaction.autoCompactionThreshold': 14.5,
+            'chat.disableAutoCompaction': False})
+
+    def test_kiro_is_idempotent_creates_missing_file_and_refuses_bad_files(self):
+        self.write_policy({**POLICY, 'kiroContextWindow': 1000000})
+        policy = self.policy()
+        [(path, before, after)] = compact.prepare_kiro(policy, self.kiro)
+        self.assertIsNone(before)
+        self.assertEqual(after['mode'], 0o600)
+        path.parent.mkdir()
+        path.write_text(after['text'])
+        self.assertEqual(compact.prepare_kiro(policy, self.kiro), [])
+        path.write_text('{')
+        with self.assertRaises(ValueError):
+            compact.prepare_kiro(policy, self.kiro)
+        path.write_text('[]')
+        with self.assertRaises(ValueError):
+            compact.prepare_kiro(policy, self.kiro)
+        path.unlink()
+        path.symlink_to(self.kiro / 'elsewhere.json')
+        with self.assertRaises(ValueError):
+            compact.prepare_kiro(policy, self.kiro)
+
+    def test_kiro_threshold_rounds_to_two_decimals_and_whole_numbers_stay_integers(self):
+        self.write_policy({**POLICY, 'kiroContextWindow': 986000})
+        self.assertEqual(self.policy()['kiro_threshold'], Decimal('14.71'))
+        self.write_policy({**POLICY, 'targetTokens': 100000, 'kiroContextWindow': 400000,
+                           'piContextWindows': {'a/b': 500000}, 'alignPiWindows': []})
+        [(_, _, after)] = compact.prepare_kiro(self.policy(), self.kiro)
+        self.assertEqual(after['text'].count('"compaction.autoCompactionThreshold": 25,'), 1)
+
+    def test_kiro_threshold_outside_the_open_range_is_rejected(self):
+        for window in (10 ** 11, 145001):
+            self.write_policy({**POLICY, 'kiroContextWindow': window})
+            with self.assertRaisesRegex(ValueError, 'outside'):
+                self.policy()
+
+    def test_main_check_and_apply_manage_kiro(self):
+        self.write_policy({**POLICY, 'kiroContextWindow': 1000000})
+        command = [sys.executable, str(ROOT / 'scripts/sync-compact-limit.py'), '--source', str(self.engine),
+                   '--source', str(self.private), '--claude-home', str(self.claude), '--codex-home', str(self.codex),
+                   '--kiro-home', str(self.kiro)]
+        check = subprocess.run(command + ['--check'], capture_output=True, text=True)
+        self.assertEqual(check.returncode, 1)
+        self.assertIn('settings/cli.json', check.stdout)
+        self.assertIn('compaction.autoCompactionThreshold 14.5 (% of 1000000)', check.stdout)
+        subprocess.run(command + ['--apply'], capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads((self.kiro / 'settings/cli.json').read_text()), {
+            'compaction.autoCompactionThreshold': 14.5, 'chat.disableAutoCompaction': False})
+        self.assertEqual(subprocess.run(command + ['--check'], capture_output=True, text=True).returncode, 0)
 
 
 if __name__ == '__main__':
