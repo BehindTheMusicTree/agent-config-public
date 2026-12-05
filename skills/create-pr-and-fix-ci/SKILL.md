@@ -9,11 +9,23 @@ Open a PR for the current branch, then keep fixing failing CI checks and mergeab
 
 Arguments: optional existing PR number/URL, plus `--intent`, `--depth`, and `--base` from the shared PR policy. `create-pr` enables auto-merge per the policy's **Auto-merge** section; pass `--no-auto-merge` through to skip it. After each CI fix push, recheck the method and confirmed head using the policy’s Auto-merge section.
 
+## Step 0 — Offer a handoff or a cheaper model
+
+Skip this step when an existing PR was supplied or when running as a subagent. Otherwise run `python3 "$SKILL_REPO_ROOT/scripts/context-size.py" --client codex` before reading the policy. It measures the session's context from its transcript. When it exits non-zero, continue and say in one line that the context size could not be read. Otherwise act on `action`:
+
+- `offer_handoff`: the context is at or above `threshold`, so the PR and CI loop would re-read it on every turn. Ask the user one question: hand off now (recommended) or continue here. On a handoff, invoke `$handoff` with **Following** set to this workflow's invocation, with its arguments and the validation evidence so far, then stop. On continue, do not offer again in this run.
+- `offer_model_switch`: the context is small and the model is a heavy one for PR work. Ask the user one question: switch to the `pr-bump-release` model of the global instructions' **Handoff models** table for this client, or keep the current one. You cannot change your own model: on a switch, give the exact command for Codex's model switch and wait for the user to confirm it was applied.
+- `none`: continue without asking.
+
 ## Steps 1–2 — Select context and create or inspect the PR
 
 Read `$SKILL_REPO_ROOT/references/pr-policy.md` once. If an existing PR was supplied, read its current source/target, HEAD and review/validation evidence, apply the policy to missing evidence, and apply the policy’s Auto-merge section to reconcile and verify the method even if a request is already armed. Use `pr-context.py --pr <number> --intent <intent>` against the PR’s repository. Respect drafts and `--no-auto-merge`, then continue to Step 3. Do not create another PR. Before making CI or conflict fixes, use a task worktree checked out at this PR’s source branch and confirmed head SHA.
 
 Otherwise invoke `$create-pr` once, forwarding intent/depth/base and existing evidence (ready for review, without `--draft`). It owns coverage, intent-specific checks and final review. Capture the returned PR number, selected profile, reviewed state and validation evidence. Do not spawn a second preliminary reviewer in this wrapper.
+
+## Before Step 3 — Offer a handoff
+
+Skip this gate when the user already chose to continue at Step 0 or when running as a subagent. Run `python3 "$SKILL_REPO_ROOT/scripts/context-size.py" --client codex`. Only `action: offer_handoff` applies: ask the user one question, hand off now (recommended) or continue here. On a handoff, invoke `$handoff` with **Following** set to `create-pr-and-fix-ci <PR number>` with the same `--intent` and `--depth`, plus the reviewed SHA and validation evidence, then stop. When the script exits non-zero or reports another action, continue.
 
 ## Step 3 — Loop until CI is clean and the PR is mergeable
 
