@@ -26,6 +26,12 @@ class RemoteReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'identity changed'):
                 remote.verify_repository('org/public', 'R_original')
 
+    def test_kiro_home_reaches_only_snapshots_that_support_it(self):
+        home = Path('/kiro')
+        self.assertEqual(remote.kiro_arguments(lambda a, kiro_home=None: None, home), {'kiro_home': home})
+        self.assertEqual(remote.kiro_arguments(lambda a: None, home), {})
+        self.assertEqual(remote.kiro_arguments(lambda a, kiro_home=None: None, None), {})
+
     def test_profile_uses_dependency_pinned_by_private_release(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -76,6 +82,16 @@ class RemoteReleaseTests(unittest.TestCase):
                 self.assertEqual(remote.check_profile({}, releases, root / 'claude', root / 'codex'), sources)
                 with patch.object(fake, 'synchronize_sources', side_effect=AssertionError('unnecessary reinstall')):
                     self.assertEqual(remote.synchronize_profile({}, releases, root / 'claude', root / 'codex'), sources)
+                # Kiro is checked only when requested and supported by the snapshot.
+                self.assertEqual(remote.check_profile({}, releases, root / 'claude', root / 'codex', root / 'kiro'), sources)
+                fake.kiro_drift = lambda *args: [root / 'kiro/skills/review']
+                with self.assertRaisesRegex(ValueError, 'Kiro skills or steering differ'):
+                    remote.check_profile({}, releases, root / 'claude', root / 'codex', root / 'kiro')
+                self.assertEqual(remote.check_profile({}, releases, root / 'claude', root / 'codex'), sources)
+                calls = []
+                fake.synchronize_sources = lambda *args, kiro_home=None: calls.append(kiro_home)
+                remote.synchronize_profile({}, releases, root / 'claude', root / 'codex', kiro_home=root / 'kiro')
+                self.assertEqual(calls, [root / 'kiro'])
 
     def test_installer_is_loaded_from_the_snapshot_not_the_checkout(self):
         with tempfile.TemporaryDirectory(prefix='snapshot-test-') as directory:

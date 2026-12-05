@@ -16,7 +16,7 @@ spec.loader.exec_module(launchd_job)
 LABEL = 'org.behindthemusictree.agent-config.sync'
 
 
-def build_plist(active, state, interval, path, profile=None):
+def build_plist(active, state, interval, path, profile=None, kiro_home=None):
     if interval < 300:
         raise ValueError('Sync interval must be at least 300 seconds')
     runner = active / 'scripts/prepare-remote-release.py'
@@ -31,6 +31,10 @@ def build_plist(active, state, interval, path, profile=None):
         if not profile.is_file():
             raise ValueError(f'Profile not found: {profile}')
         arguments.extend(['--profile', str(profile)])
+    if kiro_home is not None:
+        if '--kiro-home' not in runner.read_text(encoding='utf-8'):
+            raise ValueError('The active release predates Kiro support; synchronize a newer release first')
+        arguments.extend(['--kiro-home', str(kiro_home.expanduser().resolve())])
     return {
         'Label': LABEL,
         'ProgramArguments': arguments,
@@ -42,8 +46,8 @@ def build_plist(active, state, interval, path, profile=None):
     }
 
 
-def install(active, state, agents, interval, path, profile=None):
-    config = build_plist(active, state, interval, path, profile)
+def install(active, state, agents, interval, path, profile=None, kiro_home=None):
+    config = build_plist(active, state, interval, path, profile, kiro_home)
     return launchd_job.install(config, agents, state / 'launchd-installed.plist')
 
 
@@ -58,11 +62,13 @@ def main():
     parser.add_argument('--agents', type=Path, default=Path.home() / 'Library/LaunchAgents')
     parser.add_argument('--interval', type=int, default=3600)
     parser.add_argument('--profile', type=Path, help='synchronize a public/private profile')
+    parser.add_argument('--kiro-home', type=Path, help='also synchronize Kiro skills and steering there')
     args = parser.parse_args()
     try:
         if args.action == 'install':
             active = args.state / ('current-profile' if args.profile else 'current')
-            target = install(active, args.state, args.agents, args.interval, os.environ.get('PATH', ''), args.profile)
+            target = install(active, args.state, args.agents, args.interval, os.environ.get('PATH', ''), args.profile,
+                             args.kiro_home)
             sys.stdout.write(f'Installed {target}\n')
         else:
             uninstall(args.state, args.agents)

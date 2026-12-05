@@ -44,6 +44,15 @@ class AutoSyncTests(unittest.TestCase):
             '--releases', str(self.state / 'releases'), '--profile', str(profile),
         ])
 
+    def test_kiro_is_opt_in_and_requires_a_supporting_release(self):
+        config = auto.build_plist(self.active, self.state, 3600, '/bin')
+        self.assertNotIn('--kiro-home', config['ProgramArguments'])
+        with self.assertRaisesRegex(ValueError, 'predates Kiro'):
+            auto.build_plist(self.active, self.state, 3600, '/bin', kiro_home=self.root / 'kiro')
+        (self.active / 'scripts/prepare-remote-release.py').write_text("parser.add_argument('--kiro-home')\n")
+        config = auto.build_plist(self.active, self.state, 3600, '/bin', kiro_home=self.root / 'kiro')
+        self.assertEqual(config['ProgramArguments'][-2:], ['--kiro-home', str(self.root / 'kiro')])
+
     def test_install_refuses_unmanaged_file(self):
         self.agents.mkdir()
         target = self.agents / (auto.LABEL + '.plist')
