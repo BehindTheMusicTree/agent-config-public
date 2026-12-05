@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synchronize Codex and optional Kiro skills, global instructions, the derived Codex compaction threshold, managed Claude permissions and the Codex graphify hook from a local release tag."""
+"""Synchronize Codex and optional Kiro and Pi skills, global instructions, the derived Codex compaction threshold, managed Claude permissions and the Codex graphify hook from a local release tag."""
 import argparse
 import importlib.util
 import os
@@ -27,14 +27,14 @@ codex_hooks = load('codex_hooks', 'sync-codex-hooks.py')
 
 
 def plan_sources(sources, claude_home, codex_home, adopt_from=None, remove_sources=(), include_permissions=True,
-                 kiro_home=None):
+                 kiro_home=None, pi_home=None):
     destination = codex_home / 'skills'
     desired, link_changes = skills.plan_sources(sources, destination, adopt_from, remove_sources=remove_sources)
     override = codex_home / 'AGENTS.override.md'
     if override.is_file() and override.read_text().strip():
         raise ValueError(f'Active override masks generated AGENTS.md: {override}')
     changes = []
-    for agent, home in (('claude', claude_home), ('codex', codex_home), *kiro_agent(kiro_home)):
+    for agent, home in (('claude', claude_home), ('codex', codex_home), *extra_agents(kiro_home, pi_home)):
         changes.extend(instructions.prepare(home, instructions.render_sources(sources, agent), agent=agent))
     if compact.claude_window(claude_home) is not None:
         changes.extend(compact.prepare(claude_home, codex_home, compact_root(sources)))
@@ -49,35 +49,57 @@ def plan_sources(sources, claude_home, codex_home, adopt_from=None, remove_sourc
     return desired, link_changes, changes
 
 
-def kiro_agent(kiro_home):
-    """Kiro is synchronized only when a home is given."""
-    return (('kiro', kiro_home),) if kiro_home else ()
+def extra_agents(kiro_home, pi_home):
+    """Kiro and Pi are synchronized only when a home is given."""
+    return tuple((agent, home) for agent, home in (('kiro', kiro_home), ('pi', pi_home)) if home)
 
 
-def ensure_distinct_skills(codex_home, kiro_home):
-    if kiro_home and (kiro_home / 'skills').resolve() == (codex_home / 'skills').resolve():
-        raise ValueError('Codex and Kiro skill directories must be distinct')
+def ensure_distinct_skills(codex_home, kiro_home=None, pi_home=None):
+    seen = {(codex_home / 'skills').resolve(): 'Codex'}
+    for agent, home in extra_agents(kiro_home, pi_home):
+        directory = (home / 'skills').resolve()
+        if directory in seen:
+            raise ValueError(f'{seen[directory]} and {agent.capitalize()} skill directories must be distinct')
+        seen[directory] = agent.capitalize()
 
 
-def plan_kiro_skills(sources, kiro_home, remove_sources=()):
-    """Plan the Kiro skill links, kept apart from the Codex plan so each state file stays separate."""
-    destination = kiro_home / 'skills'
-    desired, changes = skills.plan_sources(sources, destination, remove_sources=remove_sources)
-    return [(destination, desired, changes)]
+def plan_extra_skills(sources, kiro_home, pi_home, remove_sources=()):
+    """Plan the Kiro and Pi skill links, kept apart from the Codex plan so each state file stays separate."""
+    plans = []
+    for _, home in extra_agents(kiro_home, pi_home):
+        desired, changes = skills.plan_sources(sources, home / 'skills', remove_sources=remove_sources)
+        plans.append((home / 'skills', desired, changes))
+    return plans
+
+
+def target_drift(sources, agent, home):
+    """Return the skill links and instruction files of one target that differ from composed sources."""
+    links = skills.plan_sources(sources, home / 'skills')[1]
+    files = instructions.prepare(home, instructions.render_sources(sources, agent), agent=agent)
+    return [link for link, _, _ in links] + [path for path, _, _ in files]
+
+
+def target_drift_source(source, agent, home):
+    """Return the skill links and instruction files of one target that differ from a single release."""
+    links = skills.plan(source, home / 'skills')[1]
+    files = instructions.prepare(home, instructions.render(source, agent), agent=agent)
+    return [link for link, _, _ in links] + [path for path, _, _ in files]
 
 
 def kiro_drift(sources, kiro_home):
-    """Return the Kiro skill links and steering files that differ from composed sources."""
-    links = plan_kiro_skills(sources, kiro_home)[0][2]
-    files = instructions.prepare(kiro_home, instructions.render_sources(sources, 'kiro'), agent='kiro')
-    return [link for link, _, _ in links] + [path for path, _, _ in files]
+    return target_drift(sources, 'kiro', kiro_home)
 
 
 def kiro_drift_source(source, kiro_home):
-    """Return the Kiro skill links and steering files that differ from a single release."""
-    links = skills.plan(source, kiro_home / 'skills')[1]
-    files = instructions.prepare(kiro_home, instructions.render(source, 'kiro'), agent='kiro')
-    return [link for link, _, _ in links] + [path for path, _, _ in files]
+    return target_drift_source(source, 'kiro', kiro_home)
+
+
+def pi_drift(sources, pi_home):
+    return target_drift(sources, 'pi', pi_home)
+
+
+def pi_drift_source(source, pi_home):
+    return target_drift_source(source, 'pi', pi_home)
 
 
 def compact_root(sources):
@@ -96,15 +118,15 @@ def hooks_root(sources):
     return roots[0]
 
 
-def synchronize_source(source, claude_home, codex_home, adopt_from=None, kiro_home=None):
-    ensure_distinct_skills(codex_home, kiro_home)
+def synchronize_source(source, claude_home, codex_home, adopt_from=None, kiro_home=None, pi_home=None):
+    ensure_distinct_skills(codex_home, kiro_home, pi_home)
     destination = codex_home / 'skills'
     desired, link_changes = skills.plan(source, destination, adopt_from)
     override = codex_home / 'AGENTS.override.md'
     if override.is_file() and override.read_text().strip():
         raise ValueError(f'Active override masks generated AGENTS.md: {override}')
     changes = []
-    for agent, home in (('claude', claude_home), ('codex', codex_home), *kiro_agent(kiro_home)):
+    for agent, home in (('claude', claude_home), ('codex', codex_home), *extra_agents(kiro_home, pi_home)):
         changes.extend(instructions.prepare(home, instructions.render(source, agent), agent=agent))
     changes.extend(compact.prepare(claude_home, codex_home, source))
     changes.extend(codex_hooks.prepare(codex_home, source))
@@ -112,20 +134,21 @@ def synchronize_source(source, claude_home, codex_home, adopt_from=None, kiro_ho
     if len({path for path, _, _ in changes}) != len(changes):
         raise ValueError('Agent home directories must be distinct')
     extra = []
-    if kiro_home:
-        kiro_desired, kiro_changes = skills.plan(source, kiro_home / 'skills')
-        extra.append((kiro_home / 'skills', kiro_desired, kiro_changes))
+    for _, home in extra_agents(kiro_home, pi_home):
+        extra_desired, extra_changes = skills.plan(source, home / 'skills')
+        extra.append((home / 'skills', extra_desired, extra_changes))
     _apply_plan(destination, desired, link_changes, changes,
                 lambda: plugins.install(source, claude_home, source.parent.parent / 'marketplaces'),
                 extra_skills=extra)
     return source
 
 
-def synchronize_sources(sources, claude_home, codex_home, stages, adopt_from=None, remove_sources=(), kiro_home=None):
-    ensure_distinct_skills(codex_home, kiro_home)
+def synchronize_sources(sources, claude_home, codex_home, stages, adopt_from=None, remove_sources=(), kiro_home=None,
+                        pi_home=None):
+    ensure_distinct_skills(codex_home, kiro_home, pi_home)
     desired, link_changes, changes = plan_sources(sources, claude_home, codex_home, adopt_from, remove_sources,
-                                                  include_permissions=False, kiro_home=kiro_home)
-    extra = plan_kiro_skills(sources, kiro_home, remove_sources) if kiro_home else []
+                                                  include_permissions=False, kiro_home=kiro_home, pi_home=pi_home)
+    extra = plan_extra_skills(sources, kiro_home, pi_home, remove_sources)
     prepared = plugins.prepare_sources(sources, stages)
     _apply_plan(codex_home / 'skills', desired, link_changes, changes,
                 lambda: plugins.install_sources(prepared, claude_home),
@@ -176,14 +199,13 @@ def _apply_plan(destination, desired, link_changes, changes, install_plugins, ap
         except Exception as rollback_error:
             raise RuntimeError(f'Synchronization failed ({error}); local rollback also failed: {rollback_error}') from error
         if instructions_applied:
-            restored = 'Codex, Kiro' if extra_skills else 'Codex'
-            raise RuntimeError(f'Claude plugin installation failed; {restored} and instructions restored. Claude may need recovery: {error}') from error
+            raise RuntimeError(f'Claude plugin installation failed; local skills and instructions restored. Claude may need recovery: {error}') from error
         raise
 
 
-def synchronize(repo, tag, release_dir, claude_home, codex_home, adopt_from=None, kiro_home=None):
+def synchronize(repo, tag, release_dir, claude_home, codex_home, adopt_from=None, kiro_home=None, pi_home=None):
     source = releases.prepare(repo, tag, release_dir)
-    return synchronize_source(source, claude_home, codex_home, adopt_from, kiro_home)
+    return synchronize_source(source, claude_home, codex_home, adopt_from, kiro_home, pi_home)
 
 
 def main():
@@ -194,12 +216,14 @@ def main():
     parser.add_argument('--claude-home', type=Path, default=Path(os.environ.get('CLAUDE_CONFIG_DIR', Path.home() / '.claude')))
     parser.add_argument('--codex-home', type=Path, default=Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')))
     parser.add_argument('--kiro-home', type=Path, help='also install Kiro skills and steering files there')
+    parser.add_argument('--pi-home', type=Path, help='also install Pi skills and AGENTS.md there')
     parser.add_argument('--adopt-from', type=Path)
     args = parser.parse_args()
     try:
         source = synchronize(args.repo.resolve(), args.tag, args.releases.expanduser().resolve(),
                              args.claude_home.expanduser().resolve(), args.codex_home.expanduser().resolve(),
-                             args.adopt_from, args.kiro_home.expanduser().resolve() if args.kiro_home else None)
+                             args.adopt_from, args.kiro_home.expanduser().resolve() if args.kiro_home else None,
+                             args.pi_home.expanduser().resolve() if args.pi_home else None)
     except Exception as error:
         print(f'Synchronization failed: {error}', file=sys.stderr)
         return 1

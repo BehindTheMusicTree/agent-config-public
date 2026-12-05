@@ -147,6 +147,7 @@ AGENT_PATHS = {
     'claude': re.compile(r'CLAUDE\.md|rules/agent-config-[a-z0-9-]+\.md'),
     'codex': re.compile(r'AGENTS\.md'),
     'kiro': re.compile(r'steering/(?:AGENTS|agent-config-[a-z0-9-]+)\.md'),
+    'pi': re.compile(r'AGENTS\.md'),
 }
 
 
@@ -265,11 +266,12 @@ def apply(changes):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--agent', choices=['claude', 'codex', 'kiro', 'all'], default='all',
-                        help='all means claude and codex; kiro is installed only on request')
+    parser.add_argument('--agent', choices=['claude', 'codex', 'kiro', 'pi', 'all'], default='all',
+                        help='all means claude and codex; kiro and pi are installed only on request')
     parser.add_argument('--claude-home', type=Path, default=Path(os.environ.get('CLAUDE_CONFIG_DIR', Path.home() / '.claude')))
     parser.add_argument('--codex-home', type=Path, default=Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')))
     parser.add_argument('--kiro-home', type=Path, default=Path.home() / '.kiro')
+    parser.add_argument('--pi-home', type=Path, default=Path(os.environ.get('PI_CODING_AGENT_DIR', Path.home() / '.pi/agent')))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--apply', action='store_true', help='install generated instructions')
     mode.add_argument('--restore', action='store_true', help='restore the files saved before first installation')
