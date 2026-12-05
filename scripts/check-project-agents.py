@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Check the portable project adapter without changing project files."""
 import argparse
-import json
+import importlib.util
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location('project_rules', Path(__file__).resolve().parent / 'project_rules.py')
+project_rules = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(project_rules)
 
 
 FORBIDDEN_FILES = {'.cursorrules', '.windsurfrules', '.clinerules', 'GEMINI.md'}
@@ -64,32 +68,19 @@ def check(root):
     scopes = root / '.agents' / 'scopes.json'
     if scopes.exists():
         try:
-            entries = json.loads(scopes.read_text())
-            if not isinstance(entries, dict):
-                raise ValueError('scopes must be an object')
+            entries = project_rules.load_scopes(root)
+            routing = agents.read_text() if agents.is_file() else ''
             for name, entry in entries.items():
-                if (not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', name)
-                        or not isinstance(entry, dict) or set(entry) != {'source', 'paths'}
-                        or not isinstance(entry['source'], str) or not isinstance(entry['paths'], list)
-                        or not entry['paths'] or not all(isinstance(p, str) and p for p in entry['paths'])):
-                    raise ValueError(f'invalid scope: {name}')
-                relative = Path(entry['source'])
-                rule = root / relative
-                if relative.is_absolute() or '..' in relative.parts or not rule.resolve().is_relative_to(root) or not rule.is_file():
-                    raise ValueError(f'invalid rule source: {name}')
-                routing = agents.read_text() if agents.is_file() else ''
                 if not any(entry['source'] in line and all(
                         re.search(r'(?<![\w./*?\[\]-])' + re.escape(path) + r'(?![\w./*?\[\]-])', line)
                         for path in entry['paths'])
                            for line in routing.splitlines()):
                     errors.append(f'{name}: AGENTS.md must reference source and scope paths')
-                adapter = root / '.claude' / 'rules' / f'{name}.md'
-                expected = '---\npaths:\n' + ''.join(f'  - {json.dumps(path)}\n' for path in entry['paths']) + '---\n\n' + rule.read_text()
-                if not adapter.is_file() or adapter.read_text() != expected:
+                adapter = project_rules.adapter_path(root, name)
+                if not adapter.is_file() or adapter.read_text() != project_rules.expected_rule(root, entry):
                     errors.append(f'{name}: Claude scoped rule differs from source')
-            for adapter in (root / '.claude' / 'rules').glob('*.md'):
-                if adapter.stem not in entries:
-                    errors.append(f'{adapter.name}: Claude scoped rule has no source')
+            for adapter in project_rules.orphan_adapters(root, entries):
+                errors.append(f'{adapter.name}: Claude scoped rule has no source')
         except (OSError, ValueError, TypeError) as exc:
             errors.append(f'invalid scopes: {exc}')
     elif any((root / '.claude' / 'rules').glob('*.md')):

@@ -10,5 +10,9 @@
   "prisma": {
     "source": "instructions/rules/prisma.md",
     "when": "Working with a Prisma schema, query, or migration in a project using Prisma"
+  },
+  "implementation-plans": {
+    "source": "instructions/rules/implementation-plans.md",
+    "when": "Drafting or substantively revising an implementation plan, in chat or in a file, or assessing a plan’s readiness for implementation during handoff"
   }
 }

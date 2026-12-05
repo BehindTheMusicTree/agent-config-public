@@ -17,7 +17,7 @@ Otherwise invoke `$create-pr` once, forwarding intent/depth/base and existing ev
 
 ## Step 3 — Loop until CI is clean and the PR is mergeable
 
-Repeat, capped at 5 iterations:
+Repeat, capped at 5 iterations. Read `gh pr view <pr> --json state,mergedAt` at the start of each iteration, before retrying `mergeable: UNKNOWN` and before any push: a state other than `OPEN` ends the loop; report it under **Final state** and push nothing to the branch.
 
 1. Wait for CI to settle and read check status:
    ```bash
@@ -69,5 +69,5 @@ Produce this report whenever the workflow ends, including when the PR merged dur
 6. **Mergeable state** — per iteration, `mergeable`/`mergeStateStatus` seen, and any conflicts resolved, or "mergeable from the start"
 7. **Additional issues found** — things CI didn't catch, bullet list, or "none"
 8. **Auto-merge** — enabled, skipped (reason; say if an armed request was disabled), or already merged
-9. **Final state** — clean exit, or which cap was hit and what's still outstanding
+9. **Final state** — clean exit, or which cap was hit and what's still outstanding. A post-deploy check that the issue rule routes to a shared checks issue is not outstanding work: confirm it is in that issue, adding it first if missing
 10. **Task artifacts** — deliverables preserved, external artifacts deleted, anything retained with its path and reason, or "none"
