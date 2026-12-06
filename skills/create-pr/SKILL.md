@@ -9,7 +9,7 @@ Write a PR description for the current branch, push, and open the PR. Optional `
 
 ## PR intent and review depth
 
-Read `$SKILL_REPO_ROOT/references/pr-policy.md` once. It owns the intent/depth criteria and reviewer contract shared with CI and release. Accept `--intent`, `--depth`, `--base`, and `--draft`; apply project conventions and resolve the actual source/target. For a back-merge, prepare the dedicated integration branch as specified there before collecting context. Carry existing evidence through nested calls; a request for light review cannot override identified risk.
+Read `$SKILL_REPO_ROOT/references/pr-policy.md` once. It owns the intent/depth criteria and reviewer contract shared with CI and release. Accept `--intent`, `--depth`, `--base`, and `--draft`; apply project conventions and resolve the actual source/target. When opening or updating a back-merge PR, prepare the dedicated integration branch as specified there before collecting context. Carry existing evidence through nested calls; a request for light review cannot override identified risk.
 
 ## Step 1 — Base branch and commits
 
@@ -20,6 +20,8 @@ python3 "$SKILL_REPO_ROOT/scripts/pr-context.py" --github [--base <ref>] [--inte
 ```
 
 If the context reports `already_integrated` for a back-merge, stop without opening a PR. Use the JSON’s `flow`, `branch_prefix`, `pr_template`, `merge_method`, `release_please`, `base_ref`, pinned SHAs, commit subjects, changed files, and separate worktree state. The script reuses the branch detector and reads `origin/<trunk>` without fetching; pass `--base <ref>` for an explicit base. Resolve the PR target branch from that base. Commits remain the source of truth. Counts marked `omitted` require targeted Git reads before conclusions about the complete change. `--validation-log <path>` references existing evidence without certifying test success.
+
+If the user asked only for a PR description, after collecting context go directly to Steps 6 and 8. Do not edit the changelog, rename the branch, or prepare a PR.
 
 ## Step 2 — Branch prefix (Gitflow only)
 
@@ -35,7 +37,7 @@ Otherwise propose a name (`feature/` for new work, `hotfix/` only if cut from `m
 
 ## Step 3 — Changelog
 
-Skip for `back-merge`, and when the JSON’s `release_please` is not `none`: the changelog is generated from the PR title. Otherwise, if a changelog exists (`CHANGELOG.md`, `HISTORY.md`, …) and doesn't cover this branch, add an entry in the file’s existing format without asking, under `[Unreleased]`: one plain-language line describing the effect for users/devs, not a commit message.
+Skip for `back-merge`, and when the JSON’s `release_please` is not `none`: the changelog is generated from the PR title. Otherwise, if a changelog exists (`CHANGELOG.md`, `HISTORY.md`, …) and doesn't cover this branch, add an entry in the file’s existing format without asking, under `[Unreleased]`: one plain-language line describing the effect for users/devs, not a commit message. Reuse an existing category heading under `[Unreleased]` and create one only if that category is missing, following the file’s existing order and format. Do not edit headings or entries in released versions.
 
 ## Step 4 — CLAUDE.md
 
@@ -77,7 +79,7 @@ Write **only the body** (no title, no wrapper headings — it's passed verbatim 
 ```bash
 git rev-parse --path-format=absolute --git-path pr-description.md
 ```
-Overwrite any existing file at that absolute path and use it as `<path>` in the steps below. It never appears in `git status` and needs no `.gitignore` entry; in a linked worktree it is deleted with the worktree. Never commit it, and never write the body to `.local/`, `.pr-descriptions/` or `.github/pr-descriptions/`.
+This is the single location for every repository, with no per-repository override. Overwrite any existing file there. Report the absolute path after writing and use it as `<path>` for both PR creation and updates. The file is outside the working tree, needs no `.gitignore` entry, and is deleted with a linked worktree. If the user only asked for a PR description, stop after writing and reporting it; do not commit, push or open/update a PR.
 
 ## Step 9 — Sync with base
 

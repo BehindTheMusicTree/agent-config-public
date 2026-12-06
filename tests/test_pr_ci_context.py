@@ -23,6 +23,21 @@ ci_context = load('ci-failure-context')
 
 
 class PrContextTests(unittest.TestCase):
+    def test_invalid_cli_intent_suggests_change_for_docs(self):
+        for option, value in (('--intent', 'docs'), ('--intent', 'typo'), ('--depth', 'docs')):
+            with self.subTest(option=option, value=value):
+                result = subprocess.run(
+                    ['python3', str(ROOT / 'scripts/pr-context.py'), option, value],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"argument {option}: invalid choice: '{value}'", result.stderr)
+                if option == '--intent':
+                    self.assertIn("choose from 'change', 'release', 'version-bump', "
+                                  "'dependency-bump', 'back-merge'", result.stderr)
+                self.assertEqual('Use --intent change for documentation-only PRs.' in result.stderr,
+                                 option == '--intent')
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='pr context ')
         self.addCleanup(self.temp.cleanup)
