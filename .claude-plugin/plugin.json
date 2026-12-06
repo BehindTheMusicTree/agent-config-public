@@ -1,6 +1,6 @@
 {
   "name": "agent-config",
-  "version": "6.6.0",
+  "version": "6.7.0",
   "license": "MIT",
   "description": "Shared agent workflows and installation tools for Claude Code and Codex",
   "author": {
