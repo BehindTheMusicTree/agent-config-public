@@ -33,8 +33,8 @@ class PrContextTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(f"argument {option}: invalid choice: '{value}'", result.stderr)
                 if option == '--intent':
-                    self.assertIn("choose from 'change', 'release', 'version-bump', "
-                                  "'dependency-bump', 'back-merge'", result.stderr)
+                    self.assertIn('choose from change, release, version-bump, dependency-bump, back-merge',
+                                  result.stderr.replace("'", ""))
                 self.assertEqual('Use --intent change for documentation-only PRs.' in result.stderr,
                                  option == '--intent')
 
