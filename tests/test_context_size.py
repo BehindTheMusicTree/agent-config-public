@@ -1,6 +1,8 @@
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +21,18 @@ def write(path, rows):
 def assistant(model, inp, read, write_, **extra):
     return {'type': 'assistant', **extra, 'message': {'model': model, 'usage': {
         'input_tokens': inp, 'cache_read_input_tokens': read, 'cache_creation_input_tokens': write_}}}
+
+
+def pi_entry(entry_id, parent_id, entry_type='message', **extra):
+    return {'type': entry_type, 'id': entry_id, 'parentId': parent_id, **extra}
+
+
+def pi_assistant(entry_id, parent_id, inp, read=0, write_=0, *, model='gpt-6.2-astra', stop='toolUse'):
+    return pi_entry(entry_id, parent_id, message={
+        'role': 'assistant', 'provider': 'openai-codex', 'model': model, 'stopReason': stop,
+        'usage': {'input': inp, 'cacheRead': read, 'cacheWrite': write_, 'cacheWrite1h': write_, 'output': 500,
+                  'reasoning': 200, 'totalTokens': 71500},
+    })
 
 
 class ContextSizeTests(unittest.TestCase):
@@ -52,6 +66,66 @@ class ContextSizeTests(unittest.TestCase):
             {'type': 'event_msg', 'payload': {'type': 'token_count', 'info': None}},
         ])
         self.assertEqual(ctx.measure('codex', {'CODEX_THREAD_ID': 'tid'}, self.home), (33000, 'gpt-6.2-astra'))
+
+    def write_pi(self, rows):
+        path = self.home / 'Pi session.jsonl'
+        write(path, [{'type': 'session', 'version': 3, 'id': 'pi-sid'}, *rows])
+        return {'PI_SESSION_FILE': str(path), 'PI_SESSION_ID': 'pi-sid',
+                'PI_PROVIDER': 'openai-codex', 'PI_MODEL': 'gpt-6.2-astra'}
+
+    def run_pi(self, env):
+        return subprocess.run([sys.executable, str(ROOT / 'scripts/context-size.py'), '--client', 'pi'],
+                              env=env, text=True, capture_output=True)
+
+    def test_pi_cli_measures_input_including_cache(self):
+        for model, cache, action in [('gpt-6.2-astra', 69000, 'offer_handoff'),
+                                     ('gpt-6.2-astra', 68999, 'offer_model_switch'),
+                                     ('gpt-6.2-sol', 68999, 'none')]:
+            with self.subTest(model=model, cache=cache):
+                env = self.write_pi([pi_assistant('a', None, 1000, cache, 1000, model=model)])
+                result = self.run_pi({**env, 'PI_MODEL': model})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {
+                    'client': 'pi', 'tokens': 2000 + cache, 'model': model, 'threshold': 71000, 'action': action,
+                })
+
+    def test_pi_follows_persisted_branch_and_ignores_nested_usage(self):
+        env = self.write_pi([
+            pi_assistant('root', None, 400),
+            pi_assistant('other', 'root', 90000),
+            pi_entry('compact', 'root', 'compaction', usage={'input': 40000}),
+            pi_assistant('new', 'compact', 1500),
+            pi_assistant('omitted', 'new', 70000),
+            pi_entry('edit', 'omitted', 'context_edit', targetId='omitted', replacement=None),
+            pi_assistant('retry', 'edit', 0, stop='error'),
+            pi_entry('usage', 'retry', 'usage', usage={'cacheRead': 70000}),
+            pi_entry('tool', 'usage', message={'role': 'toolResult', 'usage': {'input': 70000}}),
+        ])
+        with Path(env['PI_SESSION_FILE']).open('a') as handle:
+            handle.write('{"type":"message"')
+        self.assertEqual(ctx.measure('pi', env, self.home), (1500, 'gpt-6.2-astra'))
+
+    def test_pi_cli_rejects_missing_or_mismatched_session_and_model(self):
+        env = self.write_pi([pi_assistant('a', None, 71000)])
+        for override in ({'PI_SESSION_FILE': ''}, {'PI_SESSION_ID': 'unrelated'},
+                         {'PI_MODEL': 'gpt-6.2-sol'}, {'PI_PROVIDER': 'other'}):
+            with self.subTest(override=override):
+                result = self.run_pi({**env, 'CODEX_THREAD_ID': 'inherited', **override})
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertIn('context-size:', result.stderr)
+
+    def test_pi_cli_rejects_unmeasured_context(self):
+        for rows in ([pi_assistant('a', 'unknown-parent', 71000)],
+                     [pi_assistant('a', None, 71000), pi_entry('b', 'a', 'compaction')],
+                     [pi_assistant('a', None, 71000), pi_entry('b', 'a', 'branch_summary')],
+                     [pi_assistant('a', None, 71000), pi_entry('b', 'a', 'model_change')],
+                     [pi_assistant('a', None, 71000), pi_assistant('b', 'a', True)],
+                     [pi_assistant('a', None, 71000), pi_assistant('b', 'a', -1)]):
+            with self.subTest(rows=rows):
+                result = self.run_pi(self.write_pi(rows))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, '')
 
     def test_missing_session_fails(self):
         with self.assertRaises(ValueError):

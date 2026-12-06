@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Report the running session's context size and the PR-checkpoint offer it calls for.
 
-Both clients record the prompt size of every model call in the session transcript, so the
-size is measured, not estimated. references/handoff-offer.json (packaged with the plugin,
+Supported clients record prompt usage in the session transcript, so the size is measured,
+not estimated. references/handoff-offer.json (packaged with the plugin,
 unlike settings/) holds the threshold and the heavy models (substring match on the model id)
 for which a cheaper model is worth offering.
 """
@@ -73,16 +73,79 @@ def codex_usage(path):
     return tokens, model
 
 
+def pi_branch(path, session_id):
+    rows = (row for row in records(path) if isinstance(row, dict))
+    header = next(rows, {})
+    if header.get('type') != 'session' or header.get('id') != session_id or header.get('version') not in (2, 3):
+        raise ValueError('Pi session header does not match PI_SESSION_ID or a supported format')
+
+    entries = {}
+    leaf = None
+    for row in rows:
+        entry_id = row.get('id')
+        if not isinstance(entry_id, str) or not entry_id or 'parentId' not in row or entry_id in entries:
+            raise ValueError('Invalid Pi session entry')
+        entries[entry_id] = row
+        leaf = entry_id
+
+    branch = []
+    visited = set()
+    while leaf is not None:
+        if not isinstance(leaf, str) or leaf not in entries or leaf in visited:
+            raise ValueError('Invalid Pi session branch')
+        visited.add(leaf)
+        row = entries[leaf]
+        branch.append(row)
+        leaf = row['parentId']
+    return branch
+
+
+def pi_usage(path, session_id, provider, model):
+    edits = {}
+    for row in pi_branch(path, session_id):
+        entry_type = row.get('type')
+        if entry_type in ('compaction', 'branch_summary', 'model_change'):
+            # Usage before a context rebuild or model change is not a measurement of the new prompt.
+            break
+        if entry_type == 'context_edit' and isinstance(row.get('targetId'), str) and 'replacement' in row:
+            edits.setdefault(row['targetId'], row['replacement'] is None)
+        message = row.get('message')
+        if (entry_type != 'message' or edits.get(row['id']) or not isinstance(message, dict)
+                or message.get('role') != 'assistant' or message.get('stopReason') in ('error', 'aborted')):
+            continue
+        if (message.get('provider'), message.get('model')) != (provider, model):
+            raise ValueError('The latest Pi usage does not match the selected model')
+        usage = message.get('usage')
+        if not isinstance(usage, dict):
+            raise ValueError('Missing Pi assistant usage')
+        parts = [usage.get(key) for key in ('input', 'cacheRead', 'cacheWrite')]
+        if any(type(part) is not int or part < 0 for part in parts):
+            raise ValueError('Invalid Pi input usage')
+        return sum(parts), model
+    return None, None
+
+
 def measure(client, env=os.environ, home=Path.home()):
     if client == 'claude':
         session = env.get('CLAUDE_CODE_SESSION_ID')
         if not session:
             raise ValueError('CLAUDE_CODE_SESSION_ID is not set')
         return claude_usage(find_transcript(f'{home}/.claude/projects/*/{session}.jsonl'))
-    session = env.get('CODEX_THREAD_ID')
-    if not session:
-        raise ValueError('CODEX_THREAD_ID is not set')
-    return codex_usage(find_transcript(f'{home}/.codex/sessions/*/*/*/*{session}*.jsonl'))
+    if client == 'codex':
+        session = env.get('CODEX_THREAD_ID')
+        if not session:
+            raise ValueError('CODEX_THREAD_ID is not set')
+        return codex_usage(find_transcript(f'{home}/.codex/sessions/*/*/*/*{session}*.jsonl'))
+    if client == 'pi':
+        keys = ('PI_SESSION_FILE', 'PI_SESSION_ID', 'PI_PROVIDER', 'PI_MODEL')
+        for key in keys:
+            if not env.get(key):
+                raise ValueError(f'{key} is not set')
+        path = Path(env['PI_SESSION_FILE'])
+        if not path.is_absolute():
+            raise ValueError('PI_SESSION_FILE must be absolute')
+        return pi_usage(path, env['PI_SESSION_ID'], env['PI_PROVIDER'], env['PI_MODEL'])
+    raise ValueError(f'Unsupported client: {client}')
 
 
 def decide(tokens, model, threshold, heavy):
@@ -95,7 +158,7 @@ def decide(tokens, model, threshold, heavy):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--client', choices=('claude', 'codex'), required=True)
+    parser.add_argument('--client', choices=('claude', 'codex', 'pi'), required=True)
     args = parser.parse_args()
     try:
         threshold, heavy = load_settings()
