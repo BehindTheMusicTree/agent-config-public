@@ -13,6 +13,17 @@ SCRIPT = ROOT / 'scripts/render-workflows.py'
 
 
 class RenderTests(unittest.TestCase):
+    def test_create_pr_policy_in_both_clients(self):
+        for path in ('commands/create-pr.md', 'skills/create-pr/SKILL.md'):
+            with self.subTest(path=path):
+                content = (ROOT / path).read_text()
+                changelog = content.partition('## Step 3 — Changelog')[2].partition('## Step 4')[0]
+                self.assertIn('Reuse an existing category heading under `[Unreleased]`', changelog)
+                self.assertIn('create one only if that category is missing', changelog)
+                self.assertIn('git rev-parse --path-format=absolute --git-path pr-description.md', content)
+                self.assertIn('Report the absolute path after writing', content)
+                self.assertNotIn('.github/pr-descriptions/', content)
+
     def test_write_failure_restores_previous_outputs(self):
         spec = importlib.util.spec_from_file_location('render_workflows', SCRIPT)
         module = importlib.util.module_from_spec(spec)

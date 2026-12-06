@@ -336,7 +336,7 @@ def collect(root, base, limit, validation_logs, intent='change', depth='auto', g
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, exit_on_error=False)
     parser.add_argument('--repo', default='.')
     parser.add_argument('--base', help='Explicit base ref; otherwise use origin/<detected trunk>. No fetch is performed.')
     parser.add_argument('--limit', type=int, default=30)
@@ -348,7 +348,13 @@ def main():
     parser.add_argument('--github', action='store_true',
                         help='Also query GitHub (read-only): organization PR template and allowed merge method.')
     parser.add_argument('--pr', type=int, help='Read merge policy for an existing PR number in origin without using HEAD.')
-    args = parser.parse_args()
+    try:
+        args = parser.parse_args()
+    except argparse.ArgumentError as exc:
+        message = str(exc)
+        if exc.argument_name == '--intent':
+            message += '\nUse --intent change for documentation-only PRs.'
+        parser.error(message)
     if not 1 <= args.limit <= 100:
         parser.error('--limit must be between 1 and 100')
     try:
