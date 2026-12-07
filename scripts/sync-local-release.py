@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synchronize Codex and optional Kiro and Pi skills, global instructions, the canonical compaction policy, managed Claude permissions and the Codex graphify hook from a local release tag."""
+"""Synchronize Codex and optional Kiro and Pi skills, global instructions, the canonical compaction policy, managed Claude permissions, the Codex graphify hook and the Pi graphify extension from a local release tag."""
 import argparse
 import importlib.util
 import os
