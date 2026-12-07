@@ -28,6 +28,14 @@ class ReviewerAuthorizationTests(unittest.TestCase):
     def test_reviewer_does_not_delegate_further(self):
         self.assertIn('acting as the fresh reviewer', (ROOT / 'commands/review.md').read_text())
 
+    def test_pi_reviewer_runs_as_a_separate_process_on_the_session_model(self):
+        text = (ROOT / 'adapters/pi.md').read_text()
+        for expected in ('pi -p --no-session', '--provider "$PI_PROVIDER"', '--model "$PI_MODEL"',
+                         '--thinking "$PI_REASONING_LEVEL"', '--tools read,bash,grep,find,ls',
+                         '/skill:review', 'spawn nothing', 'run no command that modifies files'):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, text)
+
 
 if __name__ == '__main__':
     unittest.main()
