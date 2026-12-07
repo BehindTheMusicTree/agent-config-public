@@ -98,6 +98,13 @@ try:
     permissions.merge_fragments([root])
 except (OSError, ValueError) as exc:
     errors.append(str(exc))
+_spec = importlib.util.spec_from_file_location('codex_permissions', engine / 'scripts/sync-codex-permissions.py')
+codex_permissions = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(codex_permissions)
+try:
+    codex_permissions.render([root])
+except (OSError, ValueError) as exc:
+    errors.append(str(exc))
 _spec = importlib.util.spec_from_file_location('compact_limit', engine / 'scripts/sync-compact-limit.py')
 compact = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(compact)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synchronize Codex and optional Kiro and Pi skills, global instructions, the canonical compaction policy, managed Claude permissions, the Codex graphify hook and the Pi graphify extension from a local release tag."""
+"""Synchronize Codex and optional Kiro and Pi skills, global instructions, the canonical compaction policy, managed Claude and Codex permissions, the Codex graphify hook and the Pi graphify extension from a local release tag."""
 import argparse
 import importlib.util
 import os
@@ -24,6 +24,7 @@ plugins = load('claude_plugin', 'sync-claude-plugin.py')
 compact = load('compact_limit', 'sync-compact-limit.py')
 permissions = load('claude_permissions', 'sync-claude-permissions.py')
 codex_hooks = load('codex_hooks', 'sync-codex-hooks.py')
+codex_permissions = load('codex_permissions', 'sync-codex-permissions.py')
 pi_extension = load('pi_extension', 'sync-pi-extension.py')
 
 
@@ -49,6 +50,7 @@ def plan_sources(sources, claude_home, codex_home, adopt_from=None, remove_sourc
     claude_changes = compact.compose_claude(policy, claude_home, permission_changes) if policy else permission_changes
     if include_permissions:
         changes.extend(claude_changes)
+    changes.extend(codex_permissions.prepare(codex_home, list(sources.values())))
     changes.extend(codex_hooks.prepare(codex_home, hooks_root(sources)))
     if pi_home:
         changes.extend(pi_extension.prepare(pi_home, hooks_root(sources)))
@@ -161,6 +163,7 @@ def synchronize_source(source, claude_home, codex_home, adopt_from=None, kiro_ho
         if kiro_home:
             changes.extend(compact.prepare_kiro(policy, kiro_home))
         compact.compose_claude(policy, claude_home)  # fail before any side effect; written after the plugin install
+    changes.extend(codex_permissions.prepare(codex_home, [source]))
     changes.extend(codex_hooks.prepare(codex_home, source))
     if pi_home:
         changes.extend(pi_extension.prepare(pi_home, source))
