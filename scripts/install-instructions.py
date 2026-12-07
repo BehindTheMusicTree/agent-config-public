@@ -3,6 +3,7 @@
 import argparse
 import difflib
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,10 @@ STATE = '.agent-config-instructions.json'
 # Installed by releases before workflow policies were merged into the workflows; only removable now.
 LEGACY_POLICY = re.compile(r'agent-config/workflow-policies/[a-z0-9]+(?:-[a-z0-9]+)*\.md')
 TITLE = re.compile(r'#\s')
+
+_spec = importlib.util.spec_from_file_location('review_models', Path(__file__).resolve().parent / 'review_models.py')
+review_models = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(review_models)
 
 
 def digest(text):
@@ -98,7 +103,8 @@ def render(root, agent):
             condition = rule.get('when') or ('Working on files matching ' + ', '.join(f'`{p}`' for p in rule['paths']))
             routing.append(f'- {condition}: read `{source}`. Apply only within that scope.')
     entry = entry_name(agent)
-    sections = [common, adapter] + (['\n'.join(routing)] if len(routing) > 1 else [])
+    matrix = review_models.render(review_models.load([root]))
+    sections = [common, adapter] + ([matrix] if matrix else []) + (['\n'.join(routing)] if len(routing) > 1 else [])
     outputs[entry] = notice + '\n' + '\n\n'.join(sections) + '\n'
     return outputs
 
@@ -137,6 +143,9 @@ def render_sources(sources, agent):
             else:
                 condition = rule.get('when') or ('Working on files matching ' + ', '.join(f'`{p}`' for p in rule['paths']))
                 routing.append(f'- {condition}: read `{source}`. Apply only within that scope.')
+    matrix = review_models.render(review_models.load(root.resolve() for root in sources.values()))
+    if matrix:
+        sections.append(matrix)
     if routing:
         sections.append('## Shared rules to read when applicable\n' + '\n'.join(routing))
     outputs[entry] = ''.join(notices) + '\n' + '\n\n'.join(sections) + '\n'
