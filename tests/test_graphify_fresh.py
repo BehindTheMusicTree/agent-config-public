@@ -154,6 +154,18 @@ class GraphifyFreshTests(unittest.TestCase):
         self.assertFalse((self.main / 'graphify-out/.notified-session').exists())
         self.assertTrue((self.main / 'graphify-out/.fresh-key').exists())
 
+    def test_pi_client_refreshes_in_silence_without_a_session_id(self):
+        pi = ('--client', 'pi')
+        for _ in range(2):
+            self.assertEqual(self.run_hook(self.main, tool='Read', args=pi, session='',
+                                           tool_input={'file_path': str(self.main / 'a.py')}), '')
+            self.wait_for_idle(self.main)
+        calls = self.calls_made()
+        self.assertEqual(len([c for c in calls if '|update .|' in c]), 1)
+        self.assertEqual([c for c in calls if 'hook-guard' in c], [])
+        self.assertFalse((self.main / 'graphify-out/.notified-session').exists())
+        self.assertTrue((self.main / 'graphify-out/.fresh-key').exists())
+
     def test_explicit_claude_client_keeps_the_notice(self):
         self.graph(self.main)
         self.assertIn('graphify query', self.context(self.run_hook(self.main, args=('--client', 'claude'))))

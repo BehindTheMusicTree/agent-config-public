@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # PreToolUse hook: keep graphify graphs fresh at read time. Never blocks, always exits 0.
-# Usage: graphify-fresh.sh [--client claude|codex]. The codex client only seeds and refreshes
-# the graph, in silence: Codex Desktop rejects additionalContext on PreToolUse, so its agent is
-# steered by the graphify skill and the Codex instructions instead.
+# Usage: graphify-fresh.sh [--client claude|codex|pi]. The codex and pi clients only seed and refresh
+# the graph, in silence: Codex Desktop rejects additionalContext on PreToolUse and the Pi extension
+# injects nothing, so their agents are steered by the graphify skill and the client instructions instead.
 # The claude client also tells each session once how to use the graph. It does not delegate to
 # `graphify hook-guard`, whose per-call nudge is ignored after the first few calls and contradicts
 # the refresh notice while the agent edits.
@@ -15,7 +15,7 @@ if [ $# -gt 0 ]; then
   client=${2:-}
 fi
 case "$client" in
-  claude|codex) ;;
+  claude|codex|pi) ;;
   *) exit 0 ;;
 esac
 

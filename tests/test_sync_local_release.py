@@ -110,7 +110,13 @@ class LocalReleaseTests(unittest.TestCase):
         self.assertIn('## Pi integration', entry)
         self.assertIn(str(source), entry)
         self.assertFalse((pi / 'steering').exists())
+        extension = pi / 'extensions' / sync.pi_extension.NAME
+        self.assertEqual(extension.read_text().split('\n', 1)[0], sync.pi_extension.MARKER)
+        self.assertIn(json.dumps(str(source / 'scripts/graphify-fresh.sh')), extension.read_text())
         self.assertEqual(sync.pi_drift_source(source, pi), [])
+        extension.unlink()
+        self.assertEqual(sync.pi_drift_source(source, pi), [extension])
+        sync.instructions.apply(sync.pi_extension.prepare(pi, source))
         self.assertNotEqual(sync.pi_drift_source(source, self.base / 'pi-empty'), [])
         self.assertNotEqual(sync.pi_drift({'public': self.repo}, self.base / 'pi-empty'), [])
         (pi / 'AGENTS.md').write_text('local edit')
@@ -124,10 +130,50 @@ class LocalReleaseTests(unittest.TestCase):
             sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
         self.assertFalse((pi / 'skills/example').exists())
         self.assertFalse((pi / 'AGENTS.md').exists())
+        self.assertFalse((pi / 'extensions' / sync.pi_extension.NAME).exists())
         with self.assertRaisesRegex(ValueError, 'Kiro and Pi skill directories must be distinct'):
             sync.ensure_distinct_skills(self.codex, self.base / 'shared', self.base / 'shared')
         with self.assertRaisesRegex(ValueError, 'Codex and Pi skill directories must be distinct'):
             sync.ensure_distinct_skills(self.codex, None, self.codex)
+
+    def test_unmanaged_pi_extension_is_never_overwritten(self):
+        pi = self.base / 'pi'
+        extension = pi / 'extensions' / sync.pi_extension.NAME
+        extension.parent.mkdir(parents=True)
+        extension.write_text('// mine\n')
+        with self.assertRaisesRegex(ValueError, 'not managed by agent-config'):
+            sync.pi_extension.prepare(pi, self.repo)
+        self.assertEqual(extension.read_text(), '// mine\n')
+
+    @unittest.skipUnless(shutil.which('node'), 'node is required to run the extension')
+    def test_pi_extension_forwards_tool_calls_to_the_hook(self):
+        root = self.base / 'ext'
+        (root / 'scripts').mkdir(parents=True)
+        capture = root / 'stdin.log'
+        stub = root / 'scripts/graphify-fresh.sh'
+        stub.write_text(f'#!/bin/sh\nlog="{capture}.$$"\necho "$@" >"$log"\ncat >>"$log"\n')
+        stub.chmod(0o755)
+        extension = root / 'extension.mjs'
+        # Type annotations and the type-only import are stripped so plain node can load the module.
+        text = sync.pi_extension.render(root).replace('import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";', '')
+        text = text.replace(': Record<string, [string, string | null]>', '').replace('(pi: ExtensionAPI)', '(pi)')
+        text = text.replace('(event.input as { path?: unknown })', '(event.input)')
+        extension.write_text(text)
+        runner = root / 'run.mjs'
+        runner.write_text(f'''import extension from {json.dumps(str(extension))};
+let handler;
+extension({{ on: (name, fn) => {{ if (name === 'tool_call') handler = fn; }} }});
+for (const [toolName, input] of [['read', {{ path: 'a/b.py' }}], ['bash', {{ command: 'ls' }}], ['write', {{ path: 'x' }}]]) {{
+  handler({{ toolName, input }}, {{ cwd: '/work' }});
+}}
+await new Promise((resolve) => setTimeout(resolve, 1000));
+''')
+        subprocess.run(['node', str(runner)], check=True, capture_output=True)
+        received = sorted(path.read_text().split('\n', 1) for path in root.glob('stdin.log.*'))
+        self.assertEqual(received, sorted([
+            ['--client pi', json.dumps({'cwd': '/work', 'tool_name': 'Read', 'tool_input': {'file_path': 'a/b.py'}}, separators=(',', ':'))],
+            ['--client pi', json.dumps({'cwd': '/work', 'tool_name': 'Bash', 'tool_input': {}}, separators=(',', ':'))],
+        ]))
 
     def test_instruction_outputs_are_limited_to_their_agent(self):
         outputs = sync.instructions.render(self.repo, 'kiro')
