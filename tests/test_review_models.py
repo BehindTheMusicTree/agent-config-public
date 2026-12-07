@@ -74,6 +74,7 @@ class ReviewModelsTests(unittest.TestCase):
             'missing depth': self.variant(anthropic={'standard': 'claude-sonnet-5-5/medium'}),
             'unknown provider': self.variant(kiro={'standard': 'a/low', 'deep': 'b/low'}),
             'unknown effort': self.variant(anthropic={'standard': 'claude-sonnet-5-5/huge', 'deep': 'claude-opus-5-5/low'}),
+            'codex effort unknown to Codex': self.variant(**{'openai-codex': {'standard': 'gpt-6.2-sol/off', 'deep': 'gpt-6.2-astra/low'}}),
             'missing effort': self.variant(anthropic={'standard': 'claude-sonnet-5-5', 'deep': 'claude-opus-5-5/low'}),
             'non-claude anthropic model': self.variant(anthropic={'standard': 'sonnet/low', 'deep': 'claude-opus-5-5/low'}),
             'unknown cap': dict(MATRIX, maxEffort='extreme'),

@@ -13,7 +13,9 @@ MATRIX_PATH = 'settings/review-models.json'
 DEPTHS = ('standard', 'deep')
 # Shared vocabulary of Pi thinking levels and Codex reasoning efforts, lowest first.
 EFFORTS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
-PROVIDERS = ('anthropic', 'openai-codex')
+# A cell must run on every client using its row: Pi accepts all levels, Codex only minimal..xhigh.
+PROVIDER_EFFORTS = {'anthropic': EFFORTS, 'openai-codex': ('minimal', 'low', 'medium', 'high', 'xhigh')}
+PROVIDERS = tuple(PROVIDER_EFFORTS)
 MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 CLAUDE_FAMILY = re.compile(r'claude-(haiku|sonnet|opus)-[0-9][A-Za-z0-9._-]*')
 
@@ -51,8 +53,9 @@ def load(roots):
         for depth in DEPTHS:
             cell = cells[depth]
             model, _, effort = cell.partition('/') if isinstance(cell, str) else ('', '', '')
-            if not MODEL.fullmatch(model) or effort not in EFFORTS:
-                raise ValueError(f'{path}: {provider}.{depth} must be "<model>/<effort>" with an effort among {", ".join(EFFORTS)}')
+            allowed = PROVIDER_EFFORTS[provider]
+            if not MODEL.fullmatch(model) or effort not in allowed:
+                raise ValueError(f'{path}: {provider}.{depth} must be "<model>/<effort>" with an effort among {", ".join(allowed)}')
             if EFFORTS.index(effort) > EFFORTS.index(cap):
                 raise ValueError(f'{path}: {provider}.{depth} effort {effort} exceeds maxEffort {cap}')
             if provider == 'anthropic' and not CLAUDE_FAMILY.fullmatch(model):
