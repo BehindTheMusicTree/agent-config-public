@@ -7,7 +7,7 @@
   "commands/new-worktree.md": "c5126bce83dd1020f42656d9353060ca02ebc04d4d33e048749f9f91e83a2a3d",
   "commands/refresh-worktree.md": "e536b6dcb42fcf0c6ca289cda2f19e202d4b699a1564da4821237d204e586875",
   "commands/release.md": "052b74b850a6c59edb42acc2954280f199bf6ea3b49205001755012d9259b8a4",
-  "commands/review.md": "f935426e613eeee58659d0f59daa6b2e93916d6560e7e6a87c30ca46b68c8af6",
+  "commands/review.md": "ca0ce8beb96c44412850dd4e25166765ba21c09d5fd188a47e46f0e90a630eac",
   "commands/update-skill.md": "078e5221be6664110a1aab9b434ef597925cf50f66bdc3333d646f95b523fe11",
   "skills/clean-repos/SKILL.md": "f2c2fc16495af819470862faf93fccd3604439a032ca9898880dbdf93cf3016f",
   "skills/create-pr-and-fix-ci/SKILL.md": "71a33b0595b99f5db71a4d07440a6f0b54303f00b3c5f3f4fb95445bf1cde0c8",
@@ -17,6 +17,6 @@
   "skills/new-worktree/SKILL.md": "721f8495476bb8a04a2994449e1cfa1bb7c966676bb8792d851419acf076bc2b",
   "skills/refresh-worktree/SKILL.md": "cc34e2334cda5143cf78d83b37e7f9e568f0190fdc29fda1ee53b397677f2d5c",
   "skills/release/SKILL.md": "3f24dba849f44fcea8da7df1f6ffbe0a99dde0f4a66b57afc9b32392c208d07f",
-  "skills/review/SKILL.md": "b948da37db07c7e8100463c12e35faaa988cdf372b432e216db94f9668005cce",
+  "skills/review/SKILL.md": "2869434e86ac3175b5f93007c05ccb433da385d582f1d584b404f8453aaaba23",
   "skills/update-skill/SKILL.md": "cb6c0fcb8ad6200ae8d2af9017cd51af7b0f0bcbb8b9cba97c68b856d8df7262"
 }
