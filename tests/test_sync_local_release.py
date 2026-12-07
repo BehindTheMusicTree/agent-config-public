@@ -298,7 +298,7 @@ await new Promise((resolve) => setTimeout(resolve, 1000));
         private = self.base / 'private'
         private.mkdir()
         self.add_policy(private)
-        (self.repo / 'settings/permissions.json').write_text(json.dumps({'allow': ['Bash(a)']}))
+        (self.repo / 'settings/permissions.json').write_text(json.dumps({'allow': ['Bash(a *)']}))
         self.git('add', '.')
         self.git('commit', '-qm', 'permissions')
         self.claude.mkdir()
@@ -314,7 +314,7 @@ await new Promise((resolve) => setTimeout(resolve, 1000));
                 sync.plugins, 'install_sources', side_effect=install):
             sync.synchronize_sources(sources, self.claude, self.codex, self.base / 'marketplaces')
         self.assertEqual(json.loads(settings.read_text()), {
-            'enabledPlugins': {'x': True}, 'permissions': {'allow': ['Bash(a)']},
+            'enabledPlugins': {'x': True}, 'permissions': {'allow': ['Bash(a *)']},
             'env': {'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '170000'}})
         self.assertIn('model_auto_compact_token_limit = 145000', (self.codex / 'config.toml').read_text())
         changes = sync.plan_sources(sources, self.claude, self.codex)[2]
@@ -359,7 +359,7 @@ await new Promise((resolve) => setTimeout(resolve, 1000));
     def test_malformed_claude_settings_fail_before_the_plugin_install(self):
         self.claude.mkdir()
         (self.claude / 'settings.json').write_text('{"permissions": []}')
-        (self.repo / 'settings/permissions.json').write_text(json.dumps({'allow': ['Bash(a)']}))
+        (self.repo / 'settings/permissions.json').write_text(json.dumps({'allow': ['Bash(a *)']}))
         with patch.object(sync.plugins, 'prepare_sources', return_value={}), patch.object(
                 sync.plugins, 'install_sources') as install:
             with self.assertRaisesRegex(ValueError, 'must be an object'):
@@ -380,6 +380,20 @@ await new Promise((resolve) => setTimeout(resolve, 1000));
         [entry] = hooks['hooks']['PreToolUse']
         self.assertIn(f'{source}/scripts/graphify-fresh.sh', entry['hooks'][0]['command'])
         self.assertTrue(entry['hooks'][0]['command'].endswith(' --client codex'))
+
+    def test_writes_codex_execpolicy_rules_and_rolls_them_back(self):
+        (self.repo / 'settings/permissions.json').write_text(json.dumps({'allow': ['Bash(ssh vps-read:*)']}))
+        self.git('add', '.')
+        self.git('commit', '-qm', 'permissions')
+        self.git('tag', '-f', 'v1.0.0')
+        self.plugin.side_effect = RuntimeError('installation failed')
+        with self.assertRaises(RuntimeError):
+            self.execute()
+        self.assertFalse((self.codex / 'rules/agent-config.rules').exists())
+        self.plugin.side_effect = None
+        self.execute()
+        self.assertIn('prefix_rule(pattern=["ssh", "vps-read"], decision="allow")',
+                      (self.codex / 'rules/agent-config.rules').read_text())
 
     def test_multisource_requires_exactly_one_hook_provider(self):
         private = self.base / 'private'
