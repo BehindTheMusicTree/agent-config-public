@@ -30,7 +30,7 @@ class ValidationTests(unittest.TestCase):
     def test_validation_does_not_write_bytecode_to_engine_snapshot(self):
         scripts = self.root / '.engine/scripts'
         scripts.mkdir(parents=True)
-        for filename in ('validate.py', 'sync-claude-plugin.py', 'sync-claude-permissions.py', 'sync-compact-limit.py'):
+        for filename in ('validate.py', 'sync-claude-plugin.py', 'sync-claude-permissions.py', 'sync-codex-permissions.py', 'sync-compact-limit.py'):
             shutil.copyfile(ROOT / 'scripts' / filename, scripts / filename)
 
         env = os.environ.copy()
