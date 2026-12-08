@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.12.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.11.0...v6.12.0) (2026-12-08)
+
+
+### Features
+
+* **handoff:** add plan-complex, haiku tier and a PR fix model guard ([#209](https://github.com/BehindTheMusicTree/agent-config-public/issues/209)) ([034f298](https://github.com/BehindTheMusicTree/agent-config-public/commit/034f2984f74c26f3997f97e4cc4d7fd91dd02dae))
+
 ## [6.11.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.10.0...v6.11.0) (2026-12-08)
 
 
