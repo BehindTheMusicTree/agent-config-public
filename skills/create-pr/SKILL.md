@@ -67,6 +67,8 @@ Test plan: commands run and results. Screenshots: UI changes only, before/after.
 
 Link the issues the branch works on, found in the task, branch name, commits and session, in the Issues section (Summary when the template has none). Use `Closes #N` (`Closes owner/repo#N` across repositories) only when merging fully meets the issue's closure criterion. Use `Refs #N` for a tracking parent, partial work, or a criterion that needs a release, deployment, publication or later run; name that check under the post-deploy section (a `Post-deploy:` item of Deployment notes when the template has none). Before choosing the keyword, read the shared issue rule the global instructions route the repository's GitHub issues to, if one applies: its scope covers the issues a PR links. When that rule routes such checks to a shared checks issue and sets the work issue's closure at merge, use `Closes #N`, add the checks to that issue as the rule specifies right after opening the PR and before arming auto-merge, read the issue back and put its reference under the post-deploy section (or the `Post-deploy:` item); a post-deploy section that names the issue without that reference is incomplete, and such a check is never reported as remaining work. Otherwise propose a follow-up issue for the check, created only with approval. A closing keyword acts only on a PR targeting the default branch: for another target, such as a Gitflow hotfix to `main`, report that the issue must be closed by hand after merge.
 
+Before the PR body is final, read the plan files under `<git-common-dir>/agent-plans/<repo>-<branch>/`, if any; the worktree reaper deletes them with the branch after merge. List every planned step the merge does not complete (operator actions, runs, verification, later PRs, issue updates or closures). A step tied to this deployment also goes into the Deployment notes or a `Post-deploy:` item. Every such step goes to an issue that stays open after merge: the shared checks issue when the issue rule names one, otherwise a comment on an open issue the PR references with `Refs`. Read it back and cite its link in the Issues section. When no such issue exists, propose a follow-up issue (created only with approval) and keep auto-merge off until it exists or the user waives the steps. A step recorded only in the plan, the session or a merged PR body counts as lost.
+
 Fill every section; mark N/A sections as such rather than deleting the heading.
 
 ## Step 7 — Title
@@ -112,7 +114,7 @@ Read the PR back and verify its head SHA matches the reviewed/pushed commit befo
 
 ## Step 11 — Auto-merge
 
-Apply the policy's **Auto-merge** section to the actual PR, including an existing PR you updated. Refresh the method with `pr-context.py --pr <number> --intent <intent>`, reconcile any different armed method and verify the GitHub readback. Respect drafts and `--no-auto-merge`. Skip it, with the reason, while a finding awaits the user's decision.
+Apply the policy's **Auto-merge** section to the actual PR, including an existing PR you updated. Refresh the method with `pr-context.py --pr <number> --intent <intent>`, reconcile any different armed method and verify the GitHub readback. Respect drafts and `--no-auto-merge`. Skip it, with the reason, while a finding awaits the user's decision or a plan step is not yet carried to an open issue.
 
 ## Output format
 
@@ -125,6 +127,6 @@ Don't print the body.
 6. **PR URL**
 7. Auto-merge: enabled (method) or skipped (reason; say if an armed request was disabled)
 8. Deployment notes: the settled instructions with any coordination record updated, or `N/A`
-9. Issues: closed at merge, referenced, to close by hand, checks added to a shared checks issue (with its link), and proposed follow-ups
+9. Issues: closed at merge, referenced, to close by hand, checks added to a shared checks issue (with its link), proposed follow-ups, and remaining plan steps carried past merge (with the issue or comment link)
 10. Expected release: `vX.Y.Z` when `release_please` is `auto_merge` and the title type is releasable, otherwise none
 11. Intent/depth, review findings by outcome (fixed, rejected with the reason, awaiting decision with the question to the user, `pre-existing` with the proposed issue), validation evidence reused/run, and remaining limitations

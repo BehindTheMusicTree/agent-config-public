@@ -1,0 +1,54 @@
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CREATE_PR_ADAPTERS = ('skills/create-pr/SKILL.md', 'commands/create-pr.md')
+FIX_CI_ADAPTERS = ('skills/create-pr-and-fix-ci/SKILL.md', 'commands/create-pr-and-fix-ci.md')
+
+
+def section(text, start, end=None):
+    _, _, rest = text.partition(start)
+    if end is None:
+        return rest
+    body, _, _ = rest.partition(end)
+    return body
+
+
+class PlanStepsCarriedPastMergeTests(unittest.TestCase):
+    def test_body_step_reads_the_plan_and_carries_remaining_steps_to_an_open_issue(self):
+        for adapter in CREATE_PR_ADAPTERS:
+            with self.subTest(adapter=adapter):
+                text = (ROOT / adapter).read_text()
+                body = section(text, '## Step 6 — Body', '## Step 7 — Title')
+                self.assertIn('agent-plans/<repo>-<branch>/', body)
+                self.assertIn('the merge does not complete', body)
+                self.assertIn('the shared checks issue when the issue rule names one', body)
+                self.assertIn('a comment on an open issue the PR references with `Refs`', body)
+                self.assertIn('keep auto-merge off until it exists or the user waives the steps', body)
+
+    def test_auto_merge_waits_for_carried_plan_steps_and_output_reports_them(self):
+        for adapter in CREATE_PR_ADAPTERS:
+            with self.subTest(adapter=adapter):
+                text = (ROOT / adapter).read_text()
+                auto_merge = section(text, '## Step 11 — Auto-merge', '## Output format')
+                self.assertIn('a plan step is not yet carried to an open issue', auto_merge)
+                output = section(text, '## Output format')
+                self.assertIn('plan steps carried past merge (with the issue or comment link)', output)
+
+    def test_fix_ci_does_not_treat_carried_plan_steps_as_lost_work(self):
+        for adapter in FIX_CI_ADAPTERS:
+            with self.subTest(adapter=adapter):
+                text = (ROOT / adapter).read_text()
+                self.assertIn('once `create-pr` has carried their remaining steps to an open issue', text)
+                self.assertIn('remaining plan steps that `create-pr` carried to an open issue', text)
+
+    def test_global_instructions_and_readme_describe_the_handoff_of_plan_steps(self):
+        self.assertIn('before merge, `create-pr` carries the steps the merge does not complete to an open issue',
+                      (ROOT / 'instructions/global.md').read_text())
+        self.assertIn('`create-pr` copies the steps the merge leaves undone to an open issue',
+                      (ROOT / 'README.md').read_text())
+
+
+if __name__ == '__main__':
+    unittest.main()
