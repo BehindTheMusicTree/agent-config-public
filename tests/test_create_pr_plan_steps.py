@@ -16,16 +16,25 @@ def section(text, start, end=None):
 
 
 class PlanStepsCarriedPastMergeTests(unittest.TestCase):
-    def test_body_step_reads_the_plan_and_carries_remaining_steps_to_an_open_issue(self):
+    def test_body_step_reads_the_plan_and_lists_the_steps_the_merge_leaves_undone(self):
         for adapter in CREATE_PR_ADAPTERS:
             with self.subTest(adapter=adapter):
                 text = (ROOT / adapter).read_text()
                 body = section(text, '## Step 6 — Body', '## Step 7 — Title')
                 self.assertIn('agent-plans/<repo>-<branch>/', body)
                 self.assertIn('the merge does not complete', body)
-                self.assertIn('the shared checks issue when the issue rule names one', body)
-                self.assertIn('a comment on an open issue the PR references with `Refs`', body)
-                self.assertIn('keep auto-merge off until it exists or the user waives the steps', body)
+                self.assertIn('carried to an open issue after the PR is opened (Step 10)', body)
+
+    def test_push_step_carries_listed_steps_to_an_open_issue_after_the_pr_exists(self):
+        for adapter in CREATE_PR_ADAPTERS:
+            with self.subTest(adapter=adapter):
+                text = (ROOT / adapter).read_text()
+                push = section(text, '## Step 10 — Push and open', '## Step 11 — Auto-merge')
+                self.assertIn('carry each listed plan step', push)
+                self.assertIn('the shared checks issue when the issue rule names one', push)
+                self.assertIn('a comment on an open issue the PR references with `Refs`', push)
+                self.assertIn('propose a follow-up issue, created only with approval', push)
+                self.assertIn('gh pr edit --body-file', push)
 
     def test_auto_merge_waits_for_carried_plan_steps_and_output_reports_them(self):
         for adapter in CREATE_PR_ADAPTERS:
@@ -42,6 +51,11 @@ class PlanStepsCarriedPastMergeTests(unittest.TestCase):
                 text = (ROOT / adapter).read_text()
                 self.assertIn('once `create-pr` has carried their remaining steps to an open issue', text)
                 self.assertIn('remaining plan steps that `create-pr` carried to an open issue', text)
+
+    def test_auto_merge_policy_skips_while_a_plan_step_is_uncarried(self):
+        policy = (ROOT / 'references/pr-policy.md').read_text()
+        self.assertIn('or a plan step that `create-pr` has not carried to an open issue', policy)
+        self.assertIn('report auto-merge as skipped with that reason and disable', policy)
 
     def test_global_instructions_and_readme_describe_the_handoff_of_plan_steps(self):
         self.assertIn('before merge, `create-pr` carries the steps the merge does not complete to an open issue',
