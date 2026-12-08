@@ -61,8 +61,8 @@ class FixModelTierTests(unittest.TestCase):
         for text in ('`pr-bump-release` row', '**Handoff models**', 'non-trivial fix',
                      'CI failure', '`implement` phase', 'create-pr-and-fix-ci <PR number>',
                      "wait for the user's confirmation", 'disable any armed auto-merge',
-                     'does not apply', 'resolves to a different model',
-                     'both cells name the same model', 'continue on the current model',
+                     'does not apply', 'resolves to a different model or effort',
+                     'both cells name the same model at the same effort', 'continue on the current model',
                      'starts its count from', 'before any PR exists', 'do not ask again', 'transfers the `fixed` outcome',
                      'cannot ask pushes nothing more', 'skips the `create-pr-and-fix-ci` Step 0 offer', 'not `review` or `release`'):
             with self.subTest(text=text):
