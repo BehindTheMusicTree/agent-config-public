@@ -24,6 +24,7 @@ class PlanStepsCarriedPastMergeTests(unittest.TestCase):
                 self.assertIn('agent-plans/<repo>-<branch>/', body)
                 self.assertIn('the merge does not complete', body)
                 self.assertIn('carried to an open issue after the PR is opened (Step 10)', body)
+                self.assertIn('counts as lost, unless the user waived it', body)
 
     def test_push_step_carries_listed_steps_to_an_open_issue_after_the_pr_exists(self):
         for adapter in CREATE_PR_ADAPTERS:
