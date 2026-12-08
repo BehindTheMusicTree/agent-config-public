@@ -54,7 +54,7 @@ class PlanStepsCarriedPastMergeTests(unittest.TestCase):
 
     def test_auto_merge_policy_skips_while_a_plan_step_is_uncarried(self):
         policy = (ROOT / 'references/pr-policy.md').read_text()
-        self.assertIn('or a plan step that `create-pr` has not carried to an open issue', policy)
+        self.assertIn('or a plan step that `create-pr` has neither carried to an open issue nor had the user waive', policy)
         self.assertIn('report auto-merge as skipped with that reason and disable', policy)
 
     def test_global_instructions_and_readme_describe_the_handoff_of_plan_steps(self):
