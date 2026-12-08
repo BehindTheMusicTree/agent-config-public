@@ -58,10 +58,10 @@ class FixModelTierTests(unittest.TestCase):
         policy = (ROOT / 'references/pr-policy.md').read_text()
         _, _, reuse = policy.partition('## Handoff and reuse')
         rule = next(p for p in reuse.split('\n\n') if p.startswith('Fix model tier'))
-        for text in ('`pr-bump-release` row', '**Handoff models**', 'non-trivial fix',
+        for text in ('**Handoff models**', 'non-trivial fix',
                      'CI failure', '`implement` phase', 'create-pr-and-fix-ci <PR number>',
                      "wait for the user's confirmation", 'disable any armed auto-merge',
-                     'does not apply', 'resolves to a different model or effort',
+                     'does not apply', 'resolves to a different model or effort', 'runs on the `pr-bump-release` cell', 'same model, compared with its exact model ID or tier, and the same effort', 'skips this question unless it still runs on the `pr-bump-release` cell',
                      'both cells name the same model at the same effort', 'continue on the current model',
                      'starts its count from', 'before any PR exists', 'do not ask again', 'transfers the `fixed` outcome',
                      'cannot ask pushes nothing more', 'skips the `create-pr-and-fix-ci` Step 0 offer', 'not `review` or `release`'):
