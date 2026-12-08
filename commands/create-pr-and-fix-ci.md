@@ -65,7 +65,7 @@ The run/job log commands apply to GitHub Actions. For external checks, use the p
 
 ## Task artifacts
 
-When the workflow ends, inventory this task's `.agent-tmp/` and read `.agent-tmp/external-artifacts.md` if present, reconciling it with the external paths used in the conversation. Preserve requested deliverables at their intended destination, delete the external artifacts this task owns that are no longer needed, and report anything retained with its path and reason. Leave the worktree's `.agent-tmp/` in place: the worktree reaper job removes it with the worktree, and deleting its tracked `.gitignore` leaves the worktree dirty, which blocks that removal. Plans under `<git-common-dir>/agent-plans/` are not artifacts to reconcile: they go with their branch. Do not remove the worktree from this session: the worktree reaper job removes it, with its branch, plans and compose projects, once the branch is merged and no session uses it.
+When the workflow ends, inventory this task's `.agent-tmp/` and read `.agent-tmp/external-artifacts.md` if present, reconciling it with the external paths used in the conversation. Preserve requested deliverables at their intended destination, delete the external artifacts this task owns that are no longer needed, and report anything retained with its path and reason. Leave the worktree's `.agent-tmp/` in place: the worktree reaper job removes it with the worktree, and deleting its tracked `.gitignore` leaves the worktree dirty, which blocks that removal. Plans under `<git-common-dir>/agent-plans/` are not artifacts to reconcile: they go with their branch once `create-pr` has carried their remaining steps to an open issue. Do not remove the worktree from this session: the worktree reaper job removes it, with its branch, plans and compose projects, once the branch is merged and no session uses it.
 
 ## Step 4 — Output format
 
@@ -78,5 +78,5 @@ Produce this report whenever the workflow ends, including when the PR merged dur
 6. **Mergeable state** — per iteration, `mergeable`/`mergeStateStatus` seen, and any conflicts resolved, or "mergeable from the start"
 7. **Additional issues found** — things CI didn't catch, bullet list, or "none"
 8. **Auto-merge** — enabled, skipped (reason; say if an armed request was disabled), or already merged
-9. **Final state** — clean exit, or which cap was hit and what's still outstanding. A post-deploy check that the issue rule routes to a shared checks issue is not outstanding work: confirm it is in that issue, adding it first if missing
+9. **Final state** — clean exit, or which cap was hit and what's still outstanding. A post-deploy check that the issue rule routes to a shared checks issue is not outstanding work: confirm it is in that issue, adding it first if missing; remaining plan steps that `create-pr` carried to an open issue are likewise not outstanding work
 10. **Task artifacts** — deliverables preserved, external artifacts deleted, anything retained with its path and reason, or "none"
