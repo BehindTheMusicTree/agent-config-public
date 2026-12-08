@@ -58,7 +58,15 @@ class FixModelTierTests(unittest.TestCase):
         rule = next(p for p in reuse.split('\n\n') if p.startswith('Fix model tier'))
         for text in ('`pr-bump-release` row', '**Handoff models**', 'non-trivial fix',
                      'CI failure', '`implement` phase', 'create-pr-and-fix-ci <PR number>',
-                     "wait for the user's confirmation", 'auto-merge disabled',
-                     'this rule does not apply'):
+                     "wait for the user's confirmation", 'disable any armed auto-merge',
+                     'does not apply', 'resolves to a different model',
+                     'both cells name the same model', 'continue on the current model',
+                     'counts those iterations toward its cap', 'transfers the `fixed` outcome',
+                     'cannot ask', 'not `review` or `release`'):
             with self.subTest(text=text):
                 self.assertIn(text, rule)
+
+    def test_auto_merge_points_to_the_fix_model_tier(self):
+        policy = (ROOT / 'references/pr-policy.md').read_text()
+        _, _, auto = policy.partition('## Auto-merge')
+        self.assertIn('Fix model tier', auto.partition('\n\n- ')[0])
