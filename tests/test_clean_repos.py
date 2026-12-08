@@ -509,6 +509,50 @@ class CleanReposTests(unittest.TestCase):
             replace_launcher=True, agent_is_parent=True, terminal=True,
         )
 
+    def test_agent_moving_into_worktree_during_remote_recheck_keeps_branch(self):
+        # Same PID, start time and command: only the cwd changes between the
+        # scan and the check right before the remote deletion.
+        branch = 'feature/moving'
+        path = self.add_worktree(branch, merged=True)
+        moved = self.bin / 'moved'
+        trigger = self.bin / 'trigger'
+        os.mkfifo(trigger)
+        fifo = self.bin / 'hold-agent'
+        os.mkfifo(fifo)
+        agent = self.bin / 'codex'
+        agent.write_text(
+            f'#!/usr/bin/env bash\n'
+            f'read -r < "{trigger}"\n'
+            f'cd "{path}"\n'
+            f': > "{moved}"\n'
+            f'exec 3<> "{fifo}"\n'
+            f'read -r <&3\n'
+        )
+        agent.chmod(0o755)
+        proc = subprocess.Popen([str(agent)], cwd=self.root, start_new_session=True)
+        self.procs.append(proc)
+        first_listing = self.bin / 'first-listing'
+        real_git = shutil.which('git')
+        git_shim = self.bin / 'git'
+        git_shim.write_text(
+            f'#!/usr/bin/env bash\n'
+            f'if [[ "$*" == "worktree list --porcelain" ]]; then\n'
+            f'  if [[ -e "{first_listing}" && ! -e "{moved}" ]]; then\n'
+            f'    printf "\\n" > "{trigger}"\n'
+            f'    for _ in {{1..100}}; do [[ -e "{moved}" ]] && break; sleep 0.05; done\n'
+            f'  fi\n'
+            f'  touch "{first_listing}"\n'
+            f'fi\n'
+            f'exec "{real_git}" "$@"\n'
+        )
+        git_shim.chmod(0o755)
+        output = self.run_script('apply', '--remote-only')
+        self.assertTrue(moved.exists(), output)
+        self.assertIn(f'skip-remote={branch} reason=agent-session', output)
+        self.assertTrue(path.is_dir())
+        self.assertTrue(self.remote_has(branch))
+        self.assertIsNone(proc.poll())
+
     def simulate_agent_worker_churn(self, start_at=None, stop_at=None):
         counter = self.bin / 'process-count'
         real_ps = shutil.which('ps')
