@@ -61,8 +61,8 @@ class FixModelTierTests(unittest.TestCase):
                      "wait for the user's confirmation", 'disable any armed auto-merge',
                      'does not apply', 'resolves to a different model',
                      'both cells name the same model', 'continue on the current model',
-                     'counts those iterations toward its cap', 'transfers the `fixed` outcome',
-                     'cannot ask', 'not `review` or `release`'):
+                     'starts its count from', 'before any PR exists', 'do not ask again', 'transfers the `fixed` outcome',
+                     'cannot ask records the finding as awaiting decision', 'not `review` or `release`'):
             with self.subTest(text=text):
                 self.assertIn(text, rule)
 
