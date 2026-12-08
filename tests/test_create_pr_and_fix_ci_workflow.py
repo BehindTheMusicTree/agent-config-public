@@ -49,3 +49,16 @@ class PrContextCheckpointTests(unittest.TestCase):
         for checkpoint in (first, second):
             self.assertIn('--client claude', checkpoint)
             self.assertNotIn('--client pi', checkpoint)
+
+
+class FixModelTierTests(unittest.TestCase):
+    def test_policy_escalates_non_trivial_fixes_off_the_pr_tier(self):
+        policy = (ROOT / 'references/pr-policy.md').read_text()
+        _, _, reuse = policy.partition('## Handoff and reuse')
+        rule = next(p for p in reuse.split('\n\n') if p.startswith('Fix model tier'))
+        for text in ('`pr-bump-release` row', '**Handoff models**', 'non-trivial fix',
+                     'CI failure', '`implement` phase', 'create-pr-and-fix-ci <PR number>',
+                     "wait for the user's confirmation", 'auto-merge disabled',
+                     'this rule does not apply'):
+            with self.subTest(text=text):
+                self.assertIn(text, rule)
