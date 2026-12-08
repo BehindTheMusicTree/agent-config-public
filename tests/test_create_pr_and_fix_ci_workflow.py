@@ -31,6 +31,7 @@ class PrContextCheckpointTests(unittest.TestCase):
                 self.assertIn('running as a subagent', checkpoint)
                 self.assertIn('invoke `$handoff` for the current runtime', checkpoint)
         self.assertIn('Skip this step when an existing PR was supplied', first)
+        self.assertIn("resuming from a handoff made under the PR policy's Fix model tier", first)
         self.assertIn('On continue, do not offer again in this run', first)
         self.assertIn('the user already chose to continue at Step 0', second)
         self.assertIn('Only `action: offer_handoff` applies', second)
@@ -49,6 +50,7 @@ class PrContextCheckpointTests(unittest.TestCase):
         for checkpoint in (first, second):
             self.assertIn('--client claude', checkpoint)
             self.assertNotIn('--client pi', checkpoint)
+        self.assertIn("resuming from a handoff made under the PR policy's Fix model tier", first)
 
 
 class FixModelTierTests(unittest.TestCase):
@@ -62,7 +64,7 @@ class FixModelTierTests(unittest.TestCase):
                      'does not apply', 'resolves to a different model',
                      'both cells name the same model', 'continue on the current model',
                      'starts its count from', 'before any PR exists', 'do not ask again', 'transfers the `fixed` outcome',
-                     'cannot ask records the finding as awaiting decision', 'not `review` or `release`'):
+                     'cannot ask pushes nothing more', 'skips the `create-pr-and-fix-ci` Step 0 offer', 'not `review` or `release`'):
             with self.subTest(text=text):
                 self.assertIn(text, rule)
 
