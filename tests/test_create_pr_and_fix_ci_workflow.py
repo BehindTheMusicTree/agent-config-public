@@ -31,6 +31,7 @@ class PrContextCheckpointTests(unittest.TestCase):
                 self.assertIn('running as a subagent', checkpoint)
                 self.assertIn('invoke `$handoff` for the current runtime', checkpoint)
         self.assertIn('Skip this step when an existing PR was supplied', first)
+        self.assertIn("resuming from a handoff made under the PR policy's Fix model tier", first)
         self.assertIn('On continue, do not offer again in this run', first)
         self.assertIn('the user already chose to continue at Step 0', second)
         self.assertIn('Only `action: offer_handoff` applies', second)
@@ -49,3 +50,25 @@ class PrContextCheckpointTests(unittest.TestCase):
         for checkpoint in (first, second):
             self.assertIn('--client claude', checkpoint)
             self.assertNotIn('--client pi', checkpoint)
+        self.assertIn("resuming from a handoff made under the PR policy's Fix model tier", first)
+
+
+class FixModelTierTests(unittest.TestCase):
+    def test_policy_escalates_non_trivial_fixes_off_the_pr_tier(self):
+        policy = (ROOT / 'references/pr-policy.md').read_text()
+        _, _, reuse = policy.partition('## Handoff and reuse')
+        rule = next(p for p in reuse.split('\n\n') if p.startswith('Fix model tier'))
+        for text in ('`pr-bump-release` row', '**Handoff models**', 'non-trivial fix',
+                     'CI failure', '`implement` phase', 'create-pr-and-fix-ci <PR number>',
+                     "wait for the user's confirmation", 'disable any armed auto-merge',
+                     'does not apply', 'resolves to a different model',
+                     'both cells name the same model', 'continue on the current model',
+                     'starts its count from', 'before any PR exists', 'do not ask again', 'transfers the `fixed` outcome',
+                     'cannot ask pushes nothing more', 'skips the `create-pr-and-fix-ci` Step 0 offer', 'not `review` or `release`'):
+            with self.subTest(text=text):
+                self.assertIn(text, rule)
+
+    def test_auto_merge_points_to_the_fix_model_tier(self):
+        policy = (ROOT / 'references/pr-policy.md').read_text()
+        _, _, auto = policy.partition('## Auto-merge')
+        self.assertIn('Fix model tier', auto.partition('\n\n- ')[0])

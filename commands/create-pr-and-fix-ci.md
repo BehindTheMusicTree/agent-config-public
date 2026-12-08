@@ -8,7 +8,7 @@ Arguments: optional existing PR number/URL, plus `--intent`, `--depth`, and `--b
 
 ## Step 0 — Offer a handoff or a cheaper model
 
-Skip this step when an existing PR was supplied or when running as a subagent. Otherwise run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/context-size.py" --client claude` before reading the policy. It measures the session's context from its transcript. When it exits non-zero, continue and say in one line that the context size could not be read. Otherwise act on `action`:
+Skip this step when an existing PR was supplied, when resuming from a handoff made under the PR policy's Fix model tier, or when running as a subagent. Otherwise run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/context-size.py" --client claude` before reading the policy. It measures the session's context from its transcript. When it exits non-zero, continue and say in one line that the context size could not be read. Otherwise act on `action`:
 
 - `offer_handoff`: the context is at or above `threshold`, so the PR and CI loop would re-read it on every turn. Ask the user one question: hand off now (recommended) or continue here. On a handoff, invoke `agent-config:handoff` with **Following** set to this workflow's invocation, with its arguments and the validation evidence so far, then stop. On continue, do not offer again in this run.
 - `offer_model_switch`: the context is small and the model is a heavy one for PR work. Ask the user one question: switch to the `pr-bump-release` model of the global instructions' **Handoff models** table for this client, or keep the current one. You cannot change your own model: on a switch, give the exact command for the `/model` command and wait for the user to confirm it was applied.
