@@ -30,6 +30,15 @@ class HandoffWorkflowTests(unittest.TestCase):
                 self.assertIn('implementation-plans.md', text)
                 self.assertIn('otherwise **Following** is completing the plan', text)
 
+    def test_complex_plan_row_and_haiku_tier(self):
+        for path in ADAPTERS:
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                for phrase in ('use the `plan-complex` row when the table has one; otherwise use the `plan` row',
+                               'requires a migration, or is performance work',
+                               'resolve `opus`/`sonnet`/`haiku`'):
+                    self.assertIn(phrase, text)
+
     def test_all_targets_share_model_selection_and_launch_contract(self):
         for path in ADAPTERS:
             with self.subTest(path=path):
