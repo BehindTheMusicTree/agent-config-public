@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.10.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.9.0...v6.10.0) (2026-12-08)
+
+
+### Features
+
+* **permissions:** sync managed Bash rules to Codex execpolicy ([#204](https://github.com/BehindTheMusicTree/agent-config-public/issues/204)) ([b7281b2](https://github.com/BehindTheMusicTree/agent-config-public/commit/b7281b287a346c7e4e94f2c1a2018e6e379bdf4a))
+
 ## [6.9.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.8.2...v6.9.0) (2026-12-07)
 
 
