@@ -187,7 +187,7 @@ elif [[ -f poetry.lock ]]; then
   install_tool="poetry"; poetry install >>"$install_log" 2>&1 && install_status="ok" || install_status="fail"
 elif [[ -f Pipfile.lock ]]; then
   install_tool="pipenv"; pipenv install >>"$install_log" 2>&1 && install_status="ok" || install_status="fail"
-elif [[ -f pyproject.toml ]]; then
+elif [[ -f pyproject.toml || -f requirements-dev.txt || -f requirements.txt ]]; then
   install_tool="venv"
   install_status="fail"
   if command -v uv >/dev/null 2>&1; then
@@ -207,7 +207,13 @@ elif [[ -f pyproject.toml ]]; then
   if [[ "$venv_ready" == true ]]; then
     install_python=$(.venv/bin/python --version 2>>"$install_log") || install_python="unknown"
     echo "install_python=$install_python"
-    if awk '/^[[:space:]]*\[/{section = ($0 ~ /^[[:space:]]*\[[[:space:]]*["\047]?project["\047]?[[:space:]]*\.[[:space:]]*["\047]?optional-dependencies["\047]?[[:space:]]*\][[:space:]]*(#.*)?$/)} section && /^[[:space:]]*["\047]?dev["\047]?[[:space:]]*=/ {found=1} END {exit !found}' pyproject.toml; then
+    if [[ ! -f pyproject.toml ]]; then
+      requirements=()
+      for file in requirements.txt requirements-dev.txt; do
+        [[ -f "$file" ]] && requirements+=(-r "$file")
+      done
+      .venv/bin/python -m pip install "${requirements[@]}" >>"$install_log" 2>&1 && install_status="ok"
+    elif awk '/^[[:space:]]*\[/{section = ($0 ~ /^[[:space:]]*\[[[:space:]]*["\047]?project["\047]?[[:space:]]*\.[[:space:]]*["\047]?optional-dependencies["\047]?[[:space:]]*\][[:space:]]*(#.*)?$/)} section && /^[[:space:]]*["\047]?dev["\047]?[[:space:]]*=/ {found=1} END {exit !found}' pyproject.toml; then
       .venv/bin/python -m pip install -e ".[dev]" >>"$install_log" 2>&1 && install_status="ok"
     else
       .venv/bin/python -m pip install -e . >>"$install_log" 2>&1 && install_status="ok"
