@@ -71,7 +71,7 @@ engine = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location('claude_plugin_packaging', engine / 'scripts/sync-claude-plugin.py')
 packaging = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(packaging)
-NOT_PACKAGED = {'adapters', 'instructions', 'settings', 'skills', 'tests', 'workflows'}
+NOT_PACKAGED = {'adapters', 'evaluations', 'instructions', 'settings', 'skills', 'tests', 'workflows'}
 
 
 def git_ignored(path):
