@@ -64,6 +64,12 @@ class ValidationTests(unittest.TestCase):
         (self.root / 'newdir').mkdir()
         self.assertIn('newdir/ is neither packaged', self.validate().stderr)
 
+    def test_evaluations_directory_is_accepted_without_packaging(self):
+        (self.root / 'evaluations/model-bench').mkdir(parents=True)
+        (self.root / 'evaluations/model-bench/results.md').write_text('results')
+        result = self.validate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_invalid_plugin_version_and_frontmatter_fail(self):
         (self.root / '.claude-plugin/plugin.json').write_text('{"name":"agent-config","version":"latest"}')
         self.skill.write_text('---\nname: example\ndescription: Example\nunknown: value\n---\n')
