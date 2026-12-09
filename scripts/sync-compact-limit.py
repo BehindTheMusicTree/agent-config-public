@@ -7,9 +7,10 @@ Code compacts at CLAUDE_CODE_AUTO_COMPACT_WINDOW minus an internal reserve that 
 so the window is target + claudeCompactReserveTokens (settings/compact.json); re-measure that
 reserve with Claude's /context ("Autocompact buffer") after a Claude Code upgrade. Pi compacts
 when contextTokens > contextWindow - reserveTokens, so each managed model gets
-reserveTokens = reference window - target. Kiro only has a percentage, so with the optional
-kiroContextWindow the threshold is 100 * target / window (two decimals, as Kiro accepts). Without
-the policy file nothing is touched.
+reserveTokens = reference window - target. Every Pi model named by the Handoff models table or by the
+review matrix must have a piContextWindows entry, otherwise it would compact at Pi's default reserve.
+Kiro only has a percentage, so with the optional kiroContextWindow the threshold is 100 * target /
+window (two decimals, as Kiro accepts). Without the policy file nothing is touched.
 """
 import argparse
 from decimal import Decimal, ROUND_HALF_EVEN
@@ -30,6 +31,13 @@ OPTIONAL_POLICY_KEYS = {'kiroContextWindow'}
 KIRO_THRESHOLD_KEY = 'compaction.autoCompactionThreshold'
 KIRO_DISABLE_KEY = 'chat.disableAutoCompaction'
 DISABLE_KEYS = ('DISABLE_COMPACT', 'DISABLE_AUTO_COMPACT')
+GLOBAL_PATH = 'instructions/global.md'
+HANDOFF_HEADING = '## Handoff models'
+CLAUDE_TIERS = ('opus', 'sonnet', 'haiku')
+CODEX_MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
+_REVIEW_SPEC = importlib.util.spec_from_file_location('review_models', Path(__file__).resolve().parent / 'review_models.py')
+review_models = importlib.util.module_from_spec(_REVIEW_SPEC)
+_REVIEW_SPEC.loader.exec_module(review_models)
 
 
 def key_line(key):
@@ -52,6 +60,73 @@ def load_reserve(root=ROOT):
 
 def is_positive_int(value):
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def add_requirement(requirements, label, pattern, kind, origin):
+    entry = requirements.setdefault(label, {'pattern': pattern, 'origins': {}})
+    entry['origins'].setdefault(kind, set()).add(origin)
+
+
+def handoff_requirements(root, requirements):
+    """Add the Pi models that the root's Handoff models table names in its claude and codex columns."""
+    path = root / GLOBAL_PATH
+    if not path.is_file():
+        return
+    lines = path.read_text(encoding='utf-8').splitlines()
+    start = next((index for index, line in enumerate(lines) if line.strip() == HANDOFF_HEADING), None)
+    if start is None:
+        return
+    rows = []
+    for line in lines[start + 1:]:
+        if line.startswith('## ') or (rows and not line.lstrip().startswith('|')):
+            break
+        if line.lstrip().startswith('|'):
+            rows.append([cell.strip() for cell in line.strip().strip('|').split('|')])
+    header = rows[0] if rows else []
+    if not {'phase', 'claude', 'codex'} <= set(header):
+        raise ValueError(f'{path}: {HANDOFF_HEADING} needs a table with phase, claude and codex columns')
+    if len(rows) < 2 or not all(re.fullmatch(r':?-+:?', cell) for cell in rows[1]):
+        raise ValueError(f'{path}: {HANDOFF_HEADING} table needs a separator row')
+    for row in rows[2:]:
+        if len(row) != len(header):
+            raise ValueError(f'{path}: {HANDOFF_HEADING} row {row[0]!r} has {len(row)} cells, expected {len(header)}')
+        phase = row[header.index('phase')]
+        for column in ('claude', 'codex'):
+            cell = row[header.index(column)]
+            model = cell.split('/', 1)[0].strip()
+            if model in ('', 'auto'):
+                continue
+            if column == 'claude' and model in CLAUDE_TIERS:
+                label = f'anthropic/claude-{model}-*'
+                pattern = re.compile(rf'anthropic/claude-{model}-[0-9][A-Za-z0-9._-]*')
+            elif column == 'claude' and review_models.CLAUDE_FAMILY.fullmatch(model):
+                label = f'anthropic/{model}'
+                pattern = re.compile(re.escape(label))
+            elif column == 'codex' and CODEX_MODEL.fullmatch(model):
+                label = f'openai-codex/{model}'
+                pattern = re.compile(re.escape(label))
+            else:
+                raise ValueError(f'{path}: {HANDOFF_HEADING} {phase} {column} cell {cell!r} is not a Claude tier, a Claude model ID or a Codex model ID')
+            add_requirement(requirements, label, pattern, 'Handoff models', phase)
+
+
+def uncovered_pi_models(roots, windows):
+    """Describe each Pi model used by the sources whose piContextWindows key is missing."""
+    requirements = {}
+    for root in roots:
+        handoff_requirements(root, requirements)
+    matrix = review_models.load(roots)
+    for provider, depths in (matrix['models'] if matrix else {}).items():
+        for depth, (model, _) in depths.items():
+            label = f'{provider}/{model}'
+            add_requirement(requirements, label, re.compile(re.escape(label)), 'review-models', f'{provider}.{depth}')
+    missing = []
+    for label, entry in sorted(requirements.items()):
+        if any(entry['pattern'].fullmatch(model) for model in windows):
+            continue
+        origins = '; '.join(f'{kind} {", ".join(sorted(items))}' for kind, items in sorted(entry['origins'].items()))
+        missing.append(f'{label} ({origins})')
+    return missing
 
 
 def load_policy(roots):
@@ -92,6 +167,9 @@ def load_policy(roots):
     unknown = [model for model in align if model not in windows]
     if unknown:
         raise ValueError(f'{path}: alignPiWindows entries missing from piContextWindows: {unknown}')
+    missing = uncovered_pi_models(roots, windows)
+    if missing:
+        raise ValueError(f'{path}: piContextWindows misses models used in Pi: {", ".join(missing)}')
     kiro_window = data.get('kiroContextWindow')
     kiro_threshold = None
     if 'kiroContextWindow' in data:
