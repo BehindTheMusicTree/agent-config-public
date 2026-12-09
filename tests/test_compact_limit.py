@@ -84,6 +84,53 @@ class CompactLimitTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.policy()
 
+    def write_handoff(self, text):
+        (self.private / 'instructions').mkdir(exist_ok=True)
+        (self.private / 'instructions/global.md').write_text(text)
+
+    def test_policy_must_cover_pi_models_named_by_handoff_and_review_tables(self):
+        self.write_policy({**POLICY, 'piContextWindows': {**POLICY['piContextWindows'], 'anthropic/claude-sonnet-5-5': 1000000}})
+        self.write_handoff('## Handoff models\n\n'
+                           '| phase | claude | codex | kiro |\n| --- | --- | --- | --- |\n'
+                           '| plan | opus/medium | gpt-6.2-sol/medium | claude-opus-5.5 |\n'
+                           '| plan-complex | opus/medium | gpt-6.2-astra/medium | claude-opus-5.5 |\n'
+                           '| implement | haiku/xhigh | gpt-6.2-sol/medium | auto |\n'
+                           '| pr-bump-release | haiku/medium | gpt-6.1-terra/medium | auto |\n')
+        (self.private / 'settings/review-models.json').write_text(json.dumps({
+            'maxEffort': 'medium', 'models': {
+                'anthropic': {'standard': 'claude-sonnet-5-5/medium', 'deep': 'claude-opus-5-5/medium'},
+                'openai-codex': {'standard': 'gpt-6.2-sol/medium', 'deep': 'gpt-6.2-astra/medium'}}}))
+        with self.assertRaises(ValueError) as caught:
+            self.policy()
+        self.assertEqual(str(caught.exception), f'{self.private / compact.POLICY_PATH}: piContextWindows misses models used in Pi: '
+                         'anthropic/claude-haiku-* (Handoff models implement, pr-bump-release), '
+                         'openai-codex/gpt-6.2-astra (Handoff models plan-complex; review-models openai-codex.deep)')
+        self.write_policy({**POLICY, 'piContextWindows': {
+            **POLICY['piContextWindows'], 'anthropic/claude-sonnet-5-5': 1000000,
+            'anthropic/claude-haiku-5-5': 1000000, 'openai-codex/gpt-6.2-astra': 272000}})
+        self.assertEqual(self.policy()['pi_windows']['openai-codex/gpt-6.2-astra'], 272000)
+
+    def test_policy_coverage_rejects_malformed_handoff_tables(self):
+        cases = {
+            '## Handoff models\n\nno table here\n': 'needs a table with phase, claude and codex columns',
+            '## Handoff models\n\n| phase | claude | kiro |\n| --- | --- | --- |\n| plan | opus/medium | x |\n':
+                'needs a table with phase, claude and codex columns',
+            '## Handoff models\n\n| phase | claude | codex |\n| plan | opus/medium | gpt-6.2-sol/medium |\n': 'needs a separator row',
+            '## Handoff models\n\n| phase | claude | codex |\n| --- | --- | --- |\n| plan | gpt-6.2-sol/medium | gpt-6.2-sol/medium |\n':
+                'is not a Claude tier',
+            '## Handoff models\n\n| phase | claude | codex |\n| --- | --- | --- |\n| plan | opus/medium |\n': 'has 2 cells, expected 3',
+        }
+        for text, fragment in cases.items():
+            self.write_handoff(text)
+            with self.assertRaisesRegex(ValueError, fragment):
+                self.policy()
+
+    def test_handoff_claude_model_id_requires_that_exact_model(self):
+        self.write_handoff('## Handoff models\n\n| phase | claude | codex |\n| --- | --- | --- |\n'
+                           '| implement | claude-haiku-5-5/xhigh | auto |\n')
+        with self.assertRaisesRegex(ValueError, r'anthropic/claude-haiku-5-5 \(Handoff models implement\)'):
+            self.policy()
+
     def test_policy_requires_one_reserve_provider(self):
         with self.assertRaises(ValueError):
             compact.load_policy([self.private])

@@ -49,6 +49,23 @@ class HandoffWorkflowTests(unittest.TestCase):
                                '&& kiro-cli chat <model flags>', '`--thinking <effort>`'):
                     self.assertIn(phrase, text)
 
+    def test_explicit_model_drops_table_effort(self):
+        for path in ADAPTERS:
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                self.assertIn('An explicit model replaces the whole table cell', text)
+                self.assertIn("take the effort from the selected column's cells whose model is that model", text)
+                self.assertIn('treating a tier alias and the IDs it resolves to as the same model', text)
+                self.assertIn('give no effort or different ones, select no effort', text)
+                self.assertNotIn('An explicit model replaces the table model. An explicit effort', text)
+
+    def test_model_name_never_selects_target_client(self):
+        for path in ADAPTERS:
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                self.assertIn('a model name or alias never does', text)
+                self.assertIn('(`to opus`, `with sonnet`)', text)
+
     def test_shared_skill_identifies_native_pi_and_kiro_sessions(self):
         skill = (ROOT / ADAPTERS[0]).read_text()
         pi_probe, = (line for line in skill.splitlines() if line.startswith("printf 'pi:"))
