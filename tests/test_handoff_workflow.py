@@ -55,6 +55,8 @@ class HandoffWorkflowTests(unittest.TestCase):
                 text = (ROOT / path).read_text()
                 self.assertIn('An explicit model replaces the whole table cell', text)
                 self.assertIn("take the effort from the selected column's cells whose model is that model", text)
+                self.assertIn('treating a tier alias and the IDs it resolves to as the same model', text)
+                self.assertIn('give no effort or different ones, select no effort', text)
                 self.assertNotIn('An explicit model replaces the table model. An explicit effort', text)
 
     def test_model_name_never_selects_target_client(self):
