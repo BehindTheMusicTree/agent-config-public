@@ -108,6 +108,41 @@ class WorktreePathsTests(unittest.TestCase):
             result = subprocess.run(['git', 'show-ref', '--verify', '--quiet', 'refs/heads/fix/conflict'], cwd=root)
             self.assertNotEqual(result.returncode, 0)
 
+    def test_failing_post_checkout_hook_leaves_no_worktree_or_branch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'repo'
+            root.mkdir()
+            run('git', 'init', '-q', '-b', 'main', cwd=root)
+            run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+                'commit', '-q', '--allow-empty', '-m', 'initial', cwd=root)
+            hooks = Path(directory) / 'hooks'
+            hooks.mkdir()
+            hook = hooks / 'post-checkout'
+            hook.write_text('#!/bin/sh\nexit 1\n')
+            hook.chmod(0o755)
+            run('git', 'config', 'core.hooksPath', str(hooks), cwd=root)
+            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'feature/hook', 'main', cwd=root)
+            self.assertEqual(output.splitlines()[-1], 'status=blocked reason=worktree-add-failed')
+            self.assertFalse((root / '.codex/worktrees/feature-hook').exists())
+            self.assertNotEqual(subprocess.run(['git', 'show-ref', '--verify', '--quiet', 'refs/heads/feature/hook'],
+                                               cwd=root).returncode, 0)
+            worktrees = run('git', 'worktree', 'list', '--porcelain', cwd=root)
+            self.assertEqual(worktrees.count('worktree '), 1)
+
+    def test_existing_branch_blocks_without_touching_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'repo'
+            root.mkdir()
+            run('git', 'init', '-q', '-b', 'main', cwd=root)
+            run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+                'commit', '-q', '--allow-empty', '-m', 'initial', cwd=root)
+            run('git', 'branch', 'feature/existing', cwd=root)
+            before = run('git', 'rev-parse', 'feature/existing', cwd=root)
+            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'feature/existing', 'main', cwd=root)
+            self.assertEqual(output.splitlines()[-1], 'status=blocked reason=branch-exists')
+            self.assertFalse((root / '.codex/worktrees/feature-existing').exists())
+            self.assertEqual(run('git', 'rev-parse', 'feature/existing', cwd=root), before)
+
     def test_github_flow_documentation_does_not_imply_gitflow(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
