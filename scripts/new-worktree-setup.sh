@@ -62,35 +62,45 @@ if [[ -e "$wt_abs" ]]; then
   echo "status=blocked reason=worktree-path-exists"
   exit 0
 fi
+if git show-ref --verify --quiet "refs/heads/$branch"; then
+  echo "status=blocked reason=branch-exists"
+  exit 0
+fi
+
+# The path and branch were verified absent above, so whatever is present after
+# a failed step was created by this run and is removed here.
+rollback_new_worktree() {
+  local reason="$1"
+  git worktree remove --force "$wt_abs" >/dev/null 2>&1
+  git worktree prune >/dev/null 2>&1
+  if git show-ref --verify --quiet "refs/heads/$branch"; then
+    git branch -D "$branch" >/dev/null 2>&1
+  fi
+  if [[ -e "$wt_abs" ]] || git show-ref --verify --quiet "refs/heads/$branch" \
+    || git worktree list --porcelain | grep -qxF "worktree $wt_abs"; then
+    echo "status=blocked reason=$reason cleanup=manual worktree=$wt_abs branch=$branch"
+  else
+    echo "status=blocked reason=$reason"
+  fi
+  exit 0
+}
 
 base_for_add="$trunk"
-[[ "$flow" != "explicit" ]] && base_for_add="origin/$trunk"
+if [[ "$flow" != "explicit" ]] && git rev-parse --verify --quiet "origin/$trunk^{commit}" >/dev/null; then
+  base_for_add="origin/$trunk"
+fi
 if ! git worktree add -b "$branch" "$wt_rel" "$base_for_add" >/dev/null 2>&1; then
-  # base ref might already be a plain local/explicit ref (no origin/ prefix)
-  if ! git worktree add -b "$branch" "$wt_rel" "$trunk" >/dev/null 2>&1; then
-    echo "status=blocked reason=worktree-add-failed"
-    exit 0
-  fi
-  base_for_add="$trunk"
+  rollback_new_worktree worktree-add-failed
 fi
 echo "worktree_path=$wt_abs"
 echo "branch=$branch"
 echo "base_ref=$base_for_add"
 
 # A repository-level core.excludesFile can override the managed global file.
-rollback_scratch_setup() {
-  local reason="$1"
-  if git worktree remove "$wt_abs" >/dev/null 2>&1 && git branch -D "$branch" >/dev/null 2>&1; then
-    echo "status=blocked reason=$reason"
-  else
-    echo "status=blocked reason=$reason cleanup=manual worktree=$wt_abs branch=$branch"
-  fi
-  exit 0
-}
 if ! git -C "$wt_abs" check-ignore -q .agent-tmp/probe; then
   exclude="$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude"
-  printf '\n.agent-tmp/\n' >> "$exclude" || rollback_scratch_setup ".agent-tmp-exclude-write-failed"
-  git -C "$wt_abs" check-ignore -q .agent-tmp/probe || rollback_scratch_setup ".agent-tmp-not-ignored"
+  printf '\n.agent-tmp/\n' >> "$exclude" || rollback_new_worktree ".agent-tmp-exclude-write-failed"
+  git -C "$wt_abs" check-ignore -q .agent-tmp/probe || rollback_new_worktree ".agent-tmp-not-ignored"
 fi
 
 # --- discover + copy gitignored env files ---
