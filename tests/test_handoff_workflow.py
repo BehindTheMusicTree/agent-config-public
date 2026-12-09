@@ -49,6 +49,13 @@ class HandoffWorkflowTests(unittest.TestCase):
                                '&& kiro-cli chat <model flags>', '`--thinking <effort>`'):
                     self.assertIn(phrase, text)
 
+    def test_explicit_model_drops_table_effort(self):
+        for path in ADAPTERS:
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                self.assertIn('An explicit model replaces the whole table cell', text)
+                self.assertNotIn('An explicit model replaces the table model. An explicit effort', text)
+
     def test_shared_skill_identifies_native_pi_and_kiro_sessions(self):
         skill = (ROOT / ADAPTERS[0]).read_text()
         pi_probe, = (line for line in skill.splitlines() if line.startswith("printf 'pi:"))

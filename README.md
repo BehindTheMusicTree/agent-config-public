@@ -95,7 +95,7 @@ The target defaults to the active client, even though Pi and Kiro install the sa
 
 The phase (`plan`, `diag`, `implement`, `pr-bump-release`) describes what the next session should do. The engine ships no model table: the **Handoff models** table in an extension's global instructions supplies the `claude`, `codex`, and optional `kiro` columns with `model[/effort]` cells. An optional `plan-complex` row replaces the `plan` row for plans spanning several repositories, changing a contract, requiring a migration, or targeting performance. Pi uses the Claude or Codex column based on its currently selected model, but still starts Pi with that provider, `--model`, and `--thinking` as applicable. If Pi cannot infer a model family, specify a Pi model (optionally `provider/id`) or choose to start without model flags. If the selected model is unavailable on the active provider, choose a compatible model. Kiro uses its own catalog IDs with `--model` and optional `--effort`.
 
-An explicit model replaces the table model and keeps the table effort unless overridden. Without a matching table cell or an explicit model, the launch command omits model flags and the report says so. With model flags, Claude always restarts with `/exit` and the full command, because `/clear` keeps the current model.
+An explicit model replaces the whole table cell, including its effort: the launch command sets an effort only when one is given explicitly. Without a matching table cell or an explicit model, the launch command omits model flags and the report says so. With model flags, Claude always restarts with `/exit` and the full command, because `/clear` keeps the current model.
 
 ## Review models
 
