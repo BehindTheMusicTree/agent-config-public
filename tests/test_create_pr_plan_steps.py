@@ -56,6 +56,7 @@ class PlanStepsCarriedPastMergeTests(unittest.TestCase):
     def test_auto_merge_policy_skips_while_a_plan_step_is_uncarried(self):
         policy = (ROOT / 'references/pr-policy.md').read_text()
         self.assertIn('or a plan step that `create-pr` has neither carried to an open issue nor had the user waive', policy)
+        self.assertIn('a consumer bump of the released library is exempt, `create-pr-and-fix-ci` Step 3b opens it', policy)
         self.assertIn('report auto-merge as skipped with that reason and disable', policy)
 
     def test_global_instructions_and_readme_describe_the_handoff_of_plan_steps(self):
@@ -63,6 +64,39 @@ class PlanStepsCarriedPastMergeTests(unittest.TestCase):
                       (ROOT / 'instructions/global.md').read_text())
         self.assertIn('`create-pr` copies the steps the merge leaves undone to an open issue',
                       (ROOT / 'README.md').read_text())
+
+
+class ConsumerBumpAfterReleaseTests(unittest.TestCase):
+    def test_create_pr_exempts_consumer_bumps_from_the_issue_carry(self):
+        for adapter in CREATE_PR_ADAPTERS:
+            with self.subTest(adapter=adapter):
+                text = (ROOT / adapter).read_text()
+                body = section(text, '## Step 6 — Body', '## Step 7 — Title')
+                self.assertIn('A consumer bump is the exception when this skill runs inside `create-pr-and-fix-ci`', body)
+                self.assertIn('the title type is releasable', body)
+                self.assertIn('When this skill runs on its own, or no release is expected, a consumer bump is an ordinary plan step', body)
+                self.assertIn('`release_please: auto_merge`', body)
+                self.assertIn('`Post-release:` item', body)
+                push = section(text, '## Step 10 — Push and open', '## Step 11 — Auto-merge')
+                self.assertIn('carry each listed plan step other than a consumer bump', push)
+                auto_merge = section(text, '## Step 11 — Auto-merge', '## Output format')
+                self.assertIn('a consumer bump does not block it', auto_merge)
+
+    def test_fix_ci_opens_consumer_bumps_after_the_release_is_published(self):
+        for adapter in FIX_CI_ADAPTERS:
+            with self.subTest(adapter=adapter):
+                text = (ROOT / adapter).read_text()
+                step = section(text, '## Step 3b — Consumer bumps', '## Task artifacts')
+                self.assertIn('auto-merge is not armed', step)
+                self.assertIn('the bump is an ordinary plan step again', step)
+                self.assertIn('git merge-base --is-ancestor <merge-sha> <tag>', step)
+                loop = section(text, '## Step 3 — Loop until CI is clean and the PR is mergeable', '## Step 3b — Consumer bumps')
+                self.assertIn('Then the loop ends, go to Step 3b.', loop)
+                self.assertIn("--label 'autorelease: pending'", step)
+                self.assertIn("Read the published version from the package's registry", step)
+                self.assertIn('--intent dependency-bump', step)
+                self.assertIn('then carry it to an open issue or have the user waive it', step)
+                self.assertIn('List each consumer bump with its PR URL and state', text)
 
 
 if __name__ == '__main__':
