@@ -40,6 +40,8 @@ A source may ship `settings/permissions.json` (`allow`, `ask`, `deny`, `retire` 
 
 One source (in practice the private repository) may ship `settings/compaction-policy.json`: `targetTokens` (the context size at which every agent should summarize), `piContextWindows` (reference window per exact Pi model ID `provider/modelId`, each larger than the target), `alignPiWindows` (the IDs whose declared Pi window is also imposed, each listed in `piContextWindows`) and `codexWindowMode: "model-default"`, plus the optional `kiroContextWindow` (Kiro's reference window, larger than the target). Duplicate providers, invalid JSON, booleans used as integers and windows not above the target stop the synchronization with the file and key named. Without the file (public engine alone) no compaction setting is touched.
 
+Every Pi model named by the global **Handoff models** table (`claude` and `codex` columns) or by the review model matrix must have a `piContextWindows` entry, or the synchronization stops naming it: Pi would otherwise compact that model at its default reserve. A Claude tier (`opus`, `sonnet`, `haiku`) is covered by any `piContextWindows` ID of that tier.
+
 Synchronization writes, in one snapshot per file, covered by preflight, `--check` and rollback:
 
 - Codex, `~/.codex/config.toml`: top-level `model_auto_compact_token_limit = targetTokens`, and removes the top-level `model_context_window` so each model uses its own default window. Profile tables and launch-time overrides are untouched. Requires Python 3.11+; an edit is accepted only when the parsed file equals the original plus that change, otherwise it stops and asks for a manual edit.
