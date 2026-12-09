@@ -85,5 +85,14 @@ class HandoffWorkflowTests(unittest.TestCase):
                 self.assertNotIn('overwriting any previous recap for that name', text)
 
 
+    def test_launch_quoting_forbids_double_quotes(self):
+        for path in ADAPTERS:
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                for phrase in ('take those quotes and no others', 'Never add double quotes to the launch command',
+                               "`'@/path/recap.md'` is correct"):
+                    self.assertIn(phrase, text)
+
+
 if __name__ == '__main__':
     unittest.main()
