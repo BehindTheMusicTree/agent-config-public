@@ -45,7 +45,7 @@ Repeat, capped at 5 iterations. Read `gh pr view <pr> --json state,mergedAt` at 
    gh pr view <pr> --json mergeable,mergeStateStatus,baseRefName
    ```
    - `mergeStateStatus: BEHIND` → the base moved and branch protection requires an up-to-date branch, so neither a manual merge nor auto-merge can proceed. Fetch `baseRefName` and merge it as for `CONFLICTING` below (no rebase or force-push), then go to step 3; a clean merge of the base is exempt from review there.
-   - `mergeable: MERGEABLE` (and not `BEHIND`) → read `code_scanning` from the collector run on the final head (run it once if step 1 did not collect on this head). When that list has non-blocking alerts, fix those that are trivial and inside the PR's scope (the fix goes through step 3 below and counts toward the 5-iteration cap) and report the rest without fixing them. Then the loop ends, go to Step 4.
+   - `mergeable: MERGEABLE` (and not `BEHIND`) → read `code_scanning` from the collector run on the final head (run it once if step 1 did not collect on this head). When that list has non-blocking alerts, fix those that are trivial and inside the PR's scope (the fix goes through step 3 below and counts toward the 5-iteration cap) and report the rest without fixing them. Then the loop ends, go to Step 3b.
    - `mergeable: UNKNOWN` → GitHub hasn't finished computing it yet; wait a few seconds and re-check (cap at ~5 retries) before treating it as stuck.
    - `mergeable: CONFLICTING` → fetch the PR's base branch (`baseRefName`, not a guess) and merge it locally to surface the conflicting files, rather than guessing from the PR page:
      ```bash
@@ -65,10 +65,10 @@ The run/job log commands apply to GitHub Actions. For external checks, use the p
 
 ## Step 3b — Consumer bumps
 
-Run this step only when `create-pr` reported consumer bumps, the loop ended cleanly and auto-merge is armed. Otherwise, or when a stage below fails or exceeds 30 minutes, stop and report each bump under **Final state** as outstanding with the reason, then ask the user to carry it to an open issue or waive it, as `create-pr` Step 10 requires for any plan step.
+Run this step when `create-pr` reported consumer bumps, then go to Step 4. Skip the bumps when the loop did not end cleanly or auto-merge is not armed. In that case, or when a stage below fails or waits more than 30 minutes, the bump is an ordinary plan step again: report it under **Final state** as outstanding with the reason, then carry it to an open issue or have the user waive it, as `create-pr` Step 10 requires. A handoff before this step ends carries the pending bumps in **Following**.
 
 1. Wait for the merge: poll `gh pr view <pr> --json state,mergedAt` until `MERGED`. A `CLOSED` PR cancels the bumps; report it.
-2. Wait for the release: find the Release Please PR on the base branch (`gh pr list --base <base-branch> --label 'autorelease: pending' --json number,title,url`), wait for CI to merge it, then for the publish run it triggers (`gh run list` / `gh run watch`). Read the published version from the registry (for npm, `npm view <package> version`), not from the changelog.
+2. Wait for the release that contains the merge commit: watch the Release Please PR on the base branch (`gh pr list --base <base-branch> --label 'autorelease: pending' --json number,title,url,updatedAt`), one updated after the merge, until CI merges it. Then fetch tags, check that the new release tag contains the merge commit (`git merge-base --is-ancestor <merge-sha> <tag>`), and wait for the publish run it triggers (`gh run list` / `gh run watch`). Read the published version from the package's registry (for npm, `npm view <package> version`) and confirm it equals the tag's version, not the changelog.
 3. For each consumer repository: fetch it, create a task worktree from its integration branch with the `new-worktree` workflow, bump the dependency to exactly that version with the consumer's package manager (manifest and lockfile only), run the consumer's documented validation for the change, and commit. Then run this workflow there with `--intent dependency-bump`; its title follows the consumer's release rules (policy **Release-please repositories**). Its own report lists the bump PR's URL and final state.
 
 ## Task artifacts

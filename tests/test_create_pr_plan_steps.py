@@ -72,7 +72,9 @@ class ConsumerBumpAfterReleaseTests(unittest.TestCase):
             with self.subTest(adapter=adapter):
                 text = (ROOT / adapter).read_text()
                 body = section(text, '## Step 6 — Body', '## Step 7 — Title')
-                self.assertIn('A consumer bump is the exception', body)
+                self.assertIn('A consumer bump is the exception when this skill runs inside `create-pr-and-fix-ci`', body)
+                self.assertIn('the title type is releasable', body)
+                self.assertIn('When this skill runs on its own, or no release is expected, a consumer bump is an ordinary plan step', body)
                 self.assertIn('`release_please: auto_merge`', body)
                 self.assertIn('`Post-release:` item', body)
                 push = section(text, '## Step 10 — Push and open', '## Step 11 — Auto-merge')
@@ -85,11 +87,15 @@ class ConsumerBumpAfterReleaseTests(unittest.TestCase):
             with self.subTest(adapter=adapter):
                 text = (ROOT / adapter).read_text()
                 step = section(text, '## Step 3b — Consumer bumps', '## Task artifacts')
-                self.assertIn('auto-merge is armed', step)
+                self.assertIn('auto-merge is not armed', step)
+                self.assertIn('the bump is an ordinary plan step again', step)
+                self.assertIn('git merge-base --is-ancestor <merge-sha> <tag>', step)
+                loop = section(text, '## Step 3 — Loop until CI is clean and the PR is mergeable', '## Step 3b — Consumer bumps')
+                self.assertIn('Then the loop ends, go to Step 3b.', loop)
                 self.assertIn("--label 'autorelease: pending'", step)
-                self.assertIn('Read the published version from the registry', step)
+                self.assertIn("Read the published version from the package's registry", step)
                 self.assertIn('--intent dependency-bump', step)
-                self.assertIn('ask the user to carry it to an open issue or waive it', step)
+                self.assertIn('then carry it to an open issue or have the user waive it', step)
                 self.assertIn('List each consumer bump with its PR URL and state', text)
 
 
