@@ -92,6 +92,7 @@ class HandoffWorkflowTests(unittest.TestCase):
                 for phrase in ('take those quotes and no others', 'Never add double quotes to the launch command',
                                "`'@/path/recap.md'` is correct"):
                     self.assertIn(phrase, text)
+                self.assertNotIn('"${l//@@RECAP_PATH@@/"', text)
 
 
 if __name__ == '__main__':
