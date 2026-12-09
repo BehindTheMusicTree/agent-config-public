@@ -81,7 +81,7 @@ Never include secret values, tokens, passwords or credentials; reference secrets
 ```bash
 f='<branch path, or task path on an integration branch or detached HEAD>'
 if [ -e "$f" ] && ! head -n 1 "$f" | grep -qE 'task: <task>[[:space:]]*$'; then f='<task path>'; fi
-while IFS= read -r l; do r="${l//@@RECAP_PATH@@/$f}"; printf '%s\n' "$r"; done > "$f" <<'AGENT_HANDOFF_EOF' && echo "written: $f"
+while IFS= read -r l; do r=${l//@@RECAP_PATH@@/"$f"}; printf '%s\n' "$r"; done > "$f" <<'AGENT_HANDOFF_EOF' && echo "written: $f"
 <recap>
 AGENT_HANDOFF_EOF
 ```

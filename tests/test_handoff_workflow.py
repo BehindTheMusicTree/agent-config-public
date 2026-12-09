@@ -93,6 +93,7 @@ class HandoffWorkflowTests(unittest.TestCase):
                                "`'@/path/recap.md'` is correct"):
                     self.assertIn(phrase, text)
                 self.assertNotIn('"${l//@@RECAP_PATH@@/"', text)
+                self.assertIn('r=${l//@@RECAP_PATH@@/"$f"}', text)
 
 
 if __name__ == '__main__':
