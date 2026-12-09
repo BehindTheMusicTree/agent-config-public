@@ -68,6 +68,14 @@ Reuse a downloaded log only for the same repository, head SHA, run, attempt, and
 
 The run/job log commands apply to GitHub Actions. For external checks, use the provider's linked diagnostics with the same bounded-output discipline; do not invent GitHub run or job IDs. The `CodeQL` check from GitHub code scanning is handled by the collector, not by provider links.
 
+## Step 3b — Consumer bumps
+
+Run this step only when `create-pr` reported consumer bumps, the loop ended cleanly and auto-merge is armed. Otherwise, or when a stage below fails or exceeds 30 minutes, stop and report each bump under **Final state** as outstanding with the reason, then ask the user to carry it to an open issue or waive it, as `create-pr` Step 10 requires for any plan step.
+
+1. Wait for the merge: poll `gh pr view <pr> --json state,mergedAt` until `MERGED`. A `CLOSED` PR cancels the bumps; report it.
+2. Wait for the release: find the Release Please PR on the base branch (`gh pr list --base <base-branch> --label 'autorelease: pending' --json number,title,url`), wait for CI to merge it, then for the publish run it triggers (`gh run list` / `gh run watch`). Read the published version from the registry (for npm, `npm view <package> version`), not from the changelog.
+3. For each consumer repository: fetch it, create a task worktree from its integration branch with the `new-worktree` workflow, bump the dependency to exactly that version with the consumer's package manager (manifest and lockfile only), run the consumer's documented validation for the change, and commit. Then run this workflow there with `--intent dependency-bump`; its title follows the consumer's release rules (policy **Release-please repositories**). Its own report lists the bump PR's URL and final state.
+
 ## Task artifacts
 
 When the workflow ends, inventory this task's `.agent-tmp/` and read `.agent-tmp/external-artifacts.md` if present, reconciling it with the external paths used in the conversation. Preserve requested deliverables at their intended destination, delete the external artifacts this task owns that are no longer needed, and report anything retained with its path and reason. Leave the worktree's `.agent-tmp/` in place: the worktree reaper job removes it with the worktree, and deleting its tracked `.gitignore` leaves the worktree dirty, which blocks that removal. Plans under `<git-common-dir>/agent-plans/` are not artifacts to reconcile: they go with their branch once `create-pr` has carried their remaining steps to an open issue. Do not remove the worktree from this session: the worktree reaper job removes it, with its branch, plans and compose projects, once the branch is merged and no session uses it.
@@ -83,5 +91,5 @@ Produce this report whenever the workflow ends, including when the PR merged dur
 6. **Mergeable state** — per iteration, `mergeable`/`mergeStateStatus` seen, and any conflicts resolved, or "mergeable from the start"
 7. **Additional issues found** — things CI didn't catch, bullet list, or "none"
 8. **Auto-merge** — enabled, skipped (reason; say if an armed request was disabled), or already merged
-9. **Final state** — clean exit, or which cap was hit and what's still outstanding. A post-deploy check that the issue rule routes to a shared checks issue is not outstanding work: confirm it is in that issue, adding it first if missing; remaining plan steps that `create-pr` carried to an open issue are likewise not outstanding work
+9. **Final state** — clean exit, or which cap was hit and what's still outstanding. A post-deploy check that the issue rule routes to a shared checks issue is not outstanding work: confirm it is in that issue, adding it first if missing; remaining plan steps that `create-pr` carried to an open issue are likewise not outstanding work. List each consumer bump with its PR URL and state, or as outstanding with the reason (Step 3b)
 10. **Task artifacts** — deliverables preserved, external artifacts deleted, anything retained with its path and reason, or "none"
