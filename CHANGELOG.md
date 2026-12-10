@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.16.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.15.1...v6.16.0) (2026-12-10)
+
+
+### Features
+
+* steer Pi sessions to graphify graphs ([#234](https://github.com/BehindTheMusicTree/agent-config-public/issues/234)) ([f114e62](https://github.com/BehindTheMusicTree/agent-config-public/commit/f114e62cd5ca90313538ae4017ca9ebf788c273b))
+
 ## [6.15.1](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.15.0...v6.15.1) (2026-12-09)
 
 
