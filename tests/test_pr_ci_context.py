@@ -212,15 +212,48 @@ class PrContextTests(unittest.TestCase):
         pr = {'head': {'ref': 'release/2.1.0', 'sha': '123'}, 'base': {'ref': 'main'}, 'state': 'open'}
         flags = ('ok', '{"default_branch":"main","allow_squash_merge":true,"allow_merge_commit":true}')
         classic = ('ok', '{"data":{"repository":{"ref":{"branchProtectionRule":null}}}}')
-        responses = [('ok', json.dumps(pr)), flags, ('ok', '{"ref":"refs/heads/develop"}'), ('ok', '[[]]'), classic]
+        main_ref = ('ok', json.dumps({'ref': 'refs/heads/main', 'object': {'sha': self.git('rev-parse', 'main').strip()}}))
+        responses = [('ok', json.dumps(pr)), flags, ('ok', '{"ref":"refs/heads/develop"}'), ('ok', '[[]]'), classic, main_ref]
         with patch.object(pr_context, 'gh_api', side_effect=responses) as gh:
             result = pr_context.existing_pr_policy(self.root, 42, 'release')
         self.assertEqual(result, {
             'source': 'release/2.1.0', 'target': 'main', 'head_sha': '123', 'state': 'open', 'merge_method': 'merge',
+            'release_please': 'none',
         })
         gh.assert_any_call('repos/BehindTheMusicTree/app/pulls/42')
         gh.assert_any_call('repos/BehindTheMusicTree/app/git/ref/heads/develop')
+        gh.assert_any_call('repos/BehindTheMusicTree/app/git/ref/heads/main')
         gh.assert_any_call('--paginate', '--slurp', 'repos/BehindTheMusicTree/app/rules/branches/main')
+
+    def existing_pr_release_responses(self, target_sha):
+        self.git('remote', 'add', 'origin', 'https://github.com/acme/app.git')
+        pr = {
+            'head': {'ref': 'feature', 'sha': '123', 'repo': {'full_name': 'acme/app'}},
+            'base': {'ref': 'main'}, 'state': 'open',
+        }
+        ref = {'ref': 'refs/heads/main', 'object': {'sha': target_sha}}
+        return [
+            ('ok', json.dumps(pr)), ('ok', '{"allow_squash_merge":true}'), ('ok', json.dumps(ref)),
+        ]
+
+    def test_existing_pr_release_please_matches_collect(self):
+        self.release_mode({
+            'release-please-config.json': '{}',
+            '.github/workflows/publish.yml': self.RELEASE_JOB.format(other='', release='      auto-merge: true\n'),
+        })
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        responses = self.existing_pr_release_responses(self.git('rev-parse', 'HEAD').strip())
+        with patch.object(pr_context, 'gh_api', side_effect=responses) as gh:
+            result = pr_context.existing_pr_policy(self.root, 42, 'change')
+        self.assertEqual(result['release_please'], 'auto_merge')
+        self.assertEqual(pr_context.collect(self.root, 'origin/main', 30, [])['release_please'], 'auto_merge')
+        gh.assert_any_call('repos/acme/app/git/ref/heads/main')
+
+    def test_existing_pr_requires_fetched_target_head(self):
+        responses = self.existing_pr_release_responses('0' * 40)
+        with patch.object(pr_context, 'gh_api', side_effect=responses):
+            with self.assertRaisesRegex(ValueError, 'is not fetched'):
+                pr_context.existing_pr_policy(self.root, 42, 'change')
 
     def test_legacy_back_merge_requires_pending_main_history(self):
         self.git('remote', 'add', 'origin', 'https://github.com/BehindTheMusicTree/app.git')
@@ -245,9 +278,10 @@ class PrContextTests(unittest.TestCase):
             'head': {'ref': 'feature/x', 'sha': '123', 'repo': {'full_name': 'acme/app'}},
             'base': {'ref': 'main'}, 'state': 'open',
         }
+        main_ref = ('ok', json.dumps({'ref': 'refs/heads/main', 'object': {'sha': self.git('rev-parse', 'main').strip()}}))
         responses = [
             ('ok', json.dumps(pr)), ('ok', '{"allow_squash_merge":true,"allow_merge_commit":true}'),
-            ('ok', '[{"type":"file","name":"CONTRIBUTING.md"}]'), ('ok', 'Use a merge commit.'),
+            ('ok', '[{"type":"file","name":"CONTRIBUTING.md"}]'), ('ok', 'Use a merge commit.'), main_ref,
         ]
         with patch.object(pr_context, 'gh_api', side_effect=responses) as gh:
             result = pr_context.existing_pr_policy(self.root, 42, 'change')

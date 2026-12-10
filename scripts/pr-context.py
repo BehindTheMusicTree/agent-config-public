@@ -277,9 +277,16 @@ def existing_pr_policy(root, number, intent):
     owner, repo = owner_repo(root)
     pr = github_json(f'repos/{owner}/{repo}/pulls/{number}')
     source, target = pr['head']['ref'], pr['base']['ref']
+    method = merge_method(root, source, target, intent, pr_head=pr['head'])
+    # Same commit as collect() reads after a fetch; the local ref may be stale.
+    target_sha = github_json(f'repos/{owner}/{repo}/git/ref/heads/{target}')['object']['sha']
+    try:
+        git(root, 'cat-file', '-e', f'{target_sha}^{{commit}}')
+    except subprocess.CalledProcessError:
+        raise ValueError(f'Target {target} head {target_sha[:12]} is not fetched; run git fetch origin') from None
     return {
         'source': source, 'target': target, 'head_sha': pr['head']['sha'], 'state': pr['state'],
-        'merge_method': merge_method(root, source, target, intent, pr_head=pr['head']),
+        'merge_method': method, 'release_please': release_please(root, target_sha),
     }
 
 
