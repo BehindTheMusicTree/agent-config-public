@@ -668,7 +668,8 @@ class PiHandoffGeneratorTests(unittest.TestCase):
 
     def test_cli_without_source_or_valid_profile_state_fails_fast(self):
         state = self.root / 'active-sources.json'
-        for content in (None, '{"version": 2, "sources": {}}', '{"version": 1, "sources": {"public": "relative"}}',
+        for content in (None, '{not json', '{"version": 2, "sources": {}}', '{"version": 1, "sources": {"public": 1}}',
+                        '{"version": 1, "sources": {"public": "relative"}}',
                         json.dumps({'version': 1, 'sources': {'public': str(self.root / 'missing')}})):
             with self.subTest(content):
                 if content is None:
@@ -679,6 +680,11 @@ class PiHandoffGeneratorTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn('--source', result.stderr)
                 self.assertEqual(list((self.pi_home / 'extensions').iterdir()), [])
+
+    def test_cli_source_needs_no_profile_state(self):
+        result = self.run_cli('--profile-state', str(self.root / 'missing.json'), '--source', str(self.source), '--apply')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('= null;', (self.pi_home / 'extensions' / pi_extension.HANDOFF_NAME).read_text())
 
     def test_missing_offer_settings_fail_fast(self):
         self.settings.unlink()

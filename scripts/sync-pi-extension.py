@@ -752,7 +752,10 @@ def profile_sources(state):
     hint = 'pass --source for each source of the installed instructions'
     if not state.is_file():
         raise ValueError(f'No active profile state at {state}; {hint}')
-    data = json.loads(state.read_text(encoding='utf-8'))
+    try:
+        data = json.loads(state.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as error:
+        raise ValueError(f'Unreadable active profile state: {state} ({error}); {hint}') from error
     sources = data.get('sources') if isinstance(data, dict) and data.get('version') == 1 else None
     if not isinstance(sources, dict) or not sources:
         raise ValueError(f'Invalid active profile state: {state}; {hint}')
