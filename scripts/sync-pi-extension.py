@@ -146,7 +146,7 @@ type Data = { state?: string; provider?: string; model?: string; thinking?: Thin
 type Launch = {
   dir: string;
   provider?: string;
-  model: string;
+  model?: string;
   thinking?: ThinkingLevel;
   recapPath: string;
   instruction: string;
@@ -223,9 +223,9 @@ export function parseLaunch(recap: string): Launch | null {
       else if (recapPath === undefined && i + 1 < tokens.length && /^\/.*\.md$/.test(token)) recapPath = token;
       else instruction = token;
     }
-    if (!valid || !model || !recapPath || instruction === undefined) continue;
+    if (!valid || !recapPath || instruction === undefined) continue;
     if (thinking !== undefined && !THINKING.has(thinking)) continue;
-    if (provider === undefined && model.includes("/")) {
+    if (model !== undefined && provider === undefined && model.includes("/")) {
       const slash = model.indexOf("/");
       provider = model.slice(0, slash);
       model = model.slice(slash + 1);
@@ -276,6 +276,24 @@ function recapWritten(ctx: ExtensionContext, after: string | null): string | nul
     }
   }
   return found;
+}
+
+// The assistant text of the last assistant message ends with a question, so the run waits for the user's reply.
+// Trailing markup (emphasis, code, quotes, closing brackets) is ignored.
+const TRAILING_MARKUP = /[\s*_`")»]+$/;
+function endsOnQuestion(ctx: ExtensionContext): boolean {
+  const branch = ctx.sessionManager.getBranch();
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i];
+    if (entry.type !== "message") continue;
+    const message = entry.message as { role?: string; content?: unknown };
+    if (message.role !== "assistant") continue;
+    const text = Array.isArray(message.content)
+      ? (message.content as Part[]).filter((part) => part.type === "text").map((part) => String(part.text)).join("")
+      : "";
+    return text.replace(TRAILING_MARKUP, "").endsWith("?");
+  }
+  return false;
 }
 
 type ModelRef = { provider: string; id: string };
@@ -491,7 +509,15 @@ export default function (pi: ExtensionAPI) {
         }
         pi.setThinkingLevel(handoff.thinking);
         handoff = null;
-        if (ctx.hasUI) ctx.ui.notify("Handoff wrote no recap file; staying in this session", "warning");
+        pi.appendEntry(TYPE, { state: "fallback", reason: event.aborted ? "aborted" : "no-recap-written" });
+        if (ctx.hasUI) {
+          ctx.ui.notify(
+            event.aborted
+              ? "Handoff recap was interrupted; staying in this session"
+              : "Handoff wrote no recap file; staying in this session",
+            "warning",
+          );
+        }
         return;
       }
       if (pending) {
@@ -501,6 +527,8 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       if (event.aborted || !interactive(ctx) || offered || !deferred) return;
+      // The user's reply comes first; the offer waits for the next idle stop.
+      if (endsOnQuestion(ctx)) return;
       deferred = false;
       const tokens = tokensOf(ctx);
       // Above the automatic threshold the user's next message hands off instead.
@@ -566,6 +594,7 @@ export default function (pi: ExtensionAPI) {
     const launch = parseLaunch(recap);
     if (!launch) return fallback("not-pi", `the recap at ${recapPath} has no Pi launch line`);
     const resume = `resume by hand with: ${launch.line}`;
+    if (!launch.model) return fallback("missing-model", `the Pi launch line names no --model; ${resume}`);
     if (!isDirectory(launch.dir)) return fallback("missing-dir", `${launch.dir} is not a directory; ${resume}`);
     const provider = launch.provider ?? ctx.model?.provider;
     if (!provider || !ctx.modelRegistry.find(provider, launch.model)) {
