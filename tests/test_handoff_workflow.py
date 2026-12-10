@@ -65,6 +65,8 @@ class HandoffWorkflowTests(unittest.TestCase):
                 text = (ROOT / path).read_text()
                 self.assertIn('a model name or alias never does', text)
                 self.assertIn('(`to opus`, `with sonnet`)', text)
+                self.assertIn('(`at high effort`)', text)
+                self.assertIn('record them in the recap as settled', text)
 
     def test_shared_skill_identifies_native_pi_and_kiro_sessions(self):
         skill = (ROOT / ADAPTERS[0]).read_text()
@@ -97,8 +99,10 @@ class HandoffWorkflowTests(unittest.TestCase):
         for path in ADAPTERS:
             with self.subTest(path=path):
                 text = (ROOT / path).read_text()
-                for phrase in ('.task-<task>.md', 'task: <task>', 'head -n 1', 'written:', '@@RECAP_PATH@@'):
+                for phrase in ('.task-<task>.md', 'task: <task>', 'head -n 1', 'written:', '__RECAP_PATH__',
+                               "as `'@__RECAP_PATH__'`"):
                     self.assertIn(phrase, text)
+                self.assertNotIn('@@RECAP_PATH@@', text)
                 self.assertNotIn('overwriting any previous recap for that name', text)
 
 
@@ -109,8 +113,8 @@ class HandoffWorkflowTests(unittest.TestCase):
                 for phrase in ('take those quotes and no others', 'Never add double quotes to the launch command',
                                "`'@/path/recap.md'` is correct"):
                     self.assertIn(phrase, text)
-                self.assertNotIn('"${l//@@RECAP_PATH@@/"', text)
-                self.assertIn('r=${l//@@RECAP_PATH@@/"$f"}', text)
+                self.assertNotIn('"${l//__RECAP_PATH__/"', text)
+                self.assertIn('r=${l//__RECAP_PATH__/"$f"}', text)
 
 
 if __name__ == '__main__':
