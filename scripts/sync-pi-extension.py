@@ -244,7 +244,8 @@ function tokenize(line: string): string[] | null {
   return tokens;
 }
 
-// The Pi launch line the handoff skill writes: cd '<dir>' && pi <flags> '@<recap>' '<instruction>'.
+// The Pi launch line the handoff skill writes: cd '<dir>' && pi <flags> '@<recap>' '<instruction>'. An absolute
+// .md path followed by the instruction is the recap even without its @, which the model sometimes drops.
 export function parseLaunch(recap: string): Launch | null {
   for (const raw of recap.split("\n")) {
     const start = raw.indexOf("cd '");
@@ -265,6 +266,7 @@ export function parseLaunch(recap: string): Launch | null {
       else if (token === "--thinking") thinking = tokens[++i] as ThinkingLevel;
       else if (token.startsWith("@")) recapPath = token.slice(1);
       else if (token.startsWith("-")) valid = false;
+      else if (recapPath === undefined && i + 1 < tokens.length && /^\/.*\.md$/.test(token)) recapPath = token;
       else instruction = token;
     }
     if (!valid || !model || !recapPath || instruction === undefined) continue;

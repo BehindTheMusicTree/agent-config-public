@@ -371,8 +371,11 @@ class PiHandoffExtensionTests(unittest.TestCase):
             {'call': 'parseLaunch', 'text': plan_example},
             {'call': 'parseLaunch', 'text': "`cd '/x y' && pi --model openai-codex/gpt-6.2-sol '@/r.md' 'go'`"},
             {'call': 'parseLaunch', 'text': f"cd '/x' && claude --model m '@/r.md' 'go'"},
-            {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m --thinking turbo '@/r.md' 'go'"})
-        launch, wrapped, claude, bad_thinking = results
+            {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m --thinking turbo '@/r.md' 'go'"},
+            {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m '/r/recap.md' 'go'"},
+            {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m 'r.md' 'go'"},
+            {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m '/r/notes.txt' 'go'"})
+        launch, wrapped, claude, bad_thinking, bare, relative, not_markdown = results
         self.assertEqual({k: launch[k] for k in ('dir', 'provider', 'model', 'thinking', 'recapPath', 'instruction')}, {
             'dir': '/Users/u/git/y', 'provider': 'anthropic', 'model': 'claude-haiku-5-5', 'thinking': 'xhigh',
             'recapPath': '/Users/u/git/y/.git/agent-handoff-y-feat.md', 'instruction': INSTRUCTION})
@@ -381,6 +384,15 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertNotIn('thinking', wrapped)
         self.assertIsNone(claude)
         self.assertIsNone(bad_thinking)
+        # The model may drop the @ the launch template puts before the recap path.
+        self.assertEqual((bare['recapPath'], bare['instruction']), ('/r/recap.md', 'go'))
+        self.assertIsNone(relative)
+        self.assertIsNone(not_markdown)
+
+    def test_switch_with_a_bare_recap_path_opens_the_target(self):
+        recap = self.launch_recap(self.other).replace(shq('@' + str(self.recap)), shq(str(self.recap)))
+        _, _, switch = self.handoff(recap)
+        self.assertIn('switchSession', [call[0] for call in switch])
 
 
 class PiHandoffGeneratorTests(unittest.TestCase):
