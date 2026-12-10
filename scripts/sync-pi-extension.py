@@ -747,16 +747,40 @@ def prepare(pi_home, root=ROOT, table_roots=None):
     return [change for change in changes if change]
 
 
+def profile_sources(state):
+    """Return the sources recorded in the active profile state, which together ship the Handoff models table."""
+    hint = 'pass --source for each source of the installed instructions'
+    if not state.is_file():
+        raise ValueError(f'No active profile state at {state}; {hint}')
+    try:
+        data = json.loads(state.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as error:
+        raise ValueError(f'Unreadable active profile state: {state} ({error}); {hint}') from error
+    sources = data.get('sources') if isinstance(data, dict) and data.get('version') == 1 else None
+    if not isinstance(sources, dict) or not sources:
+        raise ValueError(f'Invalid active profile state: {state}; {hint}')
+    roots = [Path(path) for path in sources.values() if isinstance(path, str)]
+    if len(roots) != len(sources) or not all(root.is_absolute() and root.is_dir() for root in roots):
+        raise ValueError(f'Active profile state names a missing or relative source: {state}; {hint}')
+    return [root.resolve() for root in roots]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pi-home', type=Path, default=Path(os.environ.get('PI_CODING_AGENT_DIR', Path.home() / '.pi/agent')))
     parser.add_argument('--source', type=Path, action='append',
-                        help='a source searched for the Handoff models table (repeatable; default: this repository)')
+                        help='a source searched for the Handoff models table (repeatable; default: the sources '
+                             'of the active profile state)')
+    parser.add_argument('--profile-state', type=Path,
+                        default=Path.home() / '.local/share/agent-config/active-sources.json',
+                        help='active profile state read when no --source is given')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--apply', action='store_true', help='write the managed extension')
     mode.add_argument('--check', action='store_true', help='exit nonzero if the managed extension is missing or stale')
     args = parser.parse_args()
-    table_roots = [path.expanduser().resolve() for path in args.source] if args.source else None
+    # Without --source, a checkout-only search would silently drop a table shipped by another profile source.
+    table_roots = ([path.expanduser().resolve() for path in args.source] if args.source
+                   else profile_sources(args.profile_state.expanduser()))
     changes = prepare(args.pi_home.expanduser().resolve(), ROOT, table_roots)
     if not changes:
         print('Up to date: Pi extensions are installed')
