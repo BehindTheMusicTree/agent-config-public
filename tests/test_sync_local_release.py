@@ -152,7 +152,7 @@ class LocalReleaseTests(unittest.TestCase):
         source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
         handoff = pi / 'extensions' / sync.pi_extension.HANDOFF_NAME
         self.assertEqual(handoff.read_text().split('\n', 1)[0], sync.pi_extension.HANDOFF_MARKER)
-        self.assertIn('const THRESHOLD = 71000;', handoff.read_text())
+        self.assertIn('const THRESHOLD = 77000;', handoff.read_text())
         self.assertEqual(sync.pi_drift_source(source, pi), [])
         handoff.unlink()
         self.assertEqual(sync.pi_drift_source(source, pi), [handoff])

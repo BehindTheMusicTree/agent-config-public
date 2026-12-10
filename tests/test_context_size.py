@@ -43,9 +43,10 @@ class ContextSizeTests(unittest.TestCase):
 
     def test_settings_are_valid(self):
         threshold, heavy = ctx.load_settings()
-        self.assertEqual(threshold, 71000)
+        self.assertEqual(threshold, 77000)
         self.assertIn('opus', heavy)
         self.assertIn('gpt-6.2-astra', heavy)
+        self.assertEqual(ctx.load_pi_settings(), (77000, 130000, 60))
 
     def test_claude_uses_last_main_chain_usage(self):
         write(self.home / '.claude/projects/-a-b/sid.jsonl', [
@@ -78,15 +79,15 @@ class ContextSizeTests(unittest.TestCase):
                               env=env, text=True, capture_output=True)
 
     def test_pi_cli_measures_input_including_cache(self):
-        for model, cache, action in [('gpt-6.2-astra', 69000, 'offer_handoff'),
-                                     ('gpt-6.2-astra', 68999, 'offer_model_switch'),
-                                     ('gpt-6.2-sol', 68999, 'none')]:
+        for model, cache, action in [('gpt-6.2-astra', 75000, 'offer_handoff'),
+                                     ('gpt-6.2-astra', 74999, 'offer_model_switch'),
+                                     ('gpt-6.2-sol', 74999, 'none')]:
             with self.subTest(model=model, cache=cache):
                 env = self.write_pi([pi_assistant('a', None, 1000, cache, 1000, model=model)])
                 result = self.run_pi({**env, 'PI_MODEL': model})
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), {
-                    'client': 'pi', 'tokens': 2000 + cache, 'model': model, 'threshold': 71000, 'action': action,
+                    'client': 'pi', 'tokens': 2000 + cache, 'model': model, 'threshold': 77000, 'action': action,
                 })
 
     def test_pi_follows_persisted_branch_and_ignores_nested_usage(self):

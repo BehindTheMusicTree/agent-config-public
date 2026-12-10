@@ -38,6 +38,9 @@ CODEX_MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 _REVIEW_SPEC = importlib.util.spec_from_file_location('review_models', Path(__file__).resolve().parent / 'review_models.py')
 review_models = importlib.util.module_from_spec(_REVIEW_SPEC)
 _REVIEW_SPEC.loader.exec_module(review_models)
+_HANDOFF_SPEC = importlib.util.spec_from_file_location('handoff_models', Path(__file__).resolve().parent / 'handoff_models.py')
+handoff_models = importlib.util.module_from_spec(_HANDOFF_SPEC)
+_HANDOFF_SPEC.loader.exec_module(handoff_models)
 
 
 def key_line(key):
@@ -69,30 +72,11 @@ def add_requirement(requirements, label, pattern, kind, origin):
 
 def handoff_requirements(root, requirements):
     """Add the Pi models that the root's Handoff models table names in its claude and codex columns."""
+    table = handoff_models.read_table(root)
     path = root / GLOBAL_PATH
-    if not path.is_file():
-        return
-    lines = path.read_text(encoding='utf-8').splitlines()
-    start = next((index for index, line in enumerate(lines) if line.strip() == HANDOFF_HEADING), None)
-    if start is None:
-        return
-    rows = []
-    for line in lines[start + 1:]:
-        if line.startswith('## ') or (rows and not line.lstrip().startswith('|')):
-            break
-        if line.lstrip().startswith('|'):
-            rows.append([cell.strip() for cell in line.strip().strip('|').split('|')])
-    header = rows[0] if rows else []
-    if not {'phase', 'claude', 'codex'} <= set(header):
-        raise ValueError(f'{path}: {HANDOFF_HEADING} needs a table with phase, claude and codex columns')
-    if len(rows) < 2 or not all(re.fullmatch(r':?-+:?', cell) for cell in rows[1]):
-        raise ValueError(f'{path}: {HANDOFF_HEADING} table needs a separator row')
-    for row in rows[2:]:
-        if len(row) != len(header):
-            raise ValueError(f'{path}: {HANDOFF_HEADING} row {row[0]!r} has {len(row)} cells, expected {len(header)}')
-        phase = row[header.index('phase')]
+    for phase, cells in (table or {}).items():
         for column in ('claude', 'codex'):
-            cell = row[header.index(column)]
+            cell = cells[column]
             model = cell.split('/', 1)[0].strip()
             if model in ('', 'auto'):
                 continue
