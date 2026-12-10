@@ -3,10 +3,11 @@
 
 Pi has no plugin hooks, but its extensions receive every tool call. The generated extension forwards
 read-like tool calls to scripts/graphify-fresh.sh with --client pi, so the graph is seeded and refreshed in
-the background. When the working directory's repository has a graph, it adds a graphify section to the
-system prompt, and appends the advice of scripts/graphify-notice.txt once per session to the first search
-result in such a repository, unless the session already ran graphify. It never blocks a tool call. Only the
-file named NAME is managed, and only while it starts with MARKER.
+the background. When the working directory's repository has a graph, it adds a graphify section with the
+advice of scripts/graphify-notice.txt to the system prompt. It does not annotate tool results: Pi sessions
+set such a note aside, because most of their searches are line-level work that graphify does not replace
+(#238). It never blocks a tool call. Only the file named NAME is managed, and only while it starts with
+MARKER.
 """
 import argparse
 import importlib.util
@@ -25,16 +26,11 @@ MARKER = '// Managed by agent-config: graphify freshness. Do not edit.'
 TEMPLATE = '''%(marker)s
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { dirname, join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const SCRIPT = %(script)s;
 const NOTICE = %(notice)s;
-// Marks the nudge in tool results, so a resumed session finds it in its branch and is not nudged again.
-const NUDGE_TAG = "[agent-config graphify]";
-const SEARCH = /(^|[\\s;&|(`])(rg|grep|find|fd|ag)(?=\\s|$)/;
-const GRAPHIFY = /(^|[\\s;&|(`])graphify\\s+(query|explain|path)(?=\\s|$)/;
 // Pi tool -> [name and path field the hook understands, or null when the hook uses cwd].
 const TOOLS: Record<string, [string, string | null]> = {
   bash: ["Bash", null],
@@ -43,8 +39,6 @@ const TOOLS: Record<string, [string, string | null]> = {
   find: ["Glob", "path"],
   ls: ["Glob", "path"],
 };
-
-type Part = { type?: string; name?: string; arguments?: { command?: unknown }; text?: unknown };
 
 function isDir(path: string): boolean {
   try {
@@ -79,46 +73,7 @@ function repoWithGraph(path: string): string | null {
   }
 }
 
-function absolute(path: string, cwd: string): string {
-  const home = homedir();
-  const expanded = path.replace(/^(~|\\$HOME|\\$\\{HOME\\})(?=\\/|$)/, () => home);
-  return resolve(cwd, expanded);
-}
-
-// Directory a search runs in, or null when the call is not a search.
-function searchTarget(toolName: string, input: Record<string, unknown>, cwd: string): string | null {
-  if (toolName === "grep" || toolName === "find") {
-    return absolute(typeof input.path === "string" && input.path ? input.path : ".", cwd);
-  }
-  if (toolName !== "bash" || typeof input.command !== "string" || !SEARCH.test(input.command)) return null;
-  const cd = /^\\s*cd\\s+(?:"([^"]+)"|'([^']+)'|([^\\s;&|]+))\\s*(?:&&|;)/.exec(input.command);
-  const dir = cd ? (cd[1] ?? cd[2] ?? cd[3]) : undefined;
-  return dir ? absolute(dir, cwd) : cwd;
-}
-
 export default function (pi: ExtensionAPI) {
-  let nudged = false;
-  let used = false;
-
-  const scan = (ctx: ExtensionContext) => {
-    nudged = false;
-    used = false;
-    try {
-      for (const entry of ctx.sessionManager.getBranch()) {
-        if (entry.type !== "message") continue;
-        const message = entry.message as { role?: string; content?: unknown };
-        if (!Array.isArray(message.content)) continue;
-        for (const part of message.content as Part[]) {
-          if (message.role === "assistant" && part.type === "toolCall" && part.name === "bash"
-            && GRAPHIFY.test(String(part.arguments?.command ?? ""))) used = true;
-          if (message.role === "toolResult" && part.type === "text" && String(part.text).includes(NUDGE_TAG)) nudged = true;
-        }
-      }
-    } catch {}
-  };
-  pi.on("session_start", (_event, ctx) => scan(ctx));
-  pi.on("session_tree", (_event, ctx) => scan(ctx));
-
   pi.on("before_agent_start", (event, ctx) => {
     const sections = event.systemPromptOptions.sections;
     try {
@@ -132,8 +87,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("tool_call", (event, ctx) => {
-    const input = event.input as { path?: unknown; command?: unknown };
-    if (event.toolName === "bash" && typeof input.command === "string" && GRAPHIFY.test(input.command)) used = true;
+    const input = event.input as { path?: unknown };
     const mapped = TOOLS[event.toolName];
     if (!mapped) return;
     const [tool, key] = mapped;
@@ -145,20 +99,6 @@ export default function (pi: ExtensionAPI) {
       child.stdin?.end(JSON.stringify({ cwd: ctx.cwd, tool_name: tool, tool_input: toolInput }));
       child.unref();
     } catch {}
-  });
-
-  pi.on("tool_result", (event, ctx) => {
-    if (nudged || used || event.isError) return;
-    try {
-      const target = searchTarget(event.toolName, event.input, ctx.cwd);
-      const top = target && repoWithGraph(target);
-      if (!top) return;
-      nudged = true;
-      const text = `\\n${NUDGE_TAG} Note from the agent-config Pi extension, not from the command output: ${top} has a graphify knowledge graph in graphify-out/. Before more searches, run graphify query '<question>' --budget 800 from that repository root, not from graphify-out/. ${NOTICE} This note is shown once per session.`;
-      return { content: [...event.content, { type: "text", text }], structuredContent: event.structuredContent };
-    } catch {
-      return;
-    }
   });
 }
 '''
