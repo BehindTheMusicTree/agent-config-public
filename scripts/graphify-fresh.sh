@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # PreToolUse hook: keep graphify graphs fresh at read time. Never blocks, always exits 0.
 # Usage: graphify-fresh.sh [--client claude|codex|pi]. The codex and pi clients only seed and refresh
-# the graph, in silence: Codex Desktop rejects additionalContext on PreToolUse and the Pi extension
-# injects nothing, so their agents are steered by the graphify skill and the client instructions instead.
-# The claude client also tells each session once how to use the graph. It does not delegate to
+# the graph, in silence: Codex Desktop rejects additionalContext on PreToolUse, and the Pi extension
+# tells its sessions about the graph itself. The claude client also tells each session once how to use
+# the graph, with the advice in graphify-notice.txt, which the Pi extension embeds too. It does not delegate to
 # `graphify hook-guard`, whose per-call nudge is ignored after the first few calls and contradicts
 # the refresh notice while the agent edits.
 set -u
@@ -110,7 +110,8 @@ printf '%s' "$marker" >"$out/.notified-session"
 if [ "$state" = building ]; then
   msg="The repository at $top has its graphify graph built for the first time (or seeded from the main checkout) in the background; use rg/Read for now."
 else
-  msg="The repository at $top has a graphify knowledge graph in graphify-out/, refreshed in the background after edits; run graphify from that directory. Use it for structure questions (modules, dependencies, how concepts connect): graphify query '<specific question>' --budget 800, graphify explain '<path>::<symbol>', graphify path '<A>' '<B>'. Use rg/Read for function bodies, exact call sites and line-level work: the graph is static and misses calls resolved at runtime. This note is shown once per session."
+  notice=$(cat "$(cd "$(dirname "$0")" && pwd)/graphify-notice.txt")
+  msg="The repository at $top has a graphify knowledge graph in graphify-out/, refreshed in the background after edits; run graphify with the repository root as the working directory, not graphify-out/. $notice This note is shown once per session."
 fi
 MSG="$msg" python3 -c '
 import json, os
