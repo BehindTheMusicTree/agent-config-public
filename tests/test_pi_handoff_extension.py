@@ -651,6 +651,35 @@ class PiHandoffGeneratorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Exactly one source'):
             pi_extension.render_handoff(self.source, [self.source, private])
 
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, str(ROOT / 'scripts/sync-pi-extension.py'), '--pi-home', str(self.pi_home),
+                               *args], capture_output=True, text=True, check=False)
+
+    def test_cli_without_source_reads_the_table_from_the_active_profile(self):
+        private = self.root / 'private'
+        (private / 'instructions').mkdir(parents=True)
+        (private / 'instructions/global.md').write_text(HANDOFF_TABLE)
+        state = self.root / 'active-sources.json'
+        state.write_text(json.dumps({'version': 1, 'sources': {'public': str(self.source), 'private': str(private)}}))
+        result = self.run_cli('--profile-state', str(state), '--apply')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = (self.pi_home / 'extensions' / pi_extension.HANDOFF_NAME).read_text()
+        self.assertIn('"implement": {"model": "haiku", "effort": "xhigh"}', text)
+
+    def test_cli_without_source_or_valid_profile_state_fails_fast(self):
+        state = self.root / 'active-sources.json'
+        for content in (None, '{"version": 2, "sources": {}}', '{"version": 1, "sources": {"public": "relative"}}',
+                        json.dumps({'version': 1, 'sources': {'public': str(self.root / 'missing')}})):
+            with self.subTest(content):
+                if content is None:
+                    state.unlink(missing_ok=True)
+                else:
+                    state.write_text(content)
+                result = self.run_cli('--profile-state', str(state), '--apply')
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('--source', result.stderr)
+                self.assertEqual(list((self.pi_home / 'extensions').iterdir()), [])
+
     def test_missing_offer_settings_fail_fast(self):
         self.settings.unlink()
         with self.assertRaisesRegex(ValueError, 'Missing handoff offer settings'):
