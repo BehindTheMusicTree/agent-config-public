@@ -225,13 +225,13 @@ class PrContextTests(unittest.TestCase):
         gh.assert_any_call('repos/BehindTheMusicTree/app/git/ref/heads/main')
         gh.assert_any_call('--paginate', '--slurp', 'repos/BehindTheMusicTree/app/rules/branches/main')
 
-    def existing_pr_release_responses(self, target_sha):
+    def existing_pr_release_responses(self, target_sha, target='main'):
         self.git('remote', 'add', 'origin', 'https://github.com/acme/app.git')
         pr = {
             'head': {'ref': 'feature', 'sha': '123', 'repo': {'full_name': 'acme/app'}},
-            'base': {'ref': 'main'}, 'state': 'open',
+            'base': {'ref': target}, 'state': 'open',
         }
-        ref = {'ref': 'refs/heads/main', 'object': {'sha': target_sha}}
+        ref = {'ref': f'refs/heads/{target}', 'object': {'sha': target_sha}}
         return [
             ('ok', json.dumps(pr)), ('ok', '{"allow_squash_merge":true}'), ('ok', json.dumps(ref)),
         ]
@@ -254,6 +254,13 @@ class PrContextTests(unittest.TestCase):
         with patch.object(pr_context, 'gh_api', side_effect=responses):
             with self.assertRaisesRegex(ValueError, 'is not fetched'):
                 pr_context.existing_pr_policy(self.root, 42, 'change')
+
+    def test_existing_pr_quotes_target_branch_in_ref_lookup(self):
+        responses = self.existing_pr_release_responses('0' * 40, target='release/1#2')
+        with patch.object(pr_context, 'gh_api', side_effect=responses) as gh:
+            with self.assertRaisesRegex(ValueError, 'is not fetched'):
+                pr_context.existing_pr_policy(self.root, 42, 'change')
+        gh.assert_any_call('repos/acme/app/git/ref/heads/release/1%232')
 
     def test_legacy_back_merge_requires_pending_main_history(self):
         self.git('remote', 'add', 'origin', 'https://github.com/BehindTheMusicTree/app.git')

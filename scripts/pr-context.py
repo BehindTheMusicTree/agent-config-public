@@ -279,7 +279,7 @@ def existing_pr_policy(root, number, intent):
     source, target = pr['head']['ref'], pr['base']['ref']
     method = merge_method(root, source, target, intent, pr_head=pr['head'])
     # Same commit as collect() reads after a fetch; the local ref may be stale.
-    target_sha = github_json(f'repos/{owner}/{repo}/git/ref/heads/{target}')['object']['sha']
+    target_sha = github_json(f'repos/{owner}/{repo}/git/ref/heads/{quote(target, safe="/")}')['object']['sha']
     try:
         git(root, 'cat-file', '-e', f'{target_sha}^{{commit}}')
     except subprocess.CalledProcessError:
