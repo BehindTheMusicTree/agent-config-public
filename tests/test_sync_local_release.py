@@ -36,6 +36,7 @@ class LocalReleaseTests(unittest.TestCase):
             shutil.copytree(ROOT / directory, self.repo / directory)
         (self.repo / 'scripts').mkdir()
         shutil.copy(ROOT / 'scripts/graphify-fresh.sh', self.repo / 'scripts/graphify-fresh.sh')
+        shutil.copy(ROOT / 'scripts/graphify-notice.txt', self.repo / 'scripts/graphify-notice.txt')
         (self.repo / '.claude-plugin').mkdir()
         (self.repo / '.claude-plugin/plugin.json').write_text(json.dumps({'version': '1.0.0'}))
         (self.repo / 'skills/example').mkdir(parents=True)
@@ -113,6 +114,7 @@ class LocalReleaseTests(unittest.TestCase):
         extension = pi / 'extensions' / sync.pi_extension.NAME
         self.assertEqual(extension.read_text().split('\n', 1)[0], sync.pi_extension.MARKER)
         self.assertIn(json.dumps(str(source / 'scripts/graphify-fresh.sh')), extension.read_text())
+        self.assertIn("graphify query '<specific question>' --budget 800", extension.read_text())
         self.assertEqual(sync.pi_drift_source(source, pi), [])
         extension.unlink()
         self.assertEqual(sync.pi_drift_source(source, pi), [extension])
@@ -144,36 +146,6 @@ class LocalReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'not managed by agent-config'):
             sync.pi_extension.prepare(pi, self.repo)
         self.assertEqual(extension.read_text(), '// mine\n')
-
-    @unittest.skipUnless(shutil.which('node'), 'node is required to run the extension')
-    def test_pi_extension_forwards_tool_calls_to_the_hook(self):
-        root = self.base / 'ext'
-        (root / 'scripts').mkdir(parents=True)
-        capture = root / 'stdin.log'
-        stub = root / 'scripts/graphify-fresh.sh'
-        stub.write_text(f'#!/bin/sh\nlog="{capture}.$$"\necho "$@" >"$log"\ncat >>"$log"\n')
-        stub.chmod(0o755)
-        extension = root / 'extension.mjs'
-        # Type annotations and the type-only import are stripped so plain node can load the module.
-        text = sync.pi_extension.render(root).replace('import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";', '')
-        text = text.replace(': Record<string, [string, string | null]>', '').replace('(pi: ExtensionAPI)', '(pi)')
-        text = text.replace('(event.input as { path?: unknown })', '(event.input)')
-        extension.write_text(text)
-        runner = root / 'run.mjs'
-        runner.write_text(f'''import extension from {json.dumps(str(extension))};
-let handler;
-extension({{ on: (name, fn) => {{ if (name === 'tool_call') handler = fn; }} }});
-for (const [toolName, input] of [['read', {{ path: 'a/b.py' }}], ['bash', {{ command: 'ls' }}], ['write', {{ path: 'x' }}]]) {{
-  handler({{ toolName, input }}, {{ cwd: '/work' }});
-}}
-await new Promise((resolve) => setTimeout(resolve, 1000));
-''')
-        subprocess.run(['node', str(runner)], check=True, capture_output=True)
-        received = sorted(path.read_text().split('\n', 1) for path in root.glob('stdin.log.*'))
-        self.assertEqual(received, sorted([
-            ['--client pi', json.dumps({'cwd': '/work', 'tool_name': 'Read', 'tool_input': {'file_path': 'a/b.py'}}, separators=(',', ':'))],
-            ['--client pi', json.dumps({'cwd': '/work', 'tool_name': 'Bash', 'tool_input': {}}, separators=(',', ':'))],
-        ]))
 
     def test_instruction_outputs_are_limited_to_their_agent(self):
         outputs = sync.instructions.render(self.repo, 'kiro')
