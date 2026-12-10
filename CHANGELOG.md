@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.18.5](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.18.4...v6.18.5) (2026-12-10)
+
+
+### Bug Fixes
+
+* **pi-extension:** read the Handoff models table from the active profile ([#254](https://github.com/BehindTheMusicTree/agent-config-public/issues/254)) ([b148cf6](https://github.com/BehindTheMusicTree/agent-config-public/commit/b148cf68e30a9e6c0efec055886eba29cc20af50))
+
 ## [6.18.4](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.18.3...v6.18.4) (2026-12-10)
 
 
