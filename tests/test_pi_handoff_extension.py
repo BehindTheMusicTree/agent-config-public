@@ -198,6 +198,10 @@ def written_entry(n, path):
         {'type': 'text', 'text': f'written: {path}\n'}]}}
 
 
+def assistant_entry(n, text):
+    return {'id': f'a{n}', 'type': 'message', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}}
+
+
 def custom_entry(n, state, **data):
     return {'id': f'c{n}', 'type': 'custom', 'customType': TYPE, 'data': {'state': state, **data}}
 
@@ -466,6 +470,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
             'missing-dir': self.launch_recap(self.root / 'gone'),
             'not-pi': f"cd '{self.other}' && claude --model m '@{self.recap}' 'go'",
             'unknown-model': self.launch_recap(self.other, flags='--provider anthropic --model no-such'),
+            'missing-model': self.launch_recap(self.other, flags='--provider anthropic'),
         }
         for reason, recap in cases.items():
             with self.subTest(reason=reason):
@@ -493,8 +498,30 @@ class PiHandoffExtensionTests(unittest.TestCase):
             self.settled([user_entry(1)]))
         self.assertEqual(settled, [
             ['setThinkingLevel', 'xhigh'],
+            ['appendEntry', TYPE, {'state': 'fallback', 'reason': 'no-recap-written'}],
             ['notify', 'Handoff wrote no recap file; staying in this session', 'warning'],
         ])
+
+    def test_interrupted_recap_is_logged_as_aborted(self):
+        start, settled = self.run_steps(
+            self.session_step(command=COMMAND, args='', branch=[user_entry(1)], thinking='xhigh', tokens=80000),
+            self.session_step(event='agent_settled', payload={'aborted': True}, branch=[user_entry(1)], tokens=80000))
+        self.assertEqual(settled, [
+            ['setThinkingLevel', 'xhigh'],
+            ['appendEntry', TYPE, {'state': 'fallback', 'reason': 'aborted'}],
+            ['notify', 'Handoff recap was interrupted; staying in this session', 'warning'],
+        ])
+
+    def test_idle_offer_waits_for_the_reply_to_a_question(self):
+        question = [user_entry(1), assistant_entry(1, 'Which option, a or b?')]
+        bold = [user_entry(1), assistant_entry(1, 'Ship it? **')]
+        done = [user_entry(1), assistant_entry(1, 'Done.')]
+        _, asked, bold_asked, answered = self.run_steps(
+            self.turn(80000, tools=False), self.settled(question, tokens=80000),
+            self.settled(bold, tokens=80000), self.settled(done, tokens=80000))
+        self.assertEqual(asked, [])
+        self.assertEqual(bold_asked, [])
+        self.assertEqual(answered, [self.OFFER])
 
     def test_switch_that_never_runs_is_dropped_on_the_next_settle(self):
         before = [user_entry(1)]
@@ -548,8 +575,9 @@ class PiHandoffExtensionTests(unittest.TestCase):
             {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m --thinking turbo '@/r.md' 'go'"},
             {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m '/r/recap.md' 'go'"},
             {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m 'r.md' 'go'"},
-            {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m '/r/notes.txt' 'go'"})
-        launch, wrapped, claude, bad_thinking, bare, relative, not_markdown = results
+            {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m '/r/notes.txt' 'go'"},
+            {'call': 'parseLaunch', 'text': "cd '/x' && pi '@/r.md' 'go'"})
+        launch, wrapped, claude, bad_thinking, bare, relative, not_markdown, no_model = results
         self.assertEqual({k: launch[k] for k in ('dir', 'provider', 'model', 'thinking', 'recapPath', 'instruction')}, {
             'dir': '/Users/u/git/y', 'provider': 'anthropic', 'model': 'claude-haiku-5-5', 'thinking': 'xhigh',
             'recapPath': '/Users/u/git/y/.git/agent-handoff-y-feat.md', 'instruction': INSTRUCTION})
@@ -562,6 +590,9 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertEqual((bare['recapPath'], bare['instruction']), ('/r/recap.md', 'go'))
         self.assertIsNone(relative)
         self.assertIsNone(not_markdown)
+        # A Pi line without --model is kept, so that the switch can name the missing model.
+        self.assertEqual((no_model['dir'], no_model['recapPath'], no_model['instruction']), ('/x', '/r.md', 'go'))
+        self.assertNotIn('model', no_model)
 
     def test_switch_with_a_bare_recap_path_opens_the_target(self):
         recap = self.launch_recap(self.other).replace(shq('@' + str(self.recap)), shq(str(self.recap)))
