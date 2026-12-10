@@ -322,6 +322,28 @@ class PiHandoffExtensionTests(unittest.TestCase):
             ['notify', 'Handoff wrote no recap file; staying in this session', 'warning'],
         ])
 
+    def test_switch_that_never_runs_is_dropped_on_the_next_settle(self):
+        before = [user_entry(1)]
+        written = before + [written_entry(9, self.recap)]
+        self.recap.write_text(self.launch_recap(self.other))
+        start, settled, dropped, restarted = self.run_steps(
+            self.session_step(command=COMMAND, args='', branch=before, thinking='xhigh', tokens=80000),
+            self.settled(written),
+            self.settled(written),
+            self.session_step(command=COMMAND, args='', branch=written, thinking='xhigh', tokens=80000))
+        self.assertEqual(dropped, [
+            ['setThinkingLevel', 'xhigh'],
+            ['notify', 'Handoff switch did not run; the recap is kept for a manual resume', 'warning'],
+        ])
+        self.assertIn(['sendUserMessage', '/skill:handoff pi', {'expandPromptTemplates': True}], restarted)
+
+    def test_recap_without_an_effort_keeps_the_sessions_own_effort(self):
+        recap = self.launch_recap(self.other, flags='--provider anthropic --model claude-haiku-5-5')
+        start, settled, switch = self.handoff(recap, thinking='high')
+        target = next(call[1] for call in switch if call[0] == 'switchSession')
+        lines = [json.loads(line) for line in Path(target).read_text().splitlines()]
+        self.assertEqual(lines[1]['data']['thinking'], 'high')
+
     def test_resumed_target_session_applies_its_model_once(self):
         target = custom_entry(1, 'target', provider='anthropic', model='claude-haiku-5-5', thinking='xhigh',
                               recap=str(self.recap))

@@ -378,7 +378,13 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_settled", async (event, ctx) => {
     try {
       if (handoff) {
-        if (handoff.recapPath) return;
+        if (handoff.recapPath) {
+          // The switch sent on the previous settle never ran, so drop the handoff rather than block every later one.
+          pi.setThinkingLevel(handoff.thinking);
+          handoff = null;
+          if (ctx.hasUI) ctx.ui.notify("Handoff switch did not run; the recap is kept for a manual resume", "warning");
+          return;
+        }
         const recapPath = event.aborted ? null : recapWritten(ctx, handoff.after);
         if (recapPath) {
           handoff.recapPath = recapPath;
@@ -464,7 +470,8 @@ export default function (pi: ExtensionAPI) {
         dir: launch.dir,
         provider,
         model: launch.model,
-        thinking: launch.thinking ?? null,
+        // A recap that names no effort keeps the session's own, not the one lowered for the recap.
+        thinking: launch.thinking ?? current.thinking,
         recapPath,
       });
     } catch (error) {
