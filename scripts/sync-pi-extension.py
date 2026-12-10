@@ -34,7 +34,7 @@ const NOTICE = %(notice)s;
 // Marks the nudge in tool results, so a resumed session finds it in its branch and is not nudged again.
 const NUDGE_TAG = "[agent-config graphify]";
 const SEARCH = /(^|[\\s;&|(`])(rg|grep|find|fd|ag)(?=\\s|$)/;
-const GRAPHIFY = /\\bgraphify\\s+(query|explain|path)\\b/;
+const GRAPHIFY = /(^|[\\s;&|(`])graphify\\s+(query|explain|path)(?=\\s|$)/;
 // Pi tool -> [name and path field the hook understands, or null when the hook uses cwd].
 const TOOLS: Record<string, [string, string | null]> = {
   bash: ["Bash", null],
@@ -80,7 +80,8 @@ function repoWithGraph(path: string): string | null {
 }
 
 function absolute(path: string, cwd: string): string {
-  const expanded = path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path;
+  const home = homedir();
+  const expanded = path.replace(/^(~|\\$HOME|\\$\\{HOME\\})(?=\\/|$)/, home);
   return resolve(cwd, expanded);
 }
 

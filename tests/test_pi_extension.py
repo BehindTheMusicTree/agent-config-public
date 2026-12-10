@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,6 +126,8 @@ class PiExtensionTests(unittest.TestCase):
     def test_session_that_already_ran_graphify_is_not_nudged(self):
         results = self.run_steps(self.search(f'cd "{self.repo}" && graphify query "x"'), self.search('rg foo', cwd=self.repo))
         self.assertEqual(results, [None, None])
+        # Quoted text that merely mentions graphify does not count as using it.
+        self.nudge(self.run_steps(self.search('rg "graphify query" src', cwd=self.repo))[0])
 
     def test_non_search_errors_and_repositories_without_graph_are_not_nudged(self):
         results = self.run_steps(
@@ -160,6 +163,11 @@ class PiExtensionTests(unittest.TestCase):
         self.run_steps({'event': 'tool', 'tool': 'read', 'cwd': '/work', 'input': {'path': 'a/b.py'}},
                        {'event': 'tool', 'tool': 'bash', 'cwd': '/work', 'input': {'command': 'ls'}},
                        {'event': 'tool', 'tool': 'write', 'cwd': '/work', 'input': {'path': 'x'}})
+        # The refresh scripts are detached, so their output is polled rather than read once.
+        for _ in range(100):
+            if len(list(self.root.glob('refresh.*'))) == 2:
+                break
+            time.sleep(0.05)
         received = sorted(path.read_text().split('\n', 1) for path in self.root.glob('refresh.*'))
         self.assertEqual(received, sorted([
             ['--client pi', json.dumps({'cwd': '/work', 'tool_name': 'Read', 'tool_input': {'file_path': 'a/b.py'}}, separators=(',', ':'))],
