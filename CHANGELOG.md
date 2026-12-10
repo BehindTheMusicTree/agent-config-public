@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.18.3](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.18.2...v6.18.3) (2026-12-10)
+
+
+### Bug Fixes
+
+* **handoff:** name the Pi model in launch lines and log aborted recaps ([#249](https://github.com/BehindTheMusicTree/agent-config-public/issues/249)) ([6a4045b](https://github.com/BehindTheMusicTree/agent-config-public/commit/6a4045bb1218cd58f61be8fc9093a772ede34d07))
+
 ## [6.18.2](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.18.1...v6.18.2) (2026-12-10)
 
 
