@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the graphify freshness extension into the Pi extensions directory.
+"""Install the managed Pi extensions into the Pi extensions directory.
 
 Pi has no plugin hooks, but its extensions receive every tool call. The generated extension forwards
 read-like tool calls to scripts/graphify-fresh.sh with --client pi, so the graph is seeded and refreshed in
@@ -8,6 +8,12 @@ advice of scripts/graphify-notice.txt to the system prompt. It does not annotate
 set such a note aside, because most of their searches are line-level work that graphify does not replace
 (#238). It never blocks a tool call. Only the file named NAME is managed, and only while it starts with
 MARKER.
+
+agent-config-handoff.ts offers a handoff when the context reaches the offer threshold in
+references/handoff-offer.json, and hands off without asking at the automatic threshold. On acceptance the handoff
+skill writes the recap, and the extension switches to a new Pi session in the recap's resume directory, with the
+model and effort the recap names. It also registers a tool that switches the session to the model the global
+Handoff models table gives a phase; that table comes from whichever source ships it.
 """
 import argparse
 import importlib.util
@@ -22,6 +28,8 @@ SCRIPT = 'scripts/graphify-fresh.sh'
 NOTICE = 'scripts/graphify-notice.txt'
 NAME = 'agent-config-graphify-fresh.ts'
 MARKER = '// Managed by agent-config: graphify freshness. Do not edit.'
+HANDOFF_NAME = 'agent-config-handoff.ts'
+HANDOFF_MARKER = '// Managed by agent-config: automatic handoff. Do not edit.'
 
 TEMPLATE = '''%(marker)s
 import { spawn } from "node:child_process";
@@ -104,51 +112,637 @@ export default function (pi: ExtensionAPI) {
 '''
 
 
+HANDOFF_TEMPLATE = r'''%(marker)s
+import { mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+
+// Context tokens at which a handoff is offered, and at which it runs without asking (references/handoff-offer.json).
+const THRESHOLD = %(threshold)d;
+const AUTO_THRESHOLD = %(auto_threshold)d;
+// A mid-run offer blocks the run, so it expires and is made again once the session is idle.
+const OFFER_TIMEOUT_MS = %(offer_timeout_ms)d;
+// The global Handoff models table per column and phase (null without the table), and the execution models: those
+// of implement or pr-bump-release that no reasoning phase uses. A run on an execution model is offered only when idle.
+const PHASE_MODELS: Record<string, Record<string, { model: string; effort: string | null }>> | null = %(phase_models)s;
+const EXECUTION_MODELS: Record<string, string[]> = %(execution_models)s;
+// Pi provider -> Handoff models column.
+const COLUMNS: Record<string, string> = { anthropic: "claude", "openai-codex": "codex" };
+const CLAUDE_TIERS = new Set(["opus", "sonnet", "haiku"]);
+const TOOL = "agent_config_use_phase_model";
+const TYPE = "agent-config-handoff";
+const COMMAND = "agent-config-handoff";
+const THINKING = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+// The recap runs at medium when the session is at a heavy effort; the original effort returns if the handoff fails.
+const HEAVY_THINKING = new Set(["high", "xhigh", "max"]);
+// The result line of the handoff skill's write, naming the recap file.
+const WRITTEN = /^written: (\/\S.*\.md)$/m;
+
+type ThinkingLevel = Parameters<ExtensionAPI["setThinkingLevel"]>[0];
+type Part = { type?: string; text?: unknown };
+type Data = { state?: string; provider?: string; model?: string; thinking?: ThinkingLevel | null };
+type Launch = {
+  dir: string;
+  provider?: string;
+  model: string;
+  thinking?: ThinkingLevel;
+  recapPath: string;
+  instruction: string;
+  line: string;
+};
+type Target = { dir: string; provider: string; model: string; thinking: ThinkingLevel | null; recapPath: string };
+type Handoff = { after: string | null; thinking: ThinkingLevel; recapPath: string | null };
+
+const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// Splits a shell line the way the handoff skill quotes it: single quotes, and '\'' for a literal quote.
+// Returns null for an unterminated quote.
+function tokenize(line: string): string[] | null {
+  const tokens: string[] = [];
+  let word = "";
+  let inWord = false;
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quoted) {
+      if (c === "'") quoted = false;
+      else word += c;
+    } else if (c === "'") {
+      quoted = true;
+      inWord = true;
+    } else if (c === "\\" && line[i + 1] === "'") {
+      word += "'";
+      inWord = true;
+      i++;
+    } else if (c === " " || c === "\t") {
+      if (inWord) tokens.push(word);
+      word = "";
+      inWord = false;
+    } else {
+      word += c;
+      inWord = true;
+    }
+  }
+  if (quoted) return null;
+  if (inWord) tokens.push(word);
+  return tokens;
+}
+
+// The Pi launch line the handoff skill writes: cd '<dir>' && pi <flags> '@<recap>' '<instruction>'. An absolute
+// .md path followed by the instruction is the recap even without its @, which the model sometimes drops.
+export function parseLaunch(recap: string): Launch | null {
+  for (const raw of recap.split("\n")) {
+    const start = raw.indexOf("cd '");
+    if (start < 0 || !raw.includes("' && pi ")) continue;
+    const line = raw.slice(start).trim().replace(/`$/, "").trim();
+    const tokens = tokenize(line);
+    if (!tokens || tokens[0] !== "cd" || tokens[2] !== "&&" || tokens[3] !== "pi") continue;
+    let provider: string | undefined;
+    let model: string | undefined;
+    let thinking: ThinkingLevel | undefined;
+    let recapPath: string | undefined;
+    let instruction: string | undefined;
+    let valid = true;
+    for (let i = 4; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token === "--provider") provider = tokens[++i];
+      else if (token === "--model") model = tokens[++i];
+      else if (token === "--thinking") thinking = tokens[++i] as ThinkingLevel;
+      else if (token.startsWith("@")) recapPath = token.slice(1);
+      else if (token.startsWith("-")) valid = false;
+      else if (recapPath === undefined && i + 1 < tokens.length && /^\/.*\.md$/.test(token)) recapPath = token;
+      else instruction = token;
+    }
+    if (!valid || !model || !recapPath || instruction === undefined) continue;
+    if (thinking !== undefined && !THINKING.has(thinking)) continue;
+    if (provider === undefined && model.includes("/")) {
+      const slash = model.indexOf("/");
+      provider = model.slice(0, slash);
+      model = model.slice(slash + 1);
+    }
+    return { dir: tokens[1], provider, model, thinking, recapPath, instruction, line };
+  }
+  return null;
+}
+
+// Pi persists a session only once it holds a message, so the target file is written here, in the header and
+// entry format Pi itself writes. Pi's SessionManager.open reads it like any other session.
+export function createTargetSession(ctx: ExtensionCommandContext, target: Target): string {
+  if (!isDirectory(target.dir)) throw new Error(`resume directory is not a directory: ${target.dir}`);
+  const sessionDir = ctx.sessionManager.getSessionDir();
+  const custom = sessionDir !== SessionManager.create(ctx.cwd).getSessionDir() ? sessionDir : undefined;
+  const manager = SessionManager.create(realpathSync(target.dir), custom, {
+    parentSession: ctx.sessionManager.getSessionFile(),
+  });
+  manager.appendCustomEntry(TYPE, {
+    state: "target",
+    provider: target.provider,
+    model: target.model,
+    thinking: target.thinking,
+    recap: target.recapPath,
+  });
+  const file = manager.getSessionFile();
+  const header = manager.getHeader();
+  if (!file || !header) throw new Error("Pi did not create the target session");
+  mkdirSync(dirname(file), { recursive: true });
+  const text = [header, ...manager.getEntries()].map((line) => `${JSON.stringify(line)}\n`).join("");
+  writeFileSync(file, text, { flag: "wx" });
+  return file;
+}
+
+// The recap file named by the handoff skill's write, among the entries after the requested marker.
+function recapWritten(ctx: ExtensionContext, after: string | null): string | null {
+  const branch = ctx.sessionManager.getBranch();
+  const index = after === null ? -1 : branch.findIndex((entry) => entry.id === after);
+  if (after !== null && index < 0) return null;
+  let found: string | null = null;
+  for (const entry of branch.slice(index + 1)) {
+    if (entry.type !== "message") continue;
+    const message = entry.message as { role?: string; content?: unknown };
+    if (message.role !== "toolResult" || !Array.isArray(message.content)) continue;
+    for (const part of message.content as Part[]) {
+      const match = part.type === "text" ? WRITTEN.exec(String(part.text)) : null;
+      if (match) found = match[1];
+    }
+  }
+  return found;
+}
+
+type ModelRef = { provider: string; id: string };
+
+// Whether a Handoff models cell model (a Claude tier or an exact ID) names this Pi model ID.
+function namesModel(cellModel: string, id: string): boolean {
+  return CLAUDE_TIERS.has(cellModel) ? new RegExp(`^claude-${cellModel}-[0-9]`).test(id) : id === cellModel;
+}
+
+function isExecutionModel(model: ModelRef | undefined): boolean {
+  const column = model ? COLUMNS[model.provider] : undefined;
+  return !!model && !!column && (EXECUTION_MODELS[column] ?? []).some((name) => namesModel(name, model.id));
+}
+
+// The version numbers of a model ID, without a date stamp (8 digits) that marks a dated snapshot.
+const versionOf = (id: string): number[] => (id.match(/[0-9]+/g) ?? []).filter((n) => n.length < 8).map(Number);
+const isSnapshot = (id: string): boolean => /(^|-)[0-9]{8,}($|-)/.test(id);
+
+// Resolves a cell model to a Pi model ID of the provider: an exact ID as is; a Claude tier to the current model when
+// it is in that tier, otherwise to the latest available model of the tier, preferring an alias to a dated snapshot.
+export function resolveModel(cellModel: string, provider: string, current: ModelRef | undefined, available: ModelRef[]): string {
+  if (!CLAUDE_TIERS.has(cellModel)) return cellModel;
+  if (current?.provider === provider && namesModel(cellModel, current.id)) return current.id;
+  const candidates = available.filter((m) => m.provider === provider && namesModel(cellModel, m.id));
+  if (candidates.length === 0) throw new Error(`no ${provider} model of the ${cellModel} tier is available`);
+  const key = (id: string) => versionOf(id).slice(0, 2);
+  const compare = (a: number[], b: number[]) => {
+    for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? -1) !== (b[i] ?? -1)) return (a[i] ?? -1) - (b[i] ?? -1);
+    return 0;
+  };
+  const best = candidates.reduce((top, m) => (compare(key(m.id), key(top)) > 0 ? m.id : top), candidates[0].id);
+  const latest = candidates.filter((m) => compare(key(m.id), key(best)) === 0).map((m) => m.id);
+  const aliases = latest.filter((id) => !isSnapshot(id));
+  if (latest.length === 1) return latest[0];
+  if (aliases.length === 1) return aliases[0];
+  throw new Error(`the ${cellModel} tier is ambiguous among ${latest.join(", ")}`);
+}
+
+export default function (pi: ExtensionAPI) {
+  // offered: the user answered an offer in this session. autoDone: the automatic handoff ran or was cancelled.
+  // midRunAsked: a mid-run offer expired, so later offers wait for idle. deferred: offer once the session is idle.
+  let offered = false;
+  let autoDone = false;
+  let midRunAsked = false;
+  let deferred = false;
+  let armedNotice = false;
+  // A handoff accepted during a run starts once the run has stopped.
+  let pending: { tokens: number | null; instructions: string } | null = null;
+  let handoff: Handoff | null = null;
+
+  const reportError = (ctx: ExtensionContext, error: unknown) => {
+    try {
+      if (ctx.hasUI) ctx.ui.notify(`Handoff: ${errorMessage(error)}`, "error");
+    } catch {}
+  };
+
+  // Rebuilds from the branch what this session already answered.
+  const scan = (ctx: ExtensionContext) => {
+    offered = false;
+    autoDone = false;
+    midRunAsked = false;
+    deferred = false;
+    armedNotice = false;
+    pending = null;
+    for (const entry of ctx.sessionManager.getBranch()) {
+      if (entry.type !== "custom" || entry.customType !== TYPE) continue;
+      const { state } = (entry.data ?? {}) as Data;
+      if (state === "declined" || state === "requested") offered = true;
+      if (state === "auto" || state === "auto-cancelled") offered = autoDone = true;
+    }
+  };
+
+  // Offers only in a session the user drives: not in print mode, nor in an ephemeral (--no-session) one.
+  const interactive = (ctx: ExtensionContext) => ctx.hasUI && !!ctx.sessionManager.getSessionFile();
+  const tokensOf = (ctx: ExtensionContext): number | null => {
+    const tokens = ctx.getContextUsage()?.tokens;
+    return typeof tokens === "number" ? tokens : null;
+  };
+  const offerTitle = (tokens: number) =>
+    `Context at ${tokens} tokens (offer at ${THRESHOLD}, automatic handoff at ${AUTO_THRESHOLD}). Enter: hand off ` +
+    `now; type instructions first if needed (model/effort, answers). Esc: no, continue here.`;
+
+  // A session without messages does not restore its model from the branch, so the target entry is applied here.
+  const applyTarget = async (ctx: ExtensionContext) => {
+    let target: Data | null = null;
+    for (const entry of ctx.sessionManager.getBranch()) {
+      if (entry.type !== "custom" || entry.customType !== TYPE) continue;
+      const data = (entry.data ?? {}) as Data;
+      if (data.state === "target") target = data;
+      else if (data.state === "started") target = null;
+    }
+    if (!target) return;
+    const found = target.provider && target.model ? ctx.modelRegistry.find(target.provider, target.model) : undefined;
+    const applied = found !== undefined && (await pi.setModel(found));
+    if (applied && target.thinking) pi.setThinkingLevel(target.thinking);
+    if (!applied && ctx.hasUI) {
+      ctx.ui.notify(
+        `Handoff: ${target.provider}/${target.model} is unavailable; keeping this session's model`,
+        "error",
+      );
+    }
+    pi.appendEntry(TYPE, { state: "started", applied });
+  };
+
+  pi.on("session_tree", (_event, ctx) => scan(ctx));
+  pi.on("session_start", async (event, ctx) => {
+    scan(ctx);
+    if (event.reason !== "resume") return;
+    try {
+      await applyTarget(ctx);
+    } catch (error) {
+      reportError(ctx, error);
+    }
+  });
+
+  // The requested entry moves the leaf, so the recap search starts from the leaf read before it is appended.
+  const start = async (ctx: ExtensionContext, tokens: number | null, instructions: string) => {
+    if (handoff) {
+      if (ctx.hasUI) ctx.ui.notify("A handoff is already running", "warning");
+      return;
+    }
+    const after = ctx.sessionManager.getLeafId();
+    const thinking = pi.getThinkingLevel();
+    offered = true;
+    pi.appendEntry(TYPE, { state: "requested", tokens });
+    handoff = { after, thinking, recapPath: null };
+    if (HEAVY_THINKING.has(thinking)) pi.setThinkingLevel("medium");
+    pi.sendUserMessage(`/skill:handoff pi${instructions ? ` ${instructions}` : ""}`, { expandPromptTemplates: true });
+  };
+
+  // Asks during a run. The extension owns the timeout so that an expiry is told apart from Escape.
+  const askMidRun = async (ctx: ExtensionContext, tokens: number) => {
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, OFFER_TIMEOUT_MS);
+    const relay = () => controller.abort();
+    ctx.signal?.addEventListener("abort", relay, { once: true });
+    try {
+      const answer = await ctx.ui.input(offerTitle(tokens), undefined, { signal: controller.signal });
+      return { answer, timedOut };
+    } finally {
+      clearTimeout(timer);
+      ctx.signal?.removeEventListener("abort", relay);
+    }
+  };
+
+  pi.on("turn_end", async (event, ctx) => {
+    try {
+      if (handoff || pending || !interactive(ctx) || event.outcome !== "completed") return;
+      const tokens = tokensOf(ctx);
+      if (tokens === null || tokens < THRESHOLD) return;
+      // Another request follows only after tool results; a turn without them ends the run on the agent's message.
+      const continues = event.toolResults.length > 0;
+      if (tokens >= AUTO_THRESHOLD && !autoDone) {
+        // Never cut a run that ended on its own (a question, a diagnosis, a plan): the user's reply hands off.
+        if (!continues) {
+          if (!armedNotice) {
+            armedNotice = true;
+            ctx.ui.notify(
+              `Context at ${tokens} tokens: your next message starts a handoff and is carried into it ` +
+                `(/${COMMAND} cancel to stay).`,
+              "warning",
+            );
+          }
+          return;
+        }
+        autoDone = offered = true;
+        pending = { tokens, instructions: "" };
+        ctx.ui.notify(`Context at ${tokens} tokens (automatic handoff at ${AUTO_THRESHOLD}): handing off`, "warning");
+        ctx.abort();
+        return { entries: [...event.entries, { type: "custom", customType: TYPE, data: { state: "auto", tokens } }] };
+      }
+      if (offered) return;
+      if (!continues || midRunAsked || isExecutionModel(ctx.model)) {
+        deferred = true;
+        return;
+      }
+      const { answer, timedOut } = await askMidRun(ctx, tokens);
+      if (answer === undefined && timedOut) {
+        midRunAsked = deferred = true;
+        return;
+      }
+      if (answer === undefined && ctx.signal?.aborted) return;
+      offered = true;
+      if (answer === undefined) {
+        return { entries: [...event.entries, { type: "custom", customType: TYPE, data: { state: "declined", tokens } }] };
+      }
+      pending = { tokens, instructions: answer.trim() };
+      ctx.abort();
+    } catch (error) {
+      reportError(ctx, error);
+    }
+  });
+
+  pi.on("agent_settled", async (event, ctx) => {
+    try {
+      if (handoff) {
+        if (handoff.recapPath) {
+          // The switch sent on the previous settle never ran, so drop the handoff rather than block every later one.
+          pi.setThinkingLevel(handoff.thinking);
+          handoff = null;
+          if (ctx.hasUI) ctx.ui.notify("Handoff switch did not run; the recap is kept for a manual resume", "warning");
+          return;
+        }
+        const recapPath = event.aborted ? null : recapWritten(ctx, handoff.after);
+        if (recapPath) {
+          handoff.recapPath = recapPath;
+          pi.sendUserMessage(`/${COMMAND} switch`, { expandPromptTemplates: true });
+          return;
+        }
+        pi.setThinkingLevel(handoff.thinking);
+        handoff = null;
+        if (ctx.hasUI) ctx.ui.notify("Handoff wrote no recap file; staying in this session", "warning");
+        return;
+      }
+      if (pending) {
+        const accepted = pending;
+        pending = null;
+        await start(ctx, accepted.tokens, accepted.instructions);
+        return;
+      }
+      if (event.aborted || !interactive(ctx) || offered || !deferred) return;
+      deferred = false;
+      const tokens = tokensOf(ctx);
+      // Above the automatic threshold the user's next message hands off instead.
+      if (tokens !== null && tokens >= THRESHOLD && (tokens < AUTO_THRESHOLD || autoDone)) {
+        pi.sendUserMessage(`/${COMMAND} offer`, { expandPromptTemplates: true });
+      }
+    } catch (error) {
+      reportError(ctx, error);
+    }
+  });
+
+  // Above the automatic threshold, the user's next message (not a command) starts the handoff and is carried into it
+  // as settled input. `--` keeps the handoff skill from reading its first word as a client or model.
+  pi.on("input", async (event, ctx) => {
+    try {
+      if (handoff || pending || autoDone || event.source === "extension" || event.streamingBehavior !== undefined) return;
+      if (!interactive(ctx) || event.images?.length) return;
+      const text = event.text.trim();
+      if (text === "" || text.startsWith("/") || text.startsWith("!")) return;
+      const tokens = tokensOf(ctx);
+      if (tokens === null || tokens < AUTO_THRESHOLD) return;
+      autoDone = true;
+      pi.appendEntry(TYPE, { state: "auto", tokens });
+      await start(ctx, tokens, `-- ${text}`);
+      return { action: "handled" };
+    } catch (error) {
+      reportError(ctx, error);
+    }
+  });
+
+  const offer = async (ctx: ExtensionCommandContext) => {
+    const tokens = tokensOf(ctx);
+    if (tokens === null || tokens < THRESHOLD) return;
+    const answer = await ctx.ui.input(offerTitle(tokens));
+    if (answer === undefined) {
+      offered = true;
+      pi.appendEntry(TYPE, { state: "declined", tokens });
+      return;
+    }
+    await start(ctx, tokens, answer.trim());
+  };
+
+  const switchToRecap = async (ctx: ExtensionCommandContext) => {
+    const current = handoff;
+    handoff = null;
+    if (!current?.recapPath) {
+      ctx.ui.notify("No handoff recap is waiting to be switched", "warning");
+      return;
+    }
+    const recapPath = current.recapPath;
+    // Every failure returns the original effort and leaves the session in place, with the resume line to run by hand.
+    const fallback = (reason: string, detail: string) => {
+      pi.setThinkingLevel(current.thinking);
+      pi.appendEntry(TYPE, { state: "fallback", reason, detail });
+      ctx.ui.notify(`Handoff not switched (${reason}): ${detail}`, "warning");
+    };
+    let recap: string;
+    try {
+      recap = readFileSync(recapPath, "utf8");
+    } catch (error) {
+      return fallback("no-recap", errorMessage(error));
+    }
+    const launch = parseLaunch(recap);
+    if (!launch) return fallback("not-pi", `the recap at ${recapPath} has no Pi launch line`);
+    const resume = `resume by hand with: ${launch.line}`;
+    if (!isDirectory(launch.dir)) return fallback("missing-dir", `${launch.dir} is not a directory; ${resume}`);
+    const provider = launch.provider ?? ctx.model?.provider;
+    if (!provider || !ctx.modelRegistry.find(provider, launch.model)) {
+      return fallback("unknown-model", `${provider ?? "no provider"}/${launch.model} is unavailable; ${resume}`);
+    }
+    let target: string;
+    try {
+      target = createTargetSession(ctx, {
+        dir: launch.dir,
+        provider,
+        model: launch.model,
+        // A recap that names no effort keeps the session's own, not the one lowered for the recap.
+        thinking: launch.thinking ?? current.thinking,
+        recapPath,
+      });
+    } catch (error) {
+      return fallback("error", errorMessage(error));
+    }
+    pi.appendEntry(TYPE, { state: "switched", target, dir: launch.dir });
+    const kickoff = `${launch.instruction}\n\n${recap}`;
+    let result: { cancelled: boolean };
+    try {
+      result = await ctx.switchSession(target, {
+        withSession: async (next) => {
+          await next.sendUserMessage(kickoff);
+        },
+      });
+    } catch (error) {
+      return fallback("error", errorMessage(error));
+    }
+    if (result.cancelled) {
+      unlinkSync(target);
+      return fallback("cancelled", `the switch was cancelled; ${resume}`);
+    }
+  };
+
+  pi.registerCommand(COMMAND, {
+    description:
+      "Hand off to a new Pi session in the recap's resume directory (no argument: now; other text: handoff " +
+      "instructions; cancel: no more offers nor automatic handoff in this session)",
+    handler: async (args: string, ctx: ExtensionCommandContext) => {
+      try {
+        const action = args.trim();
+        if (action === "offer") await offer(ctx);
+        else if (action === "switch") await switchToRecap(ctx);
+        else if (action === "cancel") {
+          autoDone = offered = true;
+          pi.appendEntry(TYPE, { state: "auto-cancelled" });
+          ctx.ui.notify("No more handoff offers in this session", "info");
+        } else await start(ctx, tokensOf(ctx), action);
+      } catch (error) {
+        reportError(ctx, error);
+      }
+    },
+  });
+
+  // Switches this session to the model and effort the Handoff models table gives a phase, in the column of the
+  // current model's family, so a session moves to its execution model without a handoff.
+  const usePhaseModel = async (ctx: ExtensionContext, phase: string): Promise<string> => {
+    if (!PHASE_MODELS) throw new Error("no Handoff models table is installed");
+    const current = ctx.model;
+    const column = current ? COLUMNS[current.provider] : undefined;
+    if (!current || !column) throw new Error(`provider ${current?.provider ?? "(none)"} has no Handoff models column`);
+    const cell = PHASE_MODELS[column]?.[phase];
+    if (!cell) throw new Error(`the Handoff models table has no ${column} model for phase ${phase}`);
+    const id = resolveModel(cell.model, current.provider, current, ctx.modelRegistry.getAvailable());
+    const before = `${current.provider}/${current.id} at ${pi.getThinkingLevel()}`;
+    if (id !== current.id) {
+      const found = ctx.modelRegistry.find(current.provider, id);
+      if (!found) throw new Error(`${current.provider}/${id} is not available`);
+      if (!(await pi.setModel(found))) throw new Error(`${current.provider}/${id} has no configured authentication`);
+    }
+    if (cell.effort) pi.setThinkingLevel(cell.effort as ThinkingLevel);
+    const after = `${current.provider}/${id} at ${pi.getThinkingLevel()}`;
+    return after === before ? `Unchanged: ${after}.` : `Switched from ${before} to ${after}.`;
+  };
+
+  pi.registerTool({
+    name: TOOL,
+    label: "Use phase model",
+    description:
+      "Switch this session to the model and effort that the global Handoff models table gives a phase " +
+      "(for example implement or pr-bump-release), in the column of the current model's family. Reports the change.",
+    parameters: Type.Object({ phase: Type.String({ description: "A phase of the Handoff models table" }) }),
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const text = await usePhaseModel(ctx, params.phase);
+      return { content: [{ type: "text", text }], details: undefined };
+    },
+  });
+}
+'''
+
+
+def _load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, ROOT / 'scripts' / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def render_handoff(root, table_roots=None):
+    """Render the handoff extension from root's offer settings and the Handoff models table of table_roots."""
+    threshold, auto_threshold, timeout = _load('context_size', 'context-size.py').load_pi_settings(root)
+    handoff_models = _load('handoff_models', 'handoff_models.py')
+    table = handoff_models.load(table_roots if table_roots is not None else [root])
+    return HANDOFF_TEMPLATE % {
+        'marker': HANDOFF_MARKER,
+        'threshold': threshold,
+        'auto_threshold': auto_threshold,
+        'offer_timeout_ms': timeout * 1000,
+        'phase_models': json.dumps(handoff_models.phase_models(table)) if table else 'null',
+        'execution_models': json.dumps(handoff_models.execution_models(table) if table else {}),
+    }
+
+
+def _change(pi_home, name, marker, text):
+    """Return the (path, before, after) change for one managed file, or None when it is already up to date."""
+    path = pi_home / 'extensions' / name
+    if path.is_symlink() or not path.resolve().is_relative_to(pi_home.resolve()):
+        raise ValueError(f'Refusing to edit symlinked or external Pi extension: {path}')
+    before = None
+    if path.exists():
+        before = {'text': path.read_text(encoding='utf-8'), 'mode': path.stat().st_mode & 0o777}
+        if before['text'].split('\n', 1)[0] != marker:
+            raise ValueError(f'{path}: not managed by agent-config (marker line missing), move it away first')
+        if before['text'] == text:
+            return None
+    return (path, before, {'text': text, 'mode': before['mode'] if before else 0o644})
+
+
 def render(root):
     notice = (root / NOTICE).read_text(encoding='utf-8').strip()
     return TEMPLATE % {'marker': MARKER, 'script': json.dumps(str((root / SCRIPT).resolve())), 'notice': json.dumps(notice)}
 
 
-def prepare(pi_home, root=ROOT):
-    """Return (path, before, after) snapshots compatible with install-instructions.apply()."""
+def prepare(pi_home, root=ROOT, table_roots=None):
+    """Return (path, before, after) snapshots compatible with install-instructions.apply().
+
+    root ships the hooks and the offer settings; table_roots (default: root) are the sources searched for the
+    Handoff models table.
+    """
     if not (root / SCRIPT).is_file():
         raise ValueError(f'Missing graphify freshness hook: {root / SCRIPT}')
     if not (root / NOTICE).is_file():
         raise ValueError(f'Missing graphify notice: {root / NOTICE}')
-    path = pi_home / 'extensions' / NAME
-    if path.is_symlink() or not path.resolve().is_relative_to(pi_home.resolve()):
-        raise ValueError(f'Refusing to edit symlinked or external Pi extension: {path}')
-    text = render(root)
-    before = None
-    if path.exists():
-        before = {'text': path.read_text(encoding='utf-8'), 'mode': path.stat().st_mode & 0o777}
-        if before['text'].split('\n', 1)[0] != MARKER:
-            raise ValueError(f'{path}: not managed by agent-config (marker line missing), move it away first')
-        if before['text'] == text:
-            return []
-    return [(path, before, {'text': text, 'mode': before['mode'] if before else 0o644})]
+    changes = [
+        _change(pi_home, NAME, MARKER, render(root)),
+        _change(pi_home, HANDOFF_NAME, HANDOFF_MARKER, render_handoff(root, table_roots)),
+    ]
+    return [change for change in changes if change]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pi-home', type=Path, default=Path(os.environ.get('PI_CODING_AGENT_DIR', Path.home() / '.pi/agent')))
+    parser.add_argument('--source', type=Path, action='append',
+                        help='a source searched for the Handoff models table (repeatable; default: this repository)')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--apply', action='store_true', help='write the managed extension')
     mode.add_argument('--check', action='store_true', help='exit nonzero if the managed extension is missing or stale')
     args = parser.parse_args()
-    changes = prepare(args.pi_home.expanduser().resolve())
+    table_roots = [path.expanduser().resolve() for path in args.source] if args.source else None
+    changes = prepare(args.pi_home.expanduser().resolve(), ROOT, table_roots)
     if not changes:
-        print('Up to date: graphify freshness extension is installed for Pi')
+        print('Up to date: Pi extensions are installed')
         return 0
-    path = changes[0][0]
     if args.apply:
         spec = importlib.util.spec_from_file_location('global_instructions', ROOT / 'scripts/install-instructions.py')
         instructions = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(instructions)
         instructions.apply(changes)
-        print(f'Updated {path}. Run /reload in Pi.')
+        for path, _, _ in changes:
+            print(f'Updated {path}')
+        print('Run /reload in Pi.')
         return 0
-    print(f'Out of date: {path}')
+    for path, _, _ in changes:
+        print(f'Out of date: {path}')
     return 1 if args.check else 0
 
 

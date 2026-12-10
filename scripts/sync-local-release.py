@@ -53,7 +53,7 @@ def plan_sources(sources, claude_home, codex_home, adopt_from=None, remove_sourc
     changes.extend(codex_permissions.prepare(codex_home, list(sources.values())))
     changes.extend(codex_hooks.prepare(codex_home, hooks_root(sources)))
     if pi_home:
-        changes.extend(pi_extension.prepare(pi_home, hooks_root(sources)))
+        changes.extend(pi_extension.prepare(pi_home, hooks_root(sources), list(sources.values())))
     changes.extend(instructions.prepare_git_ignore())
     if len({path for path, _, _ in changes}) != len(changes):
         raise ValueError('Agent home directories must be distinct')
@@ -115,13 +115,13 @@ def pi_compaction_paths(roots, pi_home):
     return [path for path, _, _ in compact.prepare_pi(policy, pi_home)] if policy else []
 
 
-def pi_extension_paths(source, pi_home):
-    return [path for path, _, _ in pi_extension.prepare(pi_home, source)]
+def pi_extension_paths(source, pi_home, table_roots=None):
+    return [path for path, _, _ in pi_extension.prepare(pi_home, source, table_roots)]
 
 
 def pi_drift(sources, pi_home):
     return (target_drift(sources, 'pi', pi_home) + pi_compaction_paths(sources.values(), pi_home)
-            + pi_extension_paths(hooks_root(sources), pi_home))
+            + pi_extension_paths(hooks_root(sources), pi_home, list(sources.values())))
 
 
 def pi_drift_source(source, pi_home):
@@ -166,7 +166,7 @@ def synchronize_source(source, claude_home, codex_home, adopt_from=None, kiro_ho
     changes.extend(codex_permissions.prepare(codex_home, [source]))
     changes.extend(codex_hooks.prepare(codex_home, source))
     if pi_home:
-        changes.extend(pi_extension.prepare(pi_home, source))
+        changes.extend(pi_extension.prepare(pi_home, source, [source]))
     changes.extend(instructions.prepare_git_ignore())
     if len({path for path, _, _ in changes}) != len(changes):
         raise ValueError('Agent home directories must be distinct')

@@ -1,4 +1,6 @@
 {
-  "handoffOfferContextTokens": 71000,
+  "handoffOfferContextTokens": 77000,
+  "handoffAutoContextTokens": 130000,
+  "handoffOfferTimeoutSeconds": 60,
   "heavyModels": ["opus", "gpt-6.2-astra"]
 }

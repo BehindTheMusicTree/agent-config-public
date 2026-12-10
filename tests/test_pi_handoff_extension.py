@@ -1,0 +1,640 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location('pi_extension', ROOT / 'scripts/sync-pi-extension.py')
+pi_extension = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pi_extension)
+
+TYPE = 'agent-config-handoff'
+COMMAND = 'agent-config-handoff'
+MODEL = 'anthropic/claude-haiku-5-5'
+INSTRUCTION = "Reprends depuis le récap d'hier."
+OFFER_SETTINGS = ('{"handoffOfferContextTokens": 77000, "handoffAutoContextTokens": 130000, '
+                  '"handoffOfferTimeoutSeconds": 1, "heavyModels": ["opus"]}')
+HANDOFF_TABLE = '''# Global
+
+## Handoff models
+
+| phase | claude | codex | kiro |
+| --- | --- | --- | --- |
+| plan | opus/medium | gpt-6.2-sol/medium | claude-opus-5.5 |
+| plan-complex | opus/medium | gpt-6.2-astra/medium | claude-opus-5.5 |
+| diag | opus/medium | gpt-6.2-sol/medium | claude-opus-5.5 |
+| implement | haiku/xhigh | gpt-6.2-sol/medium | auto |
+| pr-bump-release | haiku/medium | gpt-6.1-terra/medium | auto |
+
+## Next
+'''
+FAKE_TYPEBOX = '{"name": "typebox", "type": "module", "exports": "./index.mjs"}\n'
+FAKE_TYPEBOX_INDEX = 'export const Type = { Object: (properties) => ({ type: "object", properties }), String: (o) => ({ type: "string", ...o }) };\n'
+
+# Stand-in for the Pi package: the SessionManager parts the extension uses, with Pi's header and entry shapes.
+FAKE_PACKAGE = '{"name": "@earendil-works/pi-coding-agent", "type": "module", "exports": "./index.mjs"}\n'
+FAKE_INDEX = r'''import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+
+export class SessionManager {
+  constructor(cwd, dir, options) {
+    this.cwd = cwd;
+    this.dir = dir;
+    this.id = randomUUID();
+    this.parentSession = options?.parentSession;
+    this.entries = [];
+  }
+  static create(cwd, sessionDir, options) {
+    return new SessionManager(cwd, sessionDir ?? join(process.env.FAKE_PI_HOME, "sessions", cwd.replace(/[/\\:]/g, "-")), options);
+  }
+  getCwd() { return this.cwd; }
+  getSessionDir() { return this.dir; }
+  getSessionFile() { return join(this.dir, `${this.id}.jsonl`); }
+  getHeader() {
+    return { type: "session", version: 3, id: this.id, timestamp: "2026-01-01T00:00:00.000Z", cwd: this.cwd, parentSession: this.parentSession };
+  }
+  getEntries() { return this.entries; }
+  appendCustomEntry(customType, data) {
+    const id = randomUUID().slice(0, 8);
+    this.entries.push({ type: "custom", id, parentId: this.entries.at(-1)?.id ?? null, timestamp: "2026-01-01T00:00:00.000Z", customType, data });
+    return id;
+  }
+}
+'''
+
+# Runs the extension against a fake Pi API. Each step is an event, a command, or a parseLaunch call; the output is
+# the list of Pi calls and UI messages each step made.
+HARNESS = r'''
+import { pathToFileURL } from "node:url";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+
+const [extension, scenario] = process.argv.slice(2);
+const steps = JSON.parse(scenario);
+const handlers = {};
+const commands = {};
+const tools = {};
+const log = [];
+const state = { thinking: "off", setModelOk: true };
+const pi = {
+  on: (name, handler) => { (handlers[name] ??= []).push(handler); },
+  registerCommand: (name, spec) => { commands[name] = spec; },
+  registerTool: (spec) => { tools[spec.name] = spec; },
+  appendEntry: (customType, data) => { log.push(["appendEntry", customType, data]); },
+  sendUserMessage: (text, options) => { log.push(["sendUserMessage", text, options ?? null]); },
+  getThinkingLevel: () => state.thinking,
+  setThinkingLevel: (level) => { state.thinking = level; log.push(["setThinkingLevel", level]); },
+  setModel: async (model) => { log.push(["setModel", `${model.provider}/${model.id}`]); return state.setModelOk; },
+};
+const extensionModule = await import(pathToFileURL(extension).href);
+extensionModule.default(pi);
+
+function context(step) {
+  const branch = step.branch ?? [];
+  const models = step.models ?? [MODEL_DEFAULT];
+  const [provider, id] = (step.model ?? "anthropic/claude-opus-5-5").split("/");
+  return {
+    cwd: step.cwd,
+    hasUI: step.hasUI ?? true,
+    model: { provider, id },
+    signal: undefined,
+    abort: () => { log.push(["abort"]); },
+    getContextUsage: () => (step.tokens === undefined ? undefined : { tokens: step.tokens, contextWindow: 200000, percent: null }),
+    sessionManager: {
+      getBranch: () => branch,
+      getLeafId: () => branch.at(-1)?.id ?? null,
+      getSessionFile: () => step.sessionFile,
+      getSessionDir: () => step.sessionDir ?? SessionManager.create(step.cwd).getSessionDir(),
+      getCwd: () => step.cwd,
+    },
+    modelRegistry: {
+      find: (provider, id) => (models.includes(`${provider}/${id}`) ? { provider, id } : undefined),
+      getAvailable: () => models.map((name) => ({ provider: name.split("/")[0], id: name.split("/")[1] })),
+    },
+    ui: {
+      confirm: async (title, message) => { log.push(["confirm", title, message]); return step.confirm ?? true; },
+      notify: (message, level) => { log.push(["notify", message, level ?? "info"]); },
+      input: async (title, placeholder, opts) => {
+        log.push(["input"]);
+        if (step.input === "wait") {
+          await new Promise((resolve) => opts.signal.addEventListener("abort", resolve));
+          return undefined;
+        }
+        return step.input;
+      },
+    },
+    switchSession: async (path, options) => {
+      log.push(["switchSession", path]);
+      if (step.switchCancelled) return { cancelled: true };
+      await options.withSession({
+        sendUserMessage: async (text, opts) => { log.push(["nextSendUserMessage", text, opts ?? null]); },
+      });
+      return { cancelled: false };
+    },
+  };
+}
+const MODEL_DEFAULT = "anthropic/claude-haiku-5-5";
+
+const out = [];
+for (const step of steps) {
+  log.length = 0;
+  if (step.thinking !== undefined) state.thinking = step.thinking;
+  state.setModelOk = step.setModelOk ?? true;
+  if (step.call === "parseLaunch") {
+    out.push(extensionModule.parseLaunch(step.text));
+    continue;
+  }
+  const ctx = context(step);
+  if (step.command !== undefined) {
+    await commands[step.command].handler(step.args ?? "", ctx);
+  } else if (step.tool !== undefined) {
+    try {
+      const result = await tools[step.tool].execute("call", step.params, undefined, undefined, ctx);
+      log.push(["toolResult", result.content[0].text]);
+    } catch (error) {
+      log.push(["toolError", error.message]);
+    }
+  } else {
+    for (const handler of handlers[step.event] ?? []) {
+      const result = await handler(step.payload ?? {}, ctx);
+      if (result !== undefined) log.push(["result", result]);
+    }
+  }
+  out.push([...log]);
+}
+console.log(JSON.stringify(out));
+'''
+
+
+def node_command():
+    """Return the node command that runs TypeScript, or None when node cannot strip types."""
+    node = shutil.which('node')
+    if not node:
+        return None
+    version = subprocess.run([node, '--version'], capture_output=True, text=True).stdout.strip().lstrip('v')
+    major, minor = (int(part) for part in version.split('.')[:2])
+    if (major, minor) >= (23, 6):
+        return [node]
+    if (major, minor) >= (22, 6):
+        return [node, '--experimental-strip-types', '--no-warnings']
+    return None
+
+
+def shq(text):
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def user_entry(n):
+    return {'id': f'u{n}', 'type': 'message', 'message': {'role': 'user', 'content': [{'type': 'text', 'text': 'hi'}]}}
+
+
+def written_entry(n, path):
+    return {'id': f't{n}', 'type': 'message', 'message': {'role': 'toolResult', 'content': [
+        {'type': 'text', 'text': f'written: {path}\n'}]}}
+
+
+def custom_entry(n, state, **data):
+    return {'id': f'c{n}', 'type': 'custom', 'customType': TYPE, 'data': {'state': state, **data}}
+
+
+class PiHandoffExtensionTests(unittest.TestCase):
+    def setUp(self):
+        self.node = node_command()
+        if not self.node:
+            self.skipTest('node with TypeScript type stripping (22.6+) is not available')
+        temp = tempfile.TemporaryDirectory(prefix='pi handoff ')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.repo = self.root / 'repo'
+        (self.repo / '.git').mkdir(parents=True)
+        self.other = self.root / 'other'
+        (self.other / '.git').mkdir(parents=True)
+        self.session = self.repo / 'session.jsonl'
+        self.recap = self.root / 'recap.md'
+        self.pi_home = self.root / 'pi-home'
+        package = self.root / 'node_modules/@earendil-works/pi-coding-agent'
+        package.mkdir(parents=True)
+        (package / 'package.json').write_text(FAKE_PACKAGE)
+        (package / 'index.mjs').write_text(FAKE_INDEX)
+        typebox = self.root / 'node_modules/typebox'
+        typebox.mkdir(parents=True)
+        (typebox / 'package.json').write_text(FAKE_TYPEBOX)
+        (typebox / 'index.mjs').write_text(FAKE_TYPEBOX_INDEX)
+        source = self.root / 'source'
+        (source / 'references').mkdir(parents=True)
+        (source / 'instructions').mkdir()
+        (source / 'instructions/global.md').write_text(HANDOFF_TABLE)
+        (source / 'references/handoff-offer.json').write_text(OFFER_SETTINGS)
+        self.extension = self.root / 'extension.ts'
+        self.extension.write_text(pi_extension.render_handoff(source))
+        self.harness = self.root / 'harness.mjs'
+        self.harness.write_text(HARNESS)
+
+    def run_steps(self, *steps):
+        env = {**os.environ, 'FAKE_PI_HOME': str(self.pi_home)}
+        result = subprocess.run([*self.node, str(self.harness), str(self.extension), json.dumps(steps)],
+                                capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def session_step(self, **extra):
+        return {'cwd': str(self.repo), 'sessionFile': str(self.session), **extra}
+
+    def settled(self, branch, **extra):
+        return self.session_step(event='agent_settled', payload={'aborted': False}, branch=branch, **extra)
+
+    def launch_recap(self, directory, flags='--provider anthropic --model claude-haiku-5-5 --thinking xhigh'):
+        line = f"cd {shq(str(directory))} && pi {flags} {shq('@' + str(self.recap))} {shq(INSTRUCTION)}"
+        return f"# Handoff\n\n{line}\n\nBody.\n"
+
+    def handoff(self, recap, branch=None, thinking='xhigh', switch_extra=None):
+        """Runs the command, the settled turn that wrote the recap, and the switch; returns the three outputs."""
+        self.recap.write_text(recap)
+        before = branch or [user_entry(1)]
+        written = before + [written_entry(9, self.recap)]
+        return self.run_steps(
+            self.session_step(command=COMMAND, args='', branch=before, thinking=thinking, tokens=80000),
+            self.settled(written),
+            self.session_step(command=COMMAND, args='switch', branch=written, **(switch_extra or {})))
+
+    def turn(self, tokens, tools=True, branch=None, **extra):
+        """A completed turn; with tools, the run continues after it."""
+        payload = {'outcome': 'completed', 'toolResults': [{}] if tools else [], 'entries': []}
+        return self.session_step(event='turn_end', payload=payload, tokens=tokens, branch=branch or [user_entry(1)],
+                                 **extra)
+
+    def typed(self, text, tokens, **extra):
+        payload = {'text': text, 'source': 'interactive', **extra.pop('payload', {})}
+        return self.session_step(event='input', payload=payload, tokens=tokens, branch=[user_entry(1)], **extra)
+
+    SKILL = ['sendUserMessage', '/skill:handoff pi', {'expandPromptTemplates': True}]
+    OFFER = ['sendUserMessage', f'/{COMMAND} offer', {'expandPromptTemplates': True}]
+
+    def test_mid_run_offer_at_the_threshold_hands_off_once_the_run_stops(self):
+        below, unknown = self.run_steps(self.turn(76999), self.turn(None))
+        self.assertEqual((below, unknown), ([], []))
+        offered, settled = self.run_steps(self.turn(77000, input=''), self.settled([user_entry(1)], tokens=77000))
+        self.assertEqual(offered, [['input'], ['abort']])
+        self.assertEqual(settled, [['appendEntry', TYPE, {'state': 'requested', 'tokens': 77000}], self.SKILL])
+
+    def test_typed_instructions_reach_the_handoff_skill(self):
+        _, settled = self.run_steps(self.turn(80000, input='sonnet/low, oui pour la Q1'), self.settled([user_entry(1)]))
+        self.assertEqual(settled[-1], ['sendUserMessage', '/skill:handoff pi sonnet/low, oui pour la Q1',
+                                       {'expandPromptTemplates': True}])
+
+    def test_declined_mid_run_offer_lets_the_run_continue_and_is_not_repeated(self):
+        declined, again, settled = self.run_steps(
+            self.turn(80000), self.turn(90000), self.settled([user_entry(1)], tokens=90000))
+        self.assertEqual(declined, [['input'], ['result', {'entries': [
+            {'type': 'custom', 'customType': TYPE, 'data': {'state': 'declined', 'tokens': 80000}}]}]])
+        self.assertEqual((again, settled), ([], []))
+        branch = [user_entry(1), custom_entry(2, 'declined', tokens=80000)]
+        resumed = self.run_steps(self.session_step(event='session_start', payload={'reason': 'resume'}, branch=branch),
+                                 self.turn(90000, branch=branch), self.settled(branch, tokens=90000))
+        self.assertEqual(resumed, [[], [], []])
+
+    def test_run_that_ends_on_its_own_is_offered_when_idle(self):
+        last, settled, again = self.run_steps(self.turn(80000, tools=False), self.settled([user_entry(1)], tokens=80000),
+                                              self.settled([user_entry(1)], tokens=80000))
+        self.assertEqual(last, [])
+        self.assertEqual(settled, [self.OFFER])
+        self.assertEqual(again, [])
+
+    def test_expired_mid_run_offer_is_made_again_once_when_idle(self):
+        expired, later, settled, again = self.run_steps(
+            self.turn(80000, input='wait'), self.turn(85000), self.settled([user_entry(1)], tokens=85000),
+            self.settled([user_entry(1)], tokens=85000))
+        self.assertEqual(expired, [['input']])
+        self.assertEqual(later, [])
+        self.assertEqual(settled, [self.OFFER])
+        self.assertEqual(again, [])
+
+    def test_execution_model_is_offered_only_when_idle(self):
+        haiku, settled = self.run_steps(self.turn(80000, model=MODEL), self.settled([user_entry(1)], tokens=80000))
+        self.assertEqual(haiku, [])
+        self.assertEqual(settled, [self.OFFER])
+        terra, = self.run_steps(self.turn(80000, model='openai-codex/gpt-6.1-terra'))
+        self.assertEqual(terra, [])
+        # gpt-6.2-sol also plans, so it is not an execution model.
+        sol, = self.run_steps(self.turn(80000, model='openai-codex/gpt-6.2-sol', input=''))
+        self.assertEqual(sol, [['input'], ['abort']])
+
+    def test_idle_offer_records_a_decline_or_starts_the_handoff(self):
+        declined, = self.run_steps(self.session_step(command=COMMAND, args='offer', tokens=80000, branch=[user_entry(1)]))
+        self.assertEqual(declined, [['input'], ['appendEntry', TYPE, {'state': 'declined', 'tokens': 80000}]])
+        accepted, = self.run_steps(self.session_step(command=COMMAND, args='offer', tokens=80000, thinking='xhigh',
+                                                     input=' opus/high ', branch=[user_entry(1)]))
+        self.assertEqual(accepted, [
+            ['input'],
+            ['appendEntry', TYPE, {'state': 'requested', 'tokens': 80000}],
+            ['setThinkingLevel', 'medium'],
+            ['sendUserMessage', '/skill:handoff pi opus/high', {'expandPromptTemplates': True}],
+        ])
+
+    def test_automatic_handoff_mid_run_asks_nothing_even_after_a_decline(self):
+        declined = [user_entry(1), custom_entry(2, 'declined', tokens=80000)]
+        for name, steps in {
+            'fresh': [self.turn(130000)],
+            'declined': [self.session_step(event='session_start', payload={'reason': 'resume'}, branch=declined),
+                         self.turn(130000, branch=declined)],
+            'execution model': [self.turn(130000, model=MODEL)],
+        }.items():
+            with self.subTest(name):
+                *_, auto, settled = self.run_steps(*steps, self.settled([user_entry(1)], tokens=130000))
+                self.assertEqual(auto[0][0], 'notify')
+                self.assertEqual(auto[1:], [['abort'], ['result', {'entries': [
+                    {'type': 'custom', 'customType': TYPE, 'data': {'state': 'auto', 'tokens': 130000}}]}]])
+                self.assertEqual(settled[-1], self.SKILL)
+        below, = self.run_steps(self.turn(129999, input=''))
+        self.assertEqual(below, [['input'], ['abort']])
+
+    def test_automatic_handoff_waits_for_the_reply_to_a_run_that_ended_on_its_own(self):
+        last, settled, command, bash, queued, reply = self.run_steps(
+            self.turn(130000, tools=False), self.settled([user_entry(1)], tokens=130000),
+            self.typed('/skill:review', 130000), self.typed('!ls', 130000),
+            self.typed('later', 130000, payload={'streamingBehavior': 'followUp'}),
+            self.typed('opus, oui vas-y', 130000))
+        self.assertEqual([call[0] for call in last], ['notify'])
+        self.assertIn(f'/{COMMAND} cancel', last[0][1])
+        self.assertEqual((settled, command, bash, queued), ([], [], [], []))
+        self.assertEqual(reply, [
+            ['appendEntry', TYPE, {'state': 'auto', 'tokens': 130000}],
+            ['appendEntry', TYPE, {'state': 'requested', 'tokens': 130000}],
+            ['sendUserMessage', '/skill:handoff pi -- opus, oui vas-y', {'expandPromptTemplates': True}],
+            ['result', {'action': 'handled'}],
+        ])
+        extension, = self.run_steps(self.typed('x', 130000, payload={'source': 'extension'}))
+        self.assertEqual(extension, [])
+
+    def test_automatic_handoff_runs_once_and_can_be_cancelled(self):
+        cancelled, reply, turn = self.run_steps(
+            self.session_step(command=COMMAND, args='cancel', tokens=130000, branch=[user_entry(1)]),
+            self.typed('go on', 140000), self.turn(140000))
+        self.assertEqual(cancelled[0], ['appendEntry', TYPE, {'state': 'auto-cancelled'}])
+        self.assertEqual((reply, turn), ([], []))
+        done = [user_entry(1), custom_entry(2, 'auto', tokens=130000)]
+        resumed = self.run_steps(self.session_step(event='session_start', payload={'reason': 'resume'}, branch=done),
+                                 self.typed('go on', 140000))
+        self.assertEqual(resumed, [[], []])
+
+    def test_nothing_is_offered_without_ui_after_an_abort_or_in_an_ephemeral_session(self):
+        results = self.run_steps(
+            self.turn(80000, hasUI=False), self.turn(130000, sessionFile=None), self.typed('x', 130000, hasUI=False),
+            self.session_step(event='turn_end', payload={'outcome': 'aborted', 'toolResults': [{}], 'entries': []},
+                              tokens=130000, branch=[user_entry(1)]),
+            self.session_step(event='agent_settled', payload={'aborted': True}, tokens=80000, branch=[user_entry(1)]))
+        self.assertEqual(results, [[], [], [], [], []])
+
+    def test_phase_model_tool_switches_within_the_current_family(self):
+        claude = ['anthropic/claude-haiku-4-5', 'anthropic/claude-haiku-5-5', 'anthropic/claude-haiku-5-5-20261001',
+                  'anthropic/claude-opus-5-5']
+        codex = ['openai-codex/gpt-6.2-sol', 'openai-codex/gpt-6.1-terra']
+        tool = 'agent_config_use_phase_model'
+        implement, pr, same, unknown_phase, other, no_auth = self.run_steps(
+            {'tool': tool, 'params': {'phase': 'implement'}, 'models': claude, 'thinking': 'medium'},
+            {'tool': tool, 'params': {'phase': 'pr-bump-release'}, 'models': codex,
+             'model': 'openai-codex/gpt-6.2-sol', 'thinking': 'medium'},
+            {'tool': tool, 'params': {'phase': 'implement'}, 'models': codex, 'model': 'openai-codex/gpt-6.2-sol',
+             'thinking': 'medium'},
+            {'tool': tool, 'params': {'phase': 'ship'}, 'models': claude},
+            {'tool': tool, 'params': {'phase': 'implement'}, 'models': claude, 'model': 'google/gemini-x'},
+            {'tool': tool, 'params': {'phase': 'implement'}, 'models': claude, 'setModelOk': False})
+        self.assertEqual(implement, [
+            ['setModel', 'anthropic/claude-haiku-5-5'], ['setThinkingLevel', 'xhigh'],
+            ['toolResult', 'Switched from anthropic/claude-opus-5-5 at medium to anthropic/claude-haiku-5-5 at xhigh.']])
+        self.assertEqual(pr[0], ['setModel', 'openai-codex/gpt-6.1-terra'])
+        self.assertEqual(same, [['setThinkingLevel', 'medium'],
+                                ['toolResult', 'Unchanged: openai-codex/gpt-6.2-sol at medium.']])
+        self.assertEqual(unknown_phase, [['toolError', 'the Handoff models table has no claude model for phase ship']])
+        self.assertEqual(other, [['toolError', 'provider google has no Handoff models column']])
+        self.assertEqual(no_auth[-1], ['toolError', 'anthropic/claude-haiku-5-5 has no configured authentication'])
+
+    def test_phase_model_tool_prefers_the_latest_version_and_its_alias_over_snapshots(self):
+        tool = 'agent_config_use_phase_model'
+        for models, expected in (
+            (['anthropic/claude-haiku-4-20250514', 'anthropic/claude-haiku-4-5', 'anthropic/claude-opus-5-5'],
+             'anthropic/claude-haiku-4-5'),
+            (['anthropic/claude-haiku-4-20250514', 'anthropic/claude-haiku-4', 'anthropic/claude-opus-5-5'],
+             'anthropic/claude-haiku-4'),
+        ):
+            with self.subTest(expected=expected):
+                result, = self.run_steps({'tool': tool, 'params': {'phase': 'implement'}, 'models': models})
+                self.assertEqual(result[0], ['setModel', expected])
+        ambiguous, = self.run_steps({'tool': tool, 'params': {'phase': 'implement'}, 'models': [
+            'anthropic/claude-haiku-4-20250514', 'anthropic/claude-haiku-4-20250601', 'anthropic/claude-opus-5-5']})
+        self.assertEqual(ambiguous[0][0], 'toolError')
+        self.assertIn('ambiguous', ambiguous[0][1])
+
+    def test_switch_to_another_directory_opens_the_session_there(self):
+        start, settled, switch = self.handoff(self.launch_recap(self.other))
+        self.assertEqual(start[-1], ['sendUserMessage', '/skill:handoff pi', {'expandPromptTemplates': True}])
+        self.assertEqual(settled, [['sendUserMessage', f'/{COMMAND} switch', {'expandPromptTemplates': True}]])
+        target = next(call[1] for call in switch if call[0] == 'switchSession')
+        self.assertEqual(switch, [
+            ['appendEntry', TYPE, {'state': 'switched', 'target': target, 'dir': str(self.other)}],
+            ['switchSession', target],
+            ['nextSendUserMessage', f'{INSTRUCTION}\n\n{self.recap.read_text()}', None],
+        ])
+        lines = [json.loads(line) for line in Path(target).read_text().splitlines()]
+        self.assertEqual(lines[0]['cwd'], str(self.other))
+        self.assertEqual(lines[0]['parentSession'], str(self.session))
+        self.assertEqual(lines[1]['customType'], TYPE)
+        self.assertEqual(lines[1]['data'], {'state': 'target', 'provider': 'anthropic', 'model': 'claude-haiku-5-5',
+                                            'thinking': 'xhigh', 'recap': str(self.recap)})
+        self.assertEqual(Path(target).parent.parent, self.pi_home / 'sessions')
+
+    def test_switch_to_the_same_directory_uses_the_default_session_directory(self):
+        _, _, switch = self.handoff(self.launch_recap(self.repo))
+        target = next(call[1] for call in switch if call[0] == 'switchSession')
+        header = json.loads(Path(target).read_text().splitlines()[0])
+        self.assertEqual(header['cwd'], str(self.repo))
+        self.assertEqual(Path(target).parent.parent, self.pi_home / 'sessions')
+
+    def test_custom_session_directory_is_kept(self):
+        custom = self.root / 'custom-sessions'
+        _, _, switch = self.handoff(self.launch_recap(self.other), switch_extra={'sessionDir': str(custom)})
+        target = next(call[1] for call in switch if call[0] == 'switchSession')
+        self.assertEqual(Path(target).parent, custom)
+
+    def test_failed_switch_keeps_the_session_and_gives_the_resume_line(self):
+        cases = {
+            'missing-dir': self.launch_recap(self.root / 'gone'),
+            'not-pi': f"cd '{self.other}' && claude --model m '@{self.recap}' 'go'",
+            'unknown-model': self.launch_recap(self.other, flags='--provider anthropic --model no-such'),
+        }
+        for reason, recap in cases.items():
+            with self.subTest(reason=reason):
+                _, _, switch = self.handoff(recap)
+                self.assertNotIn('switchSession', [call[0] for call in switch])
+                self.assertIn(['setThinkingLevel', 'xhigh'], switch)
+                fallback = [call[2] for call in switch if call[0] == 'appendEntry' and call[2].get('state') == 'fallback']
+                self.assertEqual([entry['reason'] for entry in fallback], [reason])
+                notes = [call for call in switch if call[0] == 'notify']
+                self.assertEqual(len(notes), 1)
+                self.assertIn(f'Handoff not switched ({reason})', notes[0][1])
+                self.assertEqual(notes[0][2], 'warning')
+
+    def test_cancelled_switch_removes_the_session_file_it_wrote(self):
+        _, _, switch = self.handoff(self.launch_recap(self.other), switch_extra={'switchCancelled': True})
+        target = next(call[1] for call in switch if call[0] == 'switchSession')
+        self.assertFalse(Path(target).exists())
+        self.assertIn(['setThinkingLevel', 'xhigh'], switch)
+        fallback = [call[2] for call in switch if call[0] == 'appendEntry' and call[2].get('state') == 'fallback']
+        self.assertEqual([entry['reason'] for entry in fallback], ['cancelled'])
+
+    def test_recap_without_a_written_file_restores_the_effort_and_stays(self):
+        start, settled = self.run_steps(
+            self.session_step(command=COMMAND, args='', branch=[user_entry(1)], thinking='xhigh', tokens=80000),
+            self.settled([user_entry(1)]))
+        self.assertEqual(settled, [
+            ['setThinkingLevel', 'xhigh'],
+            ['notify', 'Handoff wrote no recap file; staying in this session', 'warning'],
+        ])
+
+    def test_switch_that_never_runs_is_dropped_on_the_next_settle(self):
+        before = [user_entry(1)]
+        written = before + [written_entry(9, self.recap)]
+        self.recap.write_text(self.launch_recap(self.other))
+        start, settled, dropped, restarted = self.run_steps(
+            self.session_step(command=COMMAND, args='', branch=before, thinking='xhigh', tokens=80000),
+            self.settled(written),
+            self.settled(written),
+            self.session_step(command=COMMAND, args='', branch=written, thinking='xhigh', tokens=80000))
+        self.assertEqual(dropped, [
+            ['setThinkingLevel', 'xhigh'],
+            ['notify', 'Handoff switch did not run; the recap is kept for a manual resume', 'warning'],
+        ])
+        self.assertIn(['sendUserMessage', '/skill:handoff pi', {'expandPromptTemplates': True}], restarted)
+
+    def test_recap_without_an_effort_keeps_the_sessions_own_effort(self):
+        recap = self.launch_recap(self.other, flags='--provider anthropic --model claude-haiku-5-5')
+        start, settled, switch = self.handoff(recap, thinking='high')
+        target = next(call[1] for call in switch if call[0] == 'switchSession')
+        lines = [json.loads(line) for line in Path(target).read_text().splitlines()]
+        self.assertEqual(lines[1]['data']['thinking'], 'high')
+
+    def test_resumed_target_session_applies_its_model_once(self):
+        target = custom_entry(1, 'target', provider='anthropic', model='claude-haiku-5-5', thinking='xhigh',
+                              recap=str(self.recap))
+        start = self.session_step(event='session_start', payload={'reason': 'resume', 'previousSessionFile': 'x'})
+        applied, again, unavailable = self.run_steps(
+            {**start, 'branch': [user_entry(1), target]},
+            {**start, 'branch': [user_entry(1), target, custom_entry(2, 'started', applied=True)]},
+            {**start, 'branch': [user_entry(1), target], 'setModelOk': False})
+        self.assertEqual(applied, [
+            ['setModel', MODEL],
+            ['setThinkingLevel', 'xhigh'],
+            ['appendEntry', TYPE, {'state': 'started', 'applied': True}],
+        ])
+        self.assertEqual(again, [])
+        self.assertEqual(unavailable, [
+            ['setModel', MODEL],
+            ['notify', "Handoff: anthropic/claude-haiku-5-5 is unavailable; keeping this session's model", 'error'],
+            ['appendEntry', TYPE, {'state': 'started', 'applied': False}],
+        ])
+
+    def test_parse_launch_reads_the_handoff_skill_line(self):
+        plan_example = ("cd '/Users/u/git/y' && pi --provider anthropic --model claude-haiku-5-5 --thinking xhigh "
+                        "'@/Users/u/git/y/.git/agent-handoff-y-feat.md' 'Reprends depuis le récap d'\\''hier.'")
+        results = self.run_steps(
+            {'call': 'parseLaunch', 'text': plan_example},
+            {'call': 'parseLaunch', 'text': "`cd '/x y' && pi --model openai-codex/gpt-6.2-sol '@/r.md' 'go'`"},
+            {'call': 'parseLaunch', 'text': f"cd '/x' && claude --model m '@/r.md' 'go'"},
+            {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m --thinking turbo '@/r.md' 'go'"},
+            {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m '/r/recap.md' 'go'"},
+            {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m 'r.md' 'go'"},
+            {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m '/r/notes.txt' 'go'"})
+        launch, wrapped, claude, bad_thinking, bare, relative, not_markdown = results
+        self.assertEqual({k: launch[k] for k in ('dir', 'provider', 'model', 'thinking', 'recapPath', 'instruction')}, {
+            'dir': '/Users/u/git/y', 'provider': 'anthropic', 'model': 'claude-haiku-5-5', 'thinking': 'xhigh',
+            'recapPath': '/Users/u/git/y/.git/agent-handoff-y-feat.md', 'instruction': INSTRUCTION})
+        self.assertEqual({k: wrapped[k] for k in ('dir', 'provider', 'model', 'instruction')}, {
+            'dir': '/x y', 'provider': 'openai-codex', 'model': 'gpt-6.2-sol', 'instruction': 'go'})
+        self.assertNotIn('thinking', wrapped)
+        self.assertIsNone(claude)
+        self.assertIsNone(bad_thinking)
+        # The model may drop the @ the launch template puts before the recap path.
+        self.assertEqual((bare['recapPath'], bare['instruction']), ('/r/recap.md', 'go'))
+        self.assertIsNone(relative)
+        self.assertIsNone(not_markdown)
+
+    def test_switch_with_a_bare_recap_path_opens_the_target(self):
+        recap = self.launch_recap(self.other).replace(shq('@' + str(self.recap)), shq(str(self.recap)))
+        _, _, switch = self.handoff(recap)
+        self.assertIn('switchSession', [call[0] for call in switch])
+
+
+class PiHandoffGeneratorTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='pi handoff generator ')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.source = self.root / 'source'
+        (self.source / 'scripts').mkdir(parents=True)
+        (self.source / pi_extension.SCRIPT).write_text('#!/bin/sh\n')
+        (self.source / pi_extension.NOTICE).write_text('Notice.\n')
+        (self.source / 'references').mkdir()
+        self.settings = self.source / 'references/handoff-offer.json'
+        self.settings.write_text(OFFER_SETTINGS)
+        self.pi_home = self.root / 'pi'
+        (self.pi_home / 'extensions').mkdir(parents=True)
+
+    def test_prepare_manages_both_extensions(self):
+        changes = pi_extension.prepare(self.pi_home, self.source)
+        self.assertEqual([path.name for path, _, _ in changes], [pi_extension.NAME, pi_extension.HANDOFF_NAME])
+        self.assertTrue(all(before is None for _, before, _ in changes))
+
+    def test_thresholds_come_from_the_offer_settings(self):
+        self.settings.write_text('{"handoffOfferContextTokens": 1234, "handoffAutoContextTokens": 5678, '
+                                 '"handoffOfferTimeoutSeconds": 7, "heavyModels": ["opus"]}')
+        text = pi_extension.render_handoff(self.source)
+        for line in ('const THRESHOLD = 1234;', 'const AUTO_THRESHOLD = 5678;', 'const OFFER_TIMEOUT_MS = 7000;'):
+            self.assertIn(line, text)
+
+    def test_invalid_automatic_threshold_or_timeout_fails_fast(self):
+        for extra in ('"handoffAutoContextTokens": 77000, "handoffOfferTimeoutSeconds": 1',
+                      '"handoffOfferTimeoutSeconds": 1',
+                      '"handoffAutoContextTokens": 130000, "handoffOfferTimeoutSeconds": 0',
+                      '"handoffAutoContextTokens": 130000'):
+            with self.subTest(extra):
+                self.settings.write_text(f'{{"handoffOfferContextTokens": 77000, {extra}, "heavyModels": ["opus"]}}')
+                with self.assertRaises(ValueError):
+                    pi_extension.render_handoff(self.source)
+
+    def test_handoff_models_table_comes_from_the_source_that_ships_it(self):
+        private = self.root / 'private'
+        (private / 'instructions').mkdir(parents=True)
+        (private / 'instructions/global.md').write_text(HANDOFF_TABLE)
+        text = pi_extension.render_handoff(self.source, [self.source, private])
+        self.assertIn('"implement": {"model": "haiku", "effort": "xhigh"}', text)
+        self.assertIn('const EXECUTION_MODELS: Record<string, string[]> = {"claude": ["haiku"], "codex": ["gpt-6.1-terra"]};',
+                      text)
+        self.assertIn('= null;', pi_extension.render_handoff(self.source))
+        (self.source / 'instructions').mkdir()
+        (self.source / 'instructions/global.md').write_text(HANDOFF_TABLE)
+        with self.assertRaisesRegex(ValueError, 'Exactly one source'):
+            pi_extension.render_handoff(self.source, [self.source, private])
+
+    def test_missing_offer_settings_fail_fast(self):
+        self.settings.unlink()
+        with self.assertRaisesRegex(ValueError, 'Missing handoff offer settings'):
+            pi_extension.prepare(self.pi_home, self.source)
+
+    def test_unmanaged_handoff_file_is_not_overwritten(self):
+        (self.pi_home / 'extensions' / pi_extension.HANDOFF_NAME).write_text('user code\n')
+        with self.assertRaisesRegex(ValueError, 'not managed'):
+            pi_extension.prepare(self.pi_home, self.source)
+
+    def test_up_to_date_files_need_no_change(self):
+        (self.pi_home / 'extensions' / pi_extension.NAME).write_text(pi_extension.render(self.source))
+        (self.pi_home / 'extensions' / pi_extension.HANDOFF_NAME).write_text(pi_extension.render_handoff(self.source))
+        self.assertEqual(pi_extension.prepare(self.pi_home, self.source), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

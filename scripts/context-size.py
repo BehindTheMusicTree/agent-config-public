@@ -30,6 +30,20 @@ def load_settings(root=ROOT):
     return threshold, heavy
 
 
+def load_pi_settings(root=ROOT):
+    """Return (offer threshold, automatic handoff threshold, mid-run offer timeout in seconds) for Pi."""
+    threshold, _ = load_settings(root)
+    data = json.loads((root / 'references/handoff-offer.json').read_text())
+    auto = data.get('handoffAutoContextTokens')
+    if not isinstance(auto, int) or isinstance(auto, bool) or auto <= threshold:
+        raise ValueError('references/handoff-offer.json: handoffAutoContextTokens must be an integer above '
+                         'handoffOfferContextTokens')
+    timeout = data.get('handoffOfferTimeoutSeconds')
+    if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0:
+        raise ValueError('references/handoff-offer.json: handoffOfferTimeoutSeconds must be a positive integer')
+    return threshold, auto, timeout
+
+
 def find_transcript(pattern):
     matches = sorted(glob.glob(pattern), key=os.path.getmtime)
     if not matches:

@@ -22,10 +22,13 @@ class PrContextCheckpointTests(unittest.TestCase):
         for client in ('pi', 'kiro'):
             self.assertIn(f'Handoff runtime: `{client}`', runtime)
         self.assertIn('inherited environment', runtime)
+        self.assertIn('--client pi` in Pi', first)
+        # In Pi the handoff extension owns the context thresholds, so the second checkpoint skips it.
+        self.assertIn('in Pi (the agent-config handoff extension offers the handoff)', second)
+        self.assertNotIn('--client pi', second)
         for checkpoint in (first, second):
             with self.subTest(checkpoint=checkpoint.splitlines()[0]):
-                self.assertIn('--client pi` in Pi', checkpoint)
-                self.assertIn('--client codex` in Codex', checkpoint)
+                self.assertIn('--client codex`', checkpoint)
                 self.assertIn('in Kiro (no verified per-call input token count)', checkpoint)
                 self.assertNotIn('--client kiro', checkpoint)
                 self.assertIn('running as a subagent', checkpoint)
@@ -37,13 +40,17 @@ class PrContextCheckpointTests(unittest.TestCase):
         self.assertIn('Only `action: offer_handoff` applies', second)
         self.assertNotIn('offer_model_switch', second)
 
-    def test_pi_switch_uses_the_current_provider_and_needs_confirmation(self):
+    def test_pi_switches_with_the_phase_model_tool_and_codex_asks(self):
         _, first, _ = checkpoints(SKILL)
-        for text in ('pr-bump-release', 'pi --list-models', 'restricted to that provider',
-                     '`/model <provider>/<model-id>`', '`/thinking <level>`',
-                     'Wait for the user to confirm the switch'):
+        handoff, switch = (line for line in first.splitlines()
+                           if line.startswith(('- `offer_handoff`', '- `offer_model_switch`')))
+        self.assertIn('in Pi, act as on `offer_model_switch`', handoff)
+        for text in ('pr-bump-release', 'call the `agent_config_use_phase_model` tool with phase `pr-bump-release` '
+                     'without asking', 'continue on the current model', 'ask whether to switch',
+                     'wait for the user to confirm it'):
             with self.subTest(text=text):
-                self.assertIn(text, first)
+                self.assertIn(text, switch)
+        self.assertNotIn('pi --list-models', first)
 
     def test_claude_stays_on_its_own_collector(self):
         _, first, second = checkpoints(COMMAND)

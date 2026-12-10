@@ -32,7 +32,7 @@ class LocalReleaseTests(unittest.TestCase):
         self.git('init', '-q')
         self.git('config', 'user.name', 'Test')
         self.git('config', 'user.email', 'test@example.invalid')
-        for directory in ('instructions', 'adapters', 'settings'):
+        for directory in ('instructions', 'adapters', 'settings', 'references'):
             shutil.copytree(ROOT / directory, self.repo / directory)
         (self.repo / 'scripts').mkdir()
         shutil.copy(ROOT / 'scripts/graphify-fresh.sh', self.repo / 'scripts/graphify-fresh.sh')
@@ -146,6 +146,33 @@ class LocalReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'not managed by agent-config'):
             sync.pi_extension.prepare(pi, self.repo)
         self.assertEqual(extension.read_text(), '// mine\n')
+
+    def test_handoff_extension_is_installed_checked_and_rolled_back(self):
+        pi = self.base / 'pi'
+        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+        handoff = pi / 'extensions' / sync.pi_extension.HANDOFF_NAME
+        self.assertEqual(handoff.read_text().split('\n', 1)[0], sync.pi_extension.HANDOFF_MARKER)
+        self.assertIn('const THRESHOLD = 77000;', handoff.read_text())
+        self.assertEqual(sync.pi_drift_source(source, pi), [])
+        handoff.unlink()
+        self.assertEqual(sync.pi_drift_source(source, pi), [handoff])
+        sync.instructions.apply(sync.pi_extension.prepare(pi, source))
+        self.assertEqual(sync.pi_drift_source(source, pi), [])
+        failed = self.base / 'failed-pi'
+        self.plugin.side_effect = RuntimeError('plugin failed')
+        with self.assertRaisesRegex(RuntimeError, 'local skills and instructions restored'):
+            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=failed)
+        self.assertFalse((failed / 'extensions' / sync.pi_extension.HANDOFF_NAME).exists())
+        self.assertFalse((failed / 'extensions' / sync.pi_extension.NAME).exists())
+
+    def test_unmanaged_handoff_extension_is_never_overwritten(self):
+        pi = self.base / 'pi'
+        handoff = pi / 'extensions' / sync.pi_extension.HANDOFF_NAME
+        handoff.parent.mkdir(parents=True)
+        handoff.write_text('// mine\n')
+        with self.assertRaisesRegex(ValueError, 'not managed by agent-config'):
+            sync.pi_extension.prepare(pi, self.repo)
+        self.assertEqual(handoff.read_text(), '// mine\n')
 
     def test_instruction_outputs_are_limited_to_their_agent(self):
         outputs = sync.instructions.render(self.repo, 'kiro')
