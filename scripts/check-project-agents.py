@@ -65,8 +65,14 @@ def check(root):
     elif claude.read_text().strip() != '@AGENTS.md':
         errors.append('CLAUDE.md must contain only @AGENTS.md')
 
+    try:
+        project_rules.reject_symlinked_directories(root)
+    except ValueError as exc:
+        errors.append(str(exc))
+        return errors
     scopes = root / '.agents' / 'scopes.json'
-    if scopes.exists():
+    # exists() is false for a dangling symlink, which must still be refused
+    if scopes.is_symlink() or scopes.exists():
         try:
             entries = project_rules.load_scopes(root)
             routing = agents.read_text() if agents.is_file() else ''
@@ -77,7 +83,9 @@ def check(root):
                            for line in routing.splitlines()):
                     errors.append(f'{name}: AGENTS.md must reference source and scope paths')
                 adapter = project_rules.adapter_path(root, name)
-                if not adapter.is_file() or adapter.read_text() != project_rules.expected_rule(root, entry):
+                if adapter.is_symlink():
+                    errors.append(f'{name}: Claude scoped rule must be a regular file')
+                elif not adapter.is_file() or adapter.read_text() != project_rules.expected_rule(root, entry):
                     errors.append(f'{name}: Claude scoped rule differs from source')
             for adapter in project_rules.orphan_adapters(root, entries):
                 errors.append(f'{adapter.name}: Claude scoped rule has no source')

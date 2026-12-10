@@ -40,3 +40,10 @@ def adapter_path(root, name):
 def orphan_adapters(root, scopes):
     """Adapters in `.claude/rules` whose stem is not a scope."""
     return sorted(p for p in (root / '.claude' / 'rules').glob('*.md') if p.stem not in scopes)
+
+
+def reject_symlinked_directories(root):
+    """Raise ValueError when an adapter directory on the scoped-rule path is a symlink."""
+    for directory in (root / '.agents', root / '.claude', root / '.claude' / 'rules'):
+        if directory.is_symlink():
+            raise ValueError(f'Project adapter directories must not be symlinks: {directory}')

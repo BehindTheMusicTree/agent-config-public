@@ -11,9 +11,7 @@ _spec.loader.exec_module(project_rules)
 
 
 def render(root, apply):
-    directory = root / '.claude' / 'rules'
-    if any(path.is_symlink() for path in (root / '.agents', root / '.claude', directory)):
-        raise ValueError('Project adapter directories must not be symlinks')
+    project_rules.reject_symlinked_directories(root)
     scopes = project_rules.load_scopes(root)
     orphans = project_rules.orphan_adapters(root, scopes)
     if orphans:

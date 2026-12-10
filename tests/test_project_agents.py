@@ -118,6 +118,60 @@ class ProjectAdapterTests(unittest.TestCase):
             adapter.write_text('stale')
             self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
 
+    def add_instructions(self, root):
+        (root / 'AGENTS.md').write_text('Read .agents/rules/python.md for **/*.py\n')
+        (root / 'CLAUDE.md').write_text('@AGENTS.md\n')
+
+    def test_symlinked_adapter_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.make_scoped_root(directory)
+            self.add_instructions(root)
+            copy = root / 'adapter-copy.md'
+            copy.write_text('---\npaths:\n  - "**/*.py"\n---\n\nfirst\n')
+            (root / '.claude/rules').mkdir(parents=True)
+            (root / '.claude/rules/python.md').symlink_to(copy)
+            render = self.run_render(root)
+            self.assertEqual(render.returncode, 1)
+            self.assertIn('Invalid output', render.stderr)
+            result = self.run_check(root)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, 'python: Claude scoped rule must be a regular file\n')
+
+    def test_symlinked_adapter_directory_is_refused(self):
+        for name in ('.agents', '.claude', '.claude/rules'):
+            with self.subTest(directory=name), tempfile.TemporaryDirectory() as directory:
+                root = self.make_scoped_root(directory)
+                self.add_instructions(root)
+                (root / '.claude/rules').mkdir(parents=True)
+                (root / '.claude/rules/python.md').write_text('---\npaths:\n  - "**/*.py"\n---\n\nfirst\n')
+                moved = Path(directory) / 'moved'
+                (root / name).rename(moved)
+                (root / name).symlink_to(moved, target_is_directory=True)
+                render = self.run_render(root)
+                self.assertEqual(render.returncode, 1)
+                self.assertIn('Project adapter directories must not be symlinks', render.stderr)
+                result = self.run_check(root)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('Project adapter directories must not be symlinks', result.stderr)
+
+    def test_dangling_scope_file_is_refused(self):
+        for with_adapter in (False, True):
+            with self.subTest(with_adapter=with_adapter), tempfile.TemporaryDirectory() as directory:
+                root = self.make_scoped_root(directory)
+                self.add_instructions(root)
+                scopes = root / '.agents/scopes.json'
+                scopes.unlink()
+                scopes.symlink_to(root / 'missing.json')
+                if with_adapter:
+                    (root / '.claude/rules').mkdir(parents=True)
+                    (root / '.claude/rules/python.md').write_text('stale\n')
+                render = self.run_render(root)
+                self.assertEqual(render.returncode, 1)
+                self.assertIn('Scope file must be a regular file', render.stderr)
+                result = self.run_check(root)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, 'invalid scopes: Scope file must be a regular file\n')
+
     def test_skill_roots_cannot_be_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
