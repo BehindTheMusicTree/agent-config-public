@@ -84,7 +84,8 @@ class PiExtensionTests(unittest.TestCase):
         (self.source / 'scripts').mkdir(parents=True)
         shutil.copy(ROOT / pi_extension.NOTICE, self.source / pi_extension.NOTICE)
         stub = self.source / pi_extension.SCRIPT
-        stub.write_text(f'#!/bin/sh\nlog="{self.root}/refresh.$$"\necho "$@" >"$log"\ncat >>"$log"\n')
+        # Written under another name and renamed, so a poll never reads a partly written record.
+        stub.write_text(f'#!/bin/sh\ntmp="{self.root}/tmp.$$"\n{{ echo "$@"; cat; }} >"$tmp"\nmv "$tmp" "{self.root}/refresh.$$"\n')
         stub.chmod(0o755)
         self.extension = self.root / 'extension.ts'
         self.extension.write_text(pi_extension.render(self.source))
@@ -126,7 +127,7 @@ class PiExtensionTests(unittest.TestCase):
     def test_session_that_already_ran_graphify_is_not_nudged(self):
         results = self.run_steps(self.search(f'cd "{self.repo}" && graphify query "x"'), self.search('rg foo', cwd=self.repo))
         self.assertEqual(results, [None, None])
-        # Quoted text that merely mentions graphify does not count as using it.
+        # A quote directly before graphify does not count as using it.
         self.nudge(self.run_steps(self.search('rg "graphify query" src', cwd=self.repo))[0])
 
     def test_non_search_errors_and_repositories_without_graph_are_not_nudged(self):

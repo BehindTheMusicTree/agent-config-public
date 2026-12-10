@@ -81,7 +81,7 @@ function repoWithGraph(path: string): string | null {
 
 function absolute(path: string, cwd: string): string {
   const home = homedir();
-  const expanded = path.replace(/^(~|\\$HOME|\\$\\{HOME\\})(?=\\/|$)/, home);
+  const expanded = path.replace(/^(~|\\$HOME|\\$\\{HOME\\})(?=\\/|$)/, () => home);
   return resolve(cwd, expanded);
 }
 
