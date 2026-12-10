@@ -101,12 +101,6 @@ class PiExtensionTests(unittest.TestCase):
     def search(self, command, cwd=None, **extra):
         return {'event': 'tool', 'tool': 'bash', 'cwd': str(cwd or self.root), 'input': {'command': command}, **extra}
 
-    def nudge(self, result):
-        self.assertIsNotNone(result)
-        self.assertEqual(result['content'][0], {'type': 'text', 'text': 'output'})
-        self.assertEqual(result['structuredContent'], {'k': 1})
-        return result['content'][1]['text']
-
     def test_system_section_only_in_a_repository_with_a_graph(self):
         with_graph, without_graph, stale = self.run_steps(
             {'event': 'before_agent_start', 'cwd': str(self.repo / 'src')},
@@ -114,51 +108,19 @@ class PiExtensionTests(unittest.TestCase):
             {'event': 'before_agent_start', 'cwd': str(self.plain), 'sections': {'graphify': 'old', 'other': 'x'}})
         self.assertIn(f'The repository at {self.repo} has a graphify knowledge graph', with_graph['graphify'])
         self.assertIn("graphify query '<specific question>' --budget 800", with_graph['graphify'])
+        self.assertIn('planning, diagnosing or reviewing', with_graph['graphify'])
+        self.assertIn('reflects the local checkout', with_graph['graphify'])
         self.assertEqual(without_graph, {})
         self.assertEqual(stale, {'other': 'x'})
 
-    def test_first_search_in_a_graph_repository_is_nudged_once(self):
-        first, second = self.run_steps(self.search(f'cd "{self.repo}" && rg foo src'), self.search(f"cd '{self.repo}'; rg bar"))
-        text = self.nudge(first)
-        self.assertIn(f'[agent-config graphify] Note from the agent-config Pi extension, not from the command output: {self.repo} has a graphify knowledge graph', text)
-        self.assertIn('rg/Read for function bodies', text)
-        self.assertIsNone(second)
-
-    def test_session_that_already_ran_graphify_is_not_nudged(self):
-        results = self.run_steps(self.search(f'cd "{self.repo}" && graphify query "x"'), self.search('rg foo', cwd=self.repo))
-        self.assertEqual(results, [None, None])
-        # A quote directly before graphify does not count as using it.
-        self.nudge(self.run_steps(self.search('rg "graphify query" src', cwd=self.repo))[0])
-
-    def test_non_search_errors_and_repositories_without_graph_are_not_nudged(self):
+    def test_search_results_are_not_annotated(self):
         results = self.run_steps(
-            self.search('ls src', cwd=self.repo),
-            self.search('git log --oneline', cwd=self.repo),
-            self.search('rg foo', cwd=self.repo, isError=True),
-            self.search('rg foo', cwd=self.plain),
-            {'event': 'tool', 'tool': 'read', 'cwd': str(self.repo), 'input': {'path': 'src/a.py'}},
-            {'event': 'tool', 'tool': 'grep', 'cwd': str(self.root), 'input': {'pattern': 'x', 'path': 'repo/src'}})
-        self.assertEqual(results[:5], [None] * 5)
-        self.assertIn(str(self.repo), self.nudge(results[5]))
-
-    def test_piped_grep_and_find_tool_count_as_searches(self):
-        piped, = self.run_steps(self.search('git log | grep fix', cwd=self.repo))
-        self.nudge(piped)
-        found, = self.run_steps({'event': 'tool', 'tool': 'find', 'cwd': str(self.repo), 'input': {'pattern': '*.py'}})
-        self.nudge(found)
-
-    def test_resumed_session_state_is_rebuilt_from_its_branch(self):
-        nudged = [{'type': 'message', 'message': {'role': 'toolResult', 'content': [
-            {'type': 'text', 'text': 'out\n[agent-config graphify] earlier'}]}}]
-        used = [{'type': 'message', 'message': {'role': 'assistant', 'content': [
-            {'type': 'toolCall', 'name': 'bash', 'arguments': {'command': 'graphify explain x'}}]}}]
-        for branch in (nudged, used):
-            results = self.run_steps({'event': 'session_start', 'cwd': str(self.repo), 'branch': branch},
-                                     self.search('rg foo', cwd=self.repo))
-            self.assertEqual(results, [None, None])
-        _, fresh = self.run_steps({'event': 'session_start', 'cwd': str(self.repo), 'branch': []},
-                                  self.search('rg foo', cwd=self.repo))
-        self.nudge(fresh)
+            {'event': 'session_start', 'cwd': str(self.repo)},
+            self.search(f'cd "{self.repo}" && rg foo src'),
+            self.search('git log | grep fix', cwd=self.repo),
+            {'event': 'tool', 'tool': 'grep', 'cwd': str(self.repo), 'input': {'pattern': 'x', 'path': 'src'}},
+            {'event': 'tool', 'tool': 'find', 'cwd': str(self.repo), 'input': {'pattern': '*.py'}})
+        self.assertEqual(results, [None] * 5)
 
     def test_tool_calls_are_forwarded_to_the_refresh_script(self):
         self.run_steps({'event': 'tool', 'tool': 'read', 'cwd': '/work', 'input': {'path': 'a/b.py'}},
