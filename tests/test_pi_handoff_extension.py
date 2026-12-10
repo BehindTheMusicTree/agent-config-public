@@ -414,6 +414,22 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertEqual(other, [['toolError', 'provider google has no Handoff models column']])
         self.assertEqual(no_auth[-1], ['toolError', 'anthropic/claude-haiku-5-5 has no configured authentication'])
 
+    def test_phase_model_tool_prefers_the_latest_version_and_its_alias_over_snapshots(self):
+        tool = 'agent_config_use_phase_model'
+        for models, expected in (
+            (['anthropic/claude-haiku-4-20250514', 'anthropic/claude-haiku-4-5', 'anthropic/claude-opus-5-5'],
+             'anthropic/claude-haiku-4-5'),
+            (['anthropic/claude-haiku-4-20250514', 'anthropic/claude-haiku-4', 'anthropic/claude-opus-5-5'],
+             'anthropic/claude-haiku-4'),
+        ):
+            with self.subTest(expected=expected):
+                result, = self.run_steps({'tool': tool, 'params': {'phase': 'implement'}, 'models': models})
+                self.assertEqual(result[0], ['setModel', expected])
+        ambiguous, = self.run_steps({'tool': tool, 'params': {'phase': 'implement'}, 'models': [
+            'anthropic/claude-haiku-4-20250514', 'anthropic/claude-haiku-4-20250601', 'anthropic/claude-opus-5-5']})
+        self.assertEqual(ambiguous[0][0], 'toolError')
+        self.assertIn('ambiguous', ambiguous[0][1])
+
     def test_switch_to_another_directory_opens_the_session_there(self):
         start, settled, switch = self.handoff(self.launch_recap(self.other))
         self.assertEqual(start[-1], ['sendUserMessage', '/skill:handoff pi', {'expandPromptTemplates': True}])

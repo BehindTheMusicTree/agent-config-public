@@ -350,7 +350,9 @@ function isExecutionModel(model: ModelRef | undefined): boolean {
   return !!model && !!column && (EXECUTION_MODELS[column] ?? []).some((name) => namesModel(name, model.id));
 }
 
-const versionOf = (id: string): number[] => (id.match(/[0-9]+/g) ?? []).map(Number);
+// The version numbers of a model ID, without a date stamp (8 digits) that marks a dated snapshot.
+const versionOf = (id: string): number[] => (id.match(/[0-9]+/g) ?? []).filter((n) => n.length < 8).map(Number);
+const isSnapshot = (id: string): boolean => /(^|-)[0-9]{8,}($|-)/.test(id);
 
 // Resolves a cell model to a Pi model ID of the provider: an exact ID as is; a Claude tier to the current model when
 // it is in that tier, otherwise to the latest available model of the tier, preferring an alias to a dated snapshot.
@@ -366,7 +368,7 @@ export function resolveModel(cellModel: string, provider: string, current: Model
   };
   const best = candidates.reduce((top, m) => (compare(key(m.id), key(top)) > 0 ? m.id : top), candidates[0].id);
   const latest = candidates.filter((m) => compare(key(m.id), key(best)) === 0).map((m) => m.id);
-  const aliases = latest.filter((id) => versionOf(id).length <= 2);
+  const aliases = latest.filter((id) => !isSnapshot(id));
   if (latest.length === 1) return latest[0];
   if (aliases.length === 1) return aliases[0];
   throw new Error(`the ${cellModel} tier is ambiguous among ${latest.join(", ")}`);
