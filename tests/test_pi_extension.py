@@ -139,6 +139,8 @@ class PiExtensionTests(unittest.TestCase):
         self.run_steps({'event': 'tool', 'tool': 'read', 'cwd': str(self.repo), 'input': {'path': 'src/b.py'}},
                        {'event': 'tool', 'tool': 'bash', 'cwd': str(self.plain), 'input': {'command': 'ls'}},
                        {'event': 'tool', 'tool': 'write', 'cwd': str(self.repo), 'input': {'path': 'src/c.py'}},
+                       {'event': 'tool', 'tool': 'edit', 'cwd': str(self.root), 'input': {'path': 'x.txt'}},
+                       {'event': 'tool', 'tool': 'edit', 'cwd': str(self.repo), 'input': {}},
                        {'event': 'tool', 'tool': 'bash', 'cwd': str(self.root), 'input': {'command': 'ls'}})
         self.assertEqual(self.refreshes(2), sorted([
             ['--client pi', json.dumps({'cwd': str(self.repo), 'tool_name': 'Read', 'tool_input': {'file_path': 'src/b.py'}}, separators=(',', ':'))],
@@ -146,6 +148,8 @@ class PiExtensionTests(unittest.TestCase):
         ]))
 
     def test_refresh_is_throttled_per_repository_and_reopened_by_edits(self):
+        link = self.root / 'link'
+        link.symlink_to(self.repo)
         self.run_steps(
             {'event': 'tool', 'tool': 'read', 'cwd': str(self.repo), 'input': {'path': 'src/a.py'}, 'now': 0},
             {'event': 'tool', 'tool': 'grep', 'cwd': str(self.repo), 'input': {'pattern': 'x', 'path': 'src'}, 'now': 1000},
@@ -153,7 +157,8 @@ class PiExtensionTests(unittest.TestCase):
             {'event': 'tool', 'tool': 'edit', 'cwd': str(self.repo), 'input': {'path': 'src/a.py'}, 'now': 2000},
             {'event': 'tool', 'tool': 'read', 'cwd': str(self.repo), 'input': {'path': 'src/a.py'}, 'now': 3000},
             {'event': 'tool', 'tool': 'find', 'cwd': str(self.repo), 'input': {'pattern': '*.py'}, 'now': 20000},
-            {'event': 'tool', 'tool': 'ls', 'cwd': str(self.repo), 'input': {}, 'now': 33000})
+            {'event': 'tool', 'tool': 'ls', 'cwd': str(self.repo), 'input': {}, 'now': 33000},
+            {'event': 'tool', 'tool': 'bash', 'cwd': str(link), 'input': {'command': 'ls'}, 'now': 34000})
         records = self.refreshes(4)
         self.assertEqual(sorted(json.loads(record)['tool_name'] for _, record in records),
                          ['Bash', 'Glob', 'Read', 'Read'])

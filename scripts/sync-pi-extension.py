@@ -35,7 +35,7 @@ HANDOFF_MARKER = '// Managed by agent-config: automatic handoff. Do not edit.'
 
 TEMPLATE = '''%(marker)s
 import { spawn } from "node:child_process";
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -79,7 +79,7 @@ function repoTop(path: string): string | null {
     dir = up;
   }
   for (;;) {
-    if (isPresent(join(dir, ".git"))) return dir;
+    if (isPresent(join(dir, ".git"))) return realpathSync(dir);
     const up = dirname(dir);
     if (up === dir) return null;
     dir = up;
@@ -125,13 +125,13 @@ export default function (pi: ExtensionAPI) {
       const now = Date.now();
       const last = lastRefresh.get(top);
       if (last !== undefined && now - last < REFRESH_INTERVAL_MS) return;
-      lastRefresh.set(top, now);
       const toolInput = key && path ? { [key]: path } : {};
       const child = spawn(SCRIPT, ["--client", "pi"], { detached: true, stdio: ["pipe", "ignore", "ignore"] });
       child.on("error", () => {});
       child.stdin?.on("error", () => {});
       child.stdin?.end(JSON.stringify({ cwd: ctx.cwd, tool_name: tool, tool_input: toolInput }));
       child.unref();
+      lastRefresh.set(top, now);
     } catch {}
   });
 }
