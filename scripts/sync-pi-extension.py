@@ -3,7 +3,9 @@
 
 Pi has no plugin hooks, but its extensions receive every tool call. The generated extension forwards
 read-like tool calls to scripts/graphify-fresh.sh with --client pi, so the graph is seeded and refreshed in
-the background. When the working directory's repository has a graph, it adds a graphify section with the
+the background, at most once every 30 seconds per git repository; an `edit` or `write` lifts that limit for
+the next call, and calls outside any git repository are not forwarded. When the working directory's repository
+has a graph, it adds a graphify section with the
 advice of scripts/graphify-notice.txt to the system prompt. It does not annotate tool results: Pi sessions
 set such a note aside, because most of their searches are line-level work that graphify does not replace
 (#238). It never blocks a tool call. Only the file named NAME is managed, and only while it starts with
@@ -33,8 +35,8 @@ HANDOFF_MARKER = '// Managed by agent-config: automatic handoff. Do not edit.'
 
 TEMPLATE = '''%(marker)s
 import { spawn } from "node:child_process";
-import { statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const SCRIPT = %(script)s;
@@ -47,6 +49,9 @@ const TOOLS: Record<string, [string, string | null]> = {
   find: ["Glob", "path"],
   ls: ["Glob", "path"],
 };
+// A repository is refreshed at most once per interval; an edit or write reopens it for its next call.
+const REFRESH_INTERVAL_MS = 30_000;
+const EDIT_TOOLS = new Set(["edit", "write"]);
 
 function isDir(path: string): boolean {
   try {
@@ -65,8 +70,8 @@ function isPresent(path: string): boolean {
   }
 }
 
-// Top of the git repository containing path when it has a graphify graph, else null.
-function repoWithGraph(path: string): string | null {
+// Top of the git repository containing path, or null outside any repository.
+function repoTop(path: string): string | null {
   let dir = path;
   while (!isDir(dir)) {
     const up = dirname(dir);
@@ -74,14 +79,22 @@ function repoWithGraph(path: string): string | null {
     dir = up;
   }
   for (;;) {
-    if (isPresent(join(dir, ".git"))) return isPresent(join(dir, "graphify-out", "graph.json")) ? dir : null;
+    if (isPresent(join(dir, ".git"))) return realpathSync(dir);
     const up = dirname(dir);
     if (up === dir) return null;
     dir = up;
   }
 }
 
+// Top of the git repository containing path when it has a graphify graph, else null.
+function repoWithGraph(path: string): string | null {
+  const top = repoTop(path);
+  return top && isPresent(join(top, "graphify-out", "graph.json")) ? top : null;
+}
+
 export default function (pi: ExtensionAPI) {
+  const lastRefresh = new Map<string, number>();
+
   pi.on("before_agent_start", (event, ctx) => {
     const sections = event.systemPromptOptions.sections;
     try {
@@ -96,16 +109,29 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("tool_call", (event, ctx) => {
     const input = event.input as { path?: unknown };
-    const mapped = TOOLS[event.toolName];
-    if (!mapped) return;
-    const [tool, key] = mapped;
-    const toolInput = key && typeof input.path === "string" ? { [key]: input.path } : {};
+    const path = typeof input.path === "string" && input.path ? input.path : null;
     try {
+      if (EDIT_TOOLS.has(event.toolName)) {
+        const top = path ? repoTop(resolve(ctx.cwd, path)) : null;
+        if (top) lastRefresh.delete(top);
+        return;
+      }
+      const mapped = TOOLS[event.toolName];
+      if (!mapped) return;
+      const [tool, key] = mapped;
+      // Same target as graphify-fresh.sh: the tool's path when it has one, else the working directory.
+      const top = repoTop(key && path ? resolve(ctx.cwd, path) : ctx.cwd);
+      if (!top) return;
+      const now = Date.now();
+      const last = lastRefresh.get(top);
+      if (last !== undefined && now - last < REFRESH_INTERVAL_MS) return;
+      const toolInput = key && path ? { [key]: path } : {};
       const child = spawn(SCRIPT, ["--client", "pi"], { detached: true, stdio: ["pipe", "ignore", "ignore"] });
       child.on("error", () => {});
       child.stdin?.on("error", () => {});
       child.stdin?.end(JSON.stringify({ cwd: ctx.cwd, tool_name: tool, tool_input: toolInput }));
       child.unref();
+      lastRefresh.set(top, now);
     } catch {}
   });
 }

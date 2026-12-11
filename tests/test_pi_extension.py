@@ -29,6 +29,7 @@ const emit = async (name, event, ctx) => {
 };
 const out = [];
 for (const step of steps) {
+  if (step.now !== undefined) Date.now = () => step.now;
   const ctx = { cwd: step.cwd, sessionManager: { getBranch: () => step.branch ?? [] } };
   if (step.event === "before_agent_start") {
     const sections = step.sections ?? {};
@@ -122,20 +123,47 @@ class PiExtensionTests(unittest.TestCase):
             {'event': 'tool', 'tool': 'find', 'cwd': str(self.repo), 'input': {'pattern': '*.py'}})
         self.assertEqual(results, [None] * 5)
 
-    def test_tool_calls_are_forwarded_to_the_refresh_script(self):
-        self.run_steps({'event': 'tool', 'tool': 'read', 'cwd': '/work', 'input': {'path': 'a/b.py'}},
-                       {'event': 'tool', 'tool': 'bash', 'cwd': '/work', 'input': {'command': 'ls'}},
-                       {'event': 'tool', 'tool': 'write', 'cwd': '/work', 'input': {'path': 'x'}})
-        # The refresh scripts are detached, so their output is polled rather than read once.
+    def refreshes(self, expected):
+        """Wait for the detached refresh scripts to record their input; return the records, sorted."""
+        # The scripts are detached, so their output is polled rather than read once.
         for _ in range(100):
-            if len(list(self.root.glob('refresh.*'))) == 2:
+            if len(list(self.root.glob('refresh.*'))) >= expected:
                 break
             time.sleep(0.05)
-        received = sorted(path.read_text().split('\n', 1) for path in self.root.glob('refresh.*'))
-        self.assertEqual(received, sorted([
-            ['--client pi', json.dumps({'cwd': '/work', 'tool_name': 'Read', 'tool_input': {'file_path': 'a/b.py'}}, separators=(',', ':'))],
-            ['--client pi', json.dumps({'cwd': '/work', 'tool_name': 'Bash', 'tool_input': {}}, separators=(',', ':'))],
+        time.sleep(0.3)
+        paths = list(self.root.glob('refresh.*'))
+        self.assertEqual(len(paths), expected)
+        return sorted(path.read_text().split('\n', 1) for path in paths)
+
+    def test_tool_calls_are_forwarded_to_the_refresh_script(self):
+        self.run_steps({'event': 'tool', 'tool': 'read', 'cwd': str(self.repo), 'input': {'path': 'src/b.py'}},
+                       {'event': 'tool', 'tool': 'bash', 'cwd': str(self.plain), 'input': {'command': 'ls'}},
+                       {'event': 'tool', 'tool': 'write', 'cwd': str(self.repo), 'input': {'path': 'src/c.py'}},
+                       {'event': 'tool', 'tool': 'edit', 'cwd': str(self.root), 'input': {'path': 'x.txt'}},
+                       {'event': 'tool', 'tool': 'edit', 'cwd': str(self.repo), 'input': {}},
+                       {'event': 'tool', 'tool': 'bash', 'cwd': str(self.root), 'input': {'command': 'ls'}})
+        self.assertEqual(self.refreshes(2), sorted([
+            ['--client pi', json.dumps({'cwd': str(self.repo), 'tool_name': 'Read', 'tool_input': {'file_path': 'src/b.py'}}, separators=(',', ':'))],
+            ['--client pi', json.dumps({'cwd': str(self.plain), 'tool_name': 'Bash', 'tool_input': {}}, separators=(',', ':'))],
         ]))
+
+    def test_refresh_is_throttled_per_repository_and_reopened_by_edits(self):
+        link = self.root / 'link'
+        link.symlink_to(self.repo)
+        self.run_steps(
+            {'event': 'tool', 'tool': 'read', 'cwd': str(self.repo), 'input': {'path': 'src/a.py'}, 'now': 0},
+            {'event': 'tool', 'tool': 'grep', 'cwd': str(self.repo), 'input': {'pattern': 'x', 'path': 'src'}, 'now': 1000},
+            {'event': 'tool', 'tool': 'bash', 'cwd': str(self.plain), 'input': {'command': 'ls'}, 'now': 1000},
+            {'event': 'tool', 'tool': 'edit', 'cwd': str(self.repo), 'input': {}, 'now': 1500},
+            {'event': 'tool', 'tool': 'read', 'cwd': str(self.repo), 'input': {'path': 'src/a.py'}, 'now': 1600},
+            {'event': 'tool', 'tool': 'edit', 'cwd': str(self.repo), 'input': {'path': 'src/a.py'}, 'now': 2000},
+            {'event': 'tool', 'tool': 'read', 'cwd': str(self.repo), 'input': {'path': 'src/a.py'}, 'now': 3000},
+            {'event': 'tool', 'tool': 'find', 'cwd': str(self.repo), 'input': {'pattern': '*.py'}, 'now': 20000},
+            {'event': 'tool', 'tool': 'ls', 'cwd': str(self.repo), 'input': {}, 'now': 33000},
+            {'event': 'tool', 'tool': 'bash', 'cwd': str(link), 'input': {'command': 'ls'}, 'now': 34000})
+        records = self.refreshes(4)
+        self.assertEqual(sorted(json.loads(record)['tool_name'] for _, record in records),
+                         ['Bash', 'Glob', 'Read', 'Read'])
 
     def test_missing_notice_fails_fast(self):
         (self.source / pi_extension.NOTICE).unlink()
