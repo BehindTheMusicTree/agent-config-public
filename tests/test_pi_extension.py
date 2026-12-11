@@ -154,6 +154,8 @@ class PiExtensionTests(unittest.TestCase):
             {'event': 'tool', 'tool': 'read', 'cwd': str(self.repo), 'input': {'path': 'src/a.py'}, 'now': 0},
             {'event': 'tool', 'tool': 'grep', 'cwd': str(self.repo), 'input': {'pattern': 'x', 'path': 'src'}, 'now': 1000},
             {'event': 'tool', 'tool': 'bash', 'cwd': str(self.plain), 'input': {'command': 'ls'}, 'now': 1000},
+            {'event': 'tool', 'tool': 'edit', 'cwd': str(self.repo), 'input': {}, 'now': 1500},
+            {'event': 'tool', 'tool': 'read', 'cwd': str(self.repo), 'input': {'path': 'src/a.py'}, 'now': 1600},
             {'event': 'tool', 'tool': 'edit', 'cwd': str(self.repo), 'input': {'path': 'src/a.py'}, 'now': 2000},
             {'event': 'tool', 'tool': 'read', 'cwd': str(self.repo), 'input': {'path': 'src/a.py'}, 'now': 3000},
             {'event': 'tool', 'tool': 'find', 'cwd': str(self.repo), 'input': {'pattern': '*.py'}, 'now': 20000},
