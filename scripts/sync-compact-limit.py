@@ -9,7 +9,8 @@ reserve with Claude's /context ("Autocompact buffer") after a Claude Code upgrad
 when contextTokens > contextWindow - reserveTokens, so each managed model gets
 reserveTokens = reference window - target. Every Pi model named by the Handoff models table or by the
 review matrix must have a piContextWindows entry, otherwise it would compact at Pi's default reserve.
-Kiro only has a percentage, so with the optional kiroContextWindow the threshold is 100 * target /
+Kiro only has a percentage, and its PreCompact hook (sync-kiro-hooks.py) hands off instead of compacting, so with
+the optional kiroContextWindow the threshold is 100 * handoffKiroContextTokens (references/handoff-offer.json) /
 window (two decimals, as Kiro accepts). Without the policy file nothing is touched.
 """
 import argparse
@@ -38,6 +39,10 @@ CODEX_MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 _REVIEW_SPEC = importlib.util.spec_from_file_location('review_models', Path(__file__).resolve().parent / 'review_models.py')
 review_models = importlib.util.module_from_spec(_REVIEW_SPEC)
 _REVIEW_SPEC.loader.exec_module(review_models)
+_CONTEXT_SPEC = importlib.util.spec_from_file_location('context_size', Path(__file__).resolve().parent / 'context-size.py')
+context_size = importlib.util.module_from_spec(_CONTEXT_SPEC)
+_CONTEXT_SPEC.loader.exec_module(context_size)
+OFFER_PATH = 'references/handoff-offer.json'
 _HANDOFF_SPEC = importlib.util.spec_from_file_location('handoff_models', Path(__file__).resolve().parent / 'handoff_models.py')
 handoff_models = importlib.util.module_from_spec(_HANDOFF_SPEC)
 _HANDOFF_SPEC.loader.exec_module(handoff_models)
@@ -155,11 +160,15 @@ def load_policy(roots):
     if missing:
         raise ValueError(f'{path}: piContextWindows misses models used in Pi: {", ".join(missing)}')
     kiro_window = data.get('kiroContextWindow')
-    kiro_threshold = None
+    kiro_tokens = kiro_threshold = None
     if 'kiroContextWindow' in data:
         if not is_positive_int(kiro_window) or kiro_window <= target:
             raise ValueError(f'{path}: kiroContextWindow must be an integer larger than targetTokens')
-        kiro_threshold = (Decimal(100) * target / kiro_window).quantize(Decimal('0.01'), rounding=ROUND_HALF_EVEN)
+        offer_roots = [root for root in roots if (root / OFFER_PATH).is_file()]
+        if len(offer_roots) != 1:
+            raise ValueError(f'Exactly one source must provide {OFFER_PATH}, found {len(offer_roots)}')
+        kiro_tokens = context_size.load_kiro_settings(offer_roots[0])
+        kiro_threshold = (Decimal(100) * kiro_tokens / kiro_window).quantize(Decimal('0.01'), rounding=ROUND_HALF_EVEN)
         if not 0 < kiro_threshold < 100:
             raise ValueError(f'{path}: kiroContextWindow gives a threshold outside (0, 100): {kiro_threshold}')
     reserve_roots = [root for root in roots if (root / 'settings/compact.json').is_file()]
@@ -167,7 +176,7 @@ def load_policy(roots):
         raise ValueError(f'Exactly one source must provide settings/compact.json, found {len(reserve_roots)}')
     return {'target': target, 'claude_window': target + load_reserve(reserve_roots[0]),
             'pi_windows': dict(windows), 'align': list(align),
-            'kiro_window': kiro_window, 'kiro_threshold': kiro_threshold}
+            'kiro_window': kiro_window, 'kiro_tokens': kiro_tokens, 'kiro_threshold': kiro_threshold}
 
 
 def render_codex(text, limit, remove=None):
@@ -342,7 +351,8 @@ def main():
         changes += prepare_kiro(policy, args.kiro_home.expanduser().resolve())
     summary = (f'target {policy["target"]}: Codex {CODEX_KEY} {policy["target"]}, '
                f'Claude {CLAUDE_KEY} {policy["claude_window"]}, Pi reserves = window - target'
-               + (f', Kiro {KIRO_THRESHOLD_KEY} {kiro_threshold_value(policy["kiro_threshold"])} (% of {policy["kiro_window"]})'
+               + (f', Kiro {KIRO_THRESHOLD_KEY} {kiro_threshold_value(policy["kiro_threshold"])} '
+                  f'(% of {policy["kiro_window"]}, handoff at {policy["kiro_tokens"]})'
                   if policy['kiro_threshold'] is not None else ''))
     if not changes:
         print(f'Up to date: {summary}')

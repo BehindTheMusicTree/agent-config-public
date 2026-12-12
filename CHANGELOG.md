@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.19.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.18.6...v6.19.0) (2026-12-12)
+
+
+### Features
+
+* **kiro:** hand off instead of the first automatic compaction ([#259](https://github.com/BehindTheMusicTree/agent-config-public/issues/259)) ([70abe3c](https://github.com/BehindTheMusicTree/agent-config-public/commit/70abe3cbaec03fe14769abbce61cec7144638842))
+
 ## [6.18.6](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.18.5...v6.18.6) (2026-12-11)
 
 
