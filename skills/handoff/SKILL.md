@@ -18,7 +18,7 @@ The resume directory is the absolute path of the checkout where the next session
 A new session resumes from the recap right after it is written, so take decisions, PR numbers and remaining work from this session and run no other state check. Collect the repository state in one Bash call, adding `git status --short` and `git worktree list` for the current working directory when it is not the resume directory:
 
 ```bash
-git -C <resume directory> rev-parse --path-format=absolute --git-common-dir
+printf 'store: %s/.local/share/agent-config/repos/%s\n' "$HOME" "$(git -C <resume directory> rev-parse --path-format=absolute --git-common-dir | tr -d '\n' | git hash-object --stdin | cut -c1-12)"
 git -C <resume directory> branch --show-current
 git -C <resume directory> rev-parse --short HEAD
 git -C <resume directory> status --short
@@ -76,9 +76,10 @@ Never include secret values, tokens, passwords or credentials; reference secrets
 
 ## Step 4 — Save
 
-`<name>` is the resume directory's branch; when `git branch --show-current` printed nothing, HEAD is detached and `<name>` is `detached-<short SHA>`. In both `<repo>` and `<name>`, replace every character outside `[A-Za-z0-9._-]` with `-`. Inside the common git directory printed in Step 2, the branch path is `agent-handoff-<repo>-<name>.md` and the task path is `agent-handoff-<repo>-<name>.task-<task>.md`. Several sessions can share an integration branch (`main`, `master`, `develop`, or the branch printed by `symbolic-ref` in Step 2 without its `origin/`) or a detached HEAD, so there the recap goes to the task path. On any other branch git keeps the branch in a single worktree, so the recap goes to the branch path, unless that file already holds another task's recap: then it goes to the task path, and Step 5 says so. Write it with one Bash command applying that guard, not a file-editing tool: such tools refuse to overwrite a file not read in this session, which would cost a failed call and a read of the old recap.
+`<name>` is the resume directory's branch; when `git branch --show-current` printed nothing, HEAD is detached and `<name>` is `detached-<short SHA>`. In both `<repo>` and `<name>`, replace every character outside `[A-Za-z0-9._-]` with `-`. Inside the store directory printed in Step 2 (create it with `mkdir -p` in the same Bash command, before the write), the branch path is `agent-handoff-<repo>-<name>.md` and the task path is `agent-handoff-<repo>-<name>.task-<task>.md`. Several sessions can share an integration branch (`main`, `master`, `develop`, or the branch printed by `symbolic-ref` in Step 2 without its `origin/`) or a detached HEAD, so there the recap goes to the task path. On any other branch git keeps the branch in a single worktree, so the recap goes to the branch path, unless that file already holds another task's recap: then it goes to the task path, and Step 5 says so. Write it with one Bash command applying that guard, not a file-editing tool: such tools refuse to overwrite a file not read in this session, which would cost a failed call and a read of the old recap.
 
 ```bash
+mkdir -p '<store directory>'
 f='<branch path, or task path on an integration branch or detached HEAD>'
 if [ -e "$f" ] && ! head -n 1 "$f" | grep -qE 'task: <task>[[:space:]]*$'; then f='<task path>'; fi
 while IFS= read -r l; do r=${l//__RECAP_PATH__/"$f"}; printf '%s\n' "$r"; done > "$f" <<'AGENT_HANDOFF_EOF' && echo "written: $f"
@@ -86,7 +87,7 @@ while IFS= read -r l; do r=${l//__RECAP_PATH__/"$f"}; printf '%s\n' "$r"; done >
 AGENT_HANDOFF_EOF
 ```
 
-The path after `written:` is the one Step 5 uses. A recap of the same task is overwritten; another task's recap never is. The common git dir is shared by all worktrees, so the file never shows in `git status` and survives worktree removal. `clean-repos` and the worktree reaper delete a recap once its branch is gone, and a trunk or detached-HEAD recap after 7 days, with or without a task suffix. Outside a git repository, or when the write fails, no file exists: say so and print the recap in Step 5, replacing `__RECAP_PATH__` with `(not written)`.
+The path after `written:` is the one Step 5 uses. A recap of the same task is overwritten; another task's recap never is. The store is shared by all worktrees of the repository and lives outside `.git` (clients always prompt on writes there), so the file never shows in `git status` and survives worktree removal. `clean-repos` and the worktree reaper delete a recap once its branch is gone, and a trunk or detached-HEAD recap after 7 days, with or without a task suffix. Outside a git repository, or when the write fails, no file exists: say so and print the recap in Step 5, replacing `__RECAP_PATH__` with `(not written)`.
 
 ## Step 5 — Report
 

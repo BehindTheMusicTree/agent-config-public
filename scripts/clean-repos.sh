@@ -53,8 +53,9 @@
 # A detached HEAD has no branch: protect it with its absolute path or with its
 # commit SHA (4 or more hex digits, full or abbreviated) via --exclude.
 #
-# Plans live in <git-common-dir>/agent-plans/<repo>-<branch>/ next to the
-# handoff recaps and follow the same lifecycle: the directory goes when its
+# Plans live in <store>/agent-plans/<repo>-<branch>/ next to the handoff
+# recaps (<store> = ~/.local/share/agent-config/repos/<id>, see agent_store;
+# the legacy location <git-common-dir> is still scanned) and follow the same lifecycle: the directory goes when its
 # branch is gone (--exclude and --keep-handoffs protect it as they do a recap).
 # Nothing about plans blocks or delays a worktree removal.
 #
@@ -852,8 +853,13 @@ unmerged_worktree_summary() {
 # character yields several dashes. Squeezing dashes makes both spellings agree.
 handoff_key() { printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-' | tr -s '-'; }
 
-# The handoff workflow writes one recap per branch to the common git dir as
-# agent-handoff-<repo>-<branch>[.task-<task>].md (earlier versions:
+# Per-repo agent store, outside .git (clients always prompt on writes there).
+# <id> is the first 12 hex chars of git hash-object of the absolute common dir.
+agent_store_root() { printf '%s/.local/share/agent-config/repos' "$HOME"; }
+agent_store() { printf '%s/%s' "$(agent_store_root)" "$(printf '%s' "$1" | git hash-object --stdin | cut -c1-12)"; }
+
+# The handoff workflow writes one recap per branch to the agent store (earlier
+# versions: the common git dir, still scanned) as agent-handoff-<repo>-<branch>[.task-<task>].md (earlier versions:
 # agent-handoff-<branch>.md),
 # with both names reduced to [A-Za-z0-9._-]. A recap only serves resuming its
 # branch, so it is obsolete once the branch is gone. Plan directories
@@ -864,10 +870,11 @@ handoff_key() { printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-' | tr -s '-'
 # treated as gone (scan's prediction). Prints "<path>\t<reason>" per recap to
 # remove.
 stale_handoffs() {
-  local common refs file stem full rest c b is_protected is_live is_aged is_deleting is_targeted
+  local common store d refs file stem full rest c b is_protected is_live is_aged is_deleting is_targeted
   local -a cands=()
   local -A live=() protected=() trunks=() deleting=() deleting_refs=() targeted=()
   common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+  store="$(agent_store "$common")"
   # Without the branch list every recap would look orphaned.
   refs="$(git for-each-ref --format='%(refname:lstrip=1)' refs/heads refs/remotes/origin)" \
     || { echo "repo=$name warning: cannot list branches, handoff recaps kept" >&2; return 0; }
@@ -949,8 +956,10 @@ stale_handoffs() {
     else
       printf '%s\t%s\n' "$file" branch-gone
     fi
-  done < <({ find "$common" -maxdepth 1 -type f -name 'agent-handoff-*.md' -print0 2>/dev/null
-             find "$common/agent-plans" -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null; } | sort -z)
+  done < <({ for d in "$store" "$common"; do
+               find "$d" -maxdepth 1 -type f -name 'agent-handoff-*.md' -print0 2>/dev/null || true
+               find "$d/agent-plans" -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null || true
+             done; } | sort -z)
 }
 
 # Include the primary checkout when protecting refs. Only linked worktrees
@@ -1392,6 +1401,15 @@ for repo in "$git_root"/*/; do
     done < <(stale_handoffs ${apply_deletes[@]+"${apply_deletes[@]}"})
   fi
 
+  if [[ "$mode" == apply ]]; then
+    # The marker lets the orphan pass below find the store of a deleted clone.
+    common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    if [[ -n "$common" && -d "$(agent_store "$common")" ]]; then
+      [[ "$(cat "$(agent_store "$common")/git-common-dir" 2>/dev/null)" == "$common" ]] \
+        || printf '%s\n' "$common" > "$(agent_store "$common")/git-common-dir" 2>/dev/null || true
+    fi
+  fi
+
   if [[ ${#kept_local[@]} -eq 0 && ${#kept_local_squash_verified[@]} -eq 0 \
         && ${#kept_local_squash_unverified[@]} -eq 0 && ${#kept_remote[@]} -eq 0 \
         && ${#worktree_removals[@]} -eq 0 && ${#dirty_worktrees[@]} -eq 0 \
@@ -1651,6 +1669,27 @@ for repo in "$git_root"/*/; do
     fi
   fi
 done
+
+# Stores whose recorded repository no longer exists. A store without a marker
+# is never removed.
+if ! $keep_handoffs && ! $remote_only; then
+  for marker in "$(agent_store_root)"/*/git-common-dir; do
+    [[ -f "$marker" ]] || continue
+    recorded="$(cat "$marker")"
+    [[ -n "$recorded" && ! -d "$recorded" ]] || continue
+    dir="${marker%/git-common-dir}"
+    path_excluded "$dir" && continue
+    if [[ "$mode" == "scan" ]]; then
+      echo "  stale-handoff (store of a deleted repository: removed on apply): $dir [repo-gone-on-apply]"
+    elif rm -rf -- "$dir" 2>/dev/null; then
+      echo "deleted-handoff=$dir reason=repo-gone"
+      deleted_handoffs=$((deleted_handoffs + 1))
+    else
+      echo "skip-handoff=$dir reason=remove-failed"
+      skipped=$((skipped + 1))
+    fi
+  done
+fi
 
 if [[ "$mode" == "scan" ]]; then
   echo "summary: scanned=$scanned with-candidates=$with_candidates clean=$clean errors=$errors unmerged-worktrees=$unmerged_total"

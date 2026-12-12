@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'clean-repos.sh'
 
@@ -52,6 +53,11 @@ class CleanReposTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name).resolve()
+        self.home = base / 'home'
+        self.home.mkdir()
+        patcher = unittest.mock.patch.dict(os.environ, {'HOME': str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.root = base / 'git'
         self.repo = self.root / 'repo'
         self.origin = base / 'origin.git'
@@ -1150,8 +1156,19 @@ class CleanReposTests(unittest.TestCase):
         self.assertIn('clean=0', scan)
         self.assertIn('unmerged-worktrees=1', scan)
 
-    def handoff(self, name, days_old=0):
-        path = self.repo / '.git' / f'agent-handoff-{name}.md'
+    def common_dir(self):
+        return git(self.repo, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip()
+
+    def store(self):
+        digest = subprocess.run(['git', 'hash-object', '--stdin'], input=self.common_dir(),
+                                text=True, capture_output=True, check=True).stdout.strip()[:12]
+        path = self.home / '.local' / 'share' / 'agent-config' / 'repos' / digest
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def handoff(self, name, days_old=0, legacy=False):
+        base = self.repo / '.git' if legacy else self.store()
+        path = base / f'agent-handoff-{name}.md'
         path.write_text('recap\n')
         stamp = time.time() - days_old * 86400
         os.utime(path, (stamp, stamp))
@@ -1169,8 +1186,8 @@ class CleanReposTests(unittest.TestCase):
         self.assertIn('deleted-handoffs=1', output)
         self.assertFalse(recap.exists())
 
-    def plans(self, name):
-        path = self.repo / '.git' / 'agent-plans' / name
+    def plans(self, name, legacy=False):
+        path = (self.repo / '.git' if legacy else self.store()) / 'agent-plans' / name
         (path / 'nested').mkdir(parents=True)
         (path / 'nested' / 'topic.md').write_text('plan\n')
         return path
@@ -1183,6 +1200,47 @@ class CleanReposTests(unittest.TestCase):
         self.assertIn(f'removed-worktree={path}', output)
         self.assertIn(f'deleted-handoff={plans} reason=branch-gone', output)
         self.assertFalse(plans.exists())
+
+    def test_legacy_git_dir_recap_and_plans_are_removed_with_their_branch(self):
+        self.add_worktree('feature/a', merged=True)
+        recap = self.handoff('repo-feature-a', legacy=True)
+        plans = self.plans('repo-feature-a', legacy=True)
+        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertIn(f'deleted-handoff={recap} reason=branch-gone', output)
+        self.assertIn(f'deleted-handoff={plans} reason=branch-gone', output)
+        self.assertFalse(recap.exists() or plans.exists())
+
+    def test_marker_is_written_on_apply_only(self):
+        self.handoff('repo-main')
+        marker = self.store() / 'git-common-dir'
+        self.run_script('scan', GH_OPEN_BRANCHES='')
+        self.assertFalse(marker.exists())
+        self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertEqual(marker.read_text().strip(), self.common_dir())
+
+    def orphan_store(self, marker=True):
+        orphan = self.home / '.local' / 'share' / 'agent-config' / 'repos' / 'abcdef012345'
+        (orphan / 'agent-plans' / 'gone-x').mkdir(parents=True)
+        if marker:
+            (orphan / 'git-common-dir').write_text(str(self.root / 'deleted' / '.git') + '\n')
+        return orphan
+
+    def test_store_of_a_deleted_repository_is_removed(self):
+        orphan = self.orphan_store()
+        scan = self.run_script('scan', GH_OPEN_BRANCHES='')
+        self.assertIn(f'{orphan} [repo-gone-on-apply]', scan)
+        self.assertTrue(orphan.exists())
+        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertIn(f'deleted-handoff={orphan} reason=repo-gone', output)
+        self.assertFalse(orphan.exists())
+
+    def test_store_without_marker_or_with_keep_handoffs_is_kept(self):
+        unmarked = self.orphan_store(marker=False)
+        self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertTrue(unmarked.exists())
+        (unmarked / 'git-common-dir').write_text(str(self.root / 'deleted' / '.git') + '\n')
+        self.run_script('apply', '--keep-handoffs', GH_OPEN_BRANCHES='')
+        self.assertTrue(unmarked.exists())
 
     def test_plans_of_a_branch_only_on_origin_are_kept(self):
         self.add_worktree('feature/pushed', merged=False)

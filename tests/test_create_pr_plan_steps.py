@@ -22,6 +22,7 @@ class PlanStepsCarriedPastMergeTests(unittest.TestCase):
                 text = (ROOT / adapter).read_text()
                 body = section(text, '## Step 6 — Body', '## Step 7 — Title')
                 self.assertIn('agent-plans/<repo>-<branch>/', body)
+                self.assertIn('<store>/agent-plans/', body)
                 self.assertIn('the merge does not complete', body)
                 self.assertIn('carried to an open issue after the PR is opened (Step 10)', body)
                 self.assertIn('counts as lost, unless the user waived it', body)

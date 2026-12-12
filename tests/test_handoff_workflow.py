@@ -95,6 +95,15 @@ class HandoffWorkflowTests(unittest.TestCase):
                 self.assertIn('named by section or line range', text)
                 self.assertNotIn('only the plan files and docs', text)
 
+    def test_recap_lives_in_the_store_outside_git(self):
+        for path in ADAPTERS:
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                for phrase in ('Inside the store directory printed in Step 2', "mkdir -p '<store directory>'",
+                               'store: %s/.local/share/agent-config/repos/%s', 'git hash-object --stdin'):
+                    self.assertIn(phrase, text)
+                self.assertNotIn('Inside the common git directory', text)
+
     def test_recap_is_keyed_by_task(self):
         for path in ADAPTERS:
             with self.subTest(path=path):
