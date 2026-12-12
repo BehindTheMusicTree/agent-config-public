@@ -1670,13 +1670,16 @@ for repo in "$git_root"/*/; do
   fi
 done
 
-# Stores whose recorded repository no longer exists. A store without a marker
-# is never removed.
-if ! $keep_handoffs && ! $remote_only; then
+# Stores whose recorded repository no longer exists (its parent directory still
+# does). A store without a marker is never removed; a moved or renamed clone gets
+# a new id and orphans its old store.
+if ! $keep_handoffs && ! $remote_only && [[ ${#only_paths[@]} -eq 0 ]]; then
   for marker in "$(agent_store_root)"/*/git-common-dir; do
     [[ -f "$marker" ]] || continue
     recorded="$(cat "$marker")"
     [[ -n "$recorded" && ! -d "$recorded" ]] || continue
+    # An unmounted volume or an unavailable parent is not a deleted clone.
+    [[ -d "$(dirname "$(dirname "$recorded")")" ]] || continue
     dir="${marker%/git-common-dir}"
     path_excluded "$dir" && continue
     if [[ "$mode" == "scan" ]]; then

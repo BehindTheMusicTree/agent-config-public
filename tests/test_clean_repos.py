@@ -1242,6 +1242,12 @@ class CleanReposTests(unittest.TestCase):
         self.run_script('apply', '--keep-handoffs', GH_OPEN_BRANCHES='')
         self.assertTrue(unmarked.exists())
 
+    def test_store_whose_repository_parent_is_missing_is_kept(self):
+        orphan = self.orphan_store()
+        (orphan / 'git-common-dir').write_text(str(self.home / 'unmounted' / 'repo' / '.git') + '\n')
+        self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertTrue(orphan.exists())
+
     def test_plans_of_a_branch_only_on_origin_are_kept(self):
         self.add_worktree('feature/pushed', merged=False)
         git(self.repo, 'push', '-q', 'origin', 'feature/pushed')
