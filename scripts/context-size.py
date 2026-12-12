@@ -44,6 +44,17 @@ def load_pi_settings(root=ROOT):
     return threshold, auto, timeout
 
 
+def load_kiro_settings(root=ROOT):
+    """Return the context tokens at which Kiro compacts, so its PreCompact hook hands off instead."""
+    path = root / 'references/handoff-offer.json'
+    if not path.is_file():
+        raise ValueError(f'Missing handoff offer settings: {path}')
+    tokens = json.loads(path.read_text()).get('handoffKiroContextTokens')
+    if not isinstance(tokens, int) or isinstance(tokens, bool) or tokens <= 0:
+        raise ValueError('references/handoff-offer.json: handoffKiroContextTokens must be a positive integer')
+    return tokens
+
+
 def find_transcript(pattern):
     matches = sorted(glob.glob(pattern), key=os.path.getmtime)
     if not matches:

@@ -26,6 +26,7 @@ permissions = load('claude_permissions', 'sync-claude-permissions.py')
 codex_hooks = load('codex_hooks', 'sync-codex-hooks.py')
 codex_permissions = load('codex_permissions', 'sync-codex-permissions.py')
 pi_extension = load('pi_extension', 'sync-pi-extension.py')
+kiro_hooks = load('kiro_hooks', 'sync-kiro-hooks.py')
 
 
 def plan_sources(sources, claude_home, codex_home, adopt_from=None, remove_sources=(), include_permissions=True,
@@ -54,6 +55,8 @@ def plan_sources(sources, claude_home, codex_home, adopt_from=None, remove_sourc
     changes.extend(codex_hooks.prepare(codex_home, hooks_root(sources)))
     if pi_home:
         changes.extend(pi_extension.prepare(pi_home, hooks_root(sources), list(sources.values())))
+    if kiro_home:
+        changes.extend(kiro_hooks.prepare(kiro_home, hooks_root(sources)))
     changes.extend(instructions.prepare_git_ignore())
     if len({path for path, _, _ in changes}) != len(changes):
         raise ValueError('Agent home directories must be distinct')
@@ -102,12 +105,18 @@ def kiro_compaction_paths(roots, kiro_home):
     return [path for path, _, _ in compact.prepare_kiro(policy, kiro_home)] if policy else []
 
 
+def kiro_hook_paths(source, kiro_home):
+    return [path for path, _, _ in kiro_hooks.prepare(kiro_home, source)]
+
+
 def kiro_drift(sources, kiro_home):
-    return target_drift(sources, 'kiro', kiro_home) + kiro_compaction_paths(sources.values(), kiro_home)
+    return (target_drift(sources, 'kiro', kiro_home) + kiro_compaction_paths(sources.values(), kiro_home)
+            + kiro_hook_paths(hooks_root(sources), kiro_home))
 
 
 def kiro_drift_source(source, kiro_home):
-    return target_drift_source(source, 'kiro', kiro_home) + kiro_compaction_paths([source], kiro_home)
+    return (target_drift_source(source, 'kiro', kiro_home) + kiro_compaction_paths([source], kiro_home)
+            + kiro_hook_paths(source, kiro_home))
 
 
 def pi_compaction_paths(roots, pi_home):
@@ -167,6 +176,8 @@ def synchronize_source(source, claude_home, codex_home, adopt_from=None, kiro_ho
     changes.extend(codex_hooks.prepare(codex_home, source))
     if pi_home:
         changes.extend(pi_extension.prepare(pi_home, source, [source]))
+    if kiro_home:
+        changes.extend(kiro_hooks.prepare(kiro_home, source))
     changes.extend(instructions.prepare_git_ignore())
     if len({path for path, _, _ in changes}) != len(changes):
         raise ValueError('Agent home directories must be distinct')
