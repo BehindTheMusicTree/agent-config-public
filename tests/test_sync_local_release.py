@@ -37,6 +37,7 @@ class LocalReleaseTests(unittest.TestCase):
         (self.repo / 'scripts').mkdir()
         shutil.copy(ROOT / 'scripts/graphify-fresh.sh', self.repo / 'scripts/graphify-fresh.sh')
         shutil.copy(ROOT / 'scripts/graphify-notice.txt', self.repo / 'scripts/graphify-notice.txt')
+        shutil.copy(ROOT / 'scripts/kiro-handoff-hook.py', self.repo / 'scripts/kiro-handoff-hook.py')
         (self.repo / '.claude-plugin').mkdir()
         (self.repo / '.claude-plugin/plugin.json').write_text(json.dumps({'version': '1.0.0'}))
         (self.repo / 'skills/example').mkdir(parents=True)
@@ -70,6 +71,8 @@ class LocalReleaseTests(unittest.TestCase):
         self.assertEqual((kiro / 'skills/example').resolve(), source / 'skills/example')
         self.assertIn(str(source), (kiro / 'steering/AGENTS.md').read_text())
         self.assertTrue((kiro / '.agent-config-instructions.json').is_file())
+        hooks = json.loads((kiro / 'hooks/agent-config-handoff.json').read_text())
+        self.assertIn(str(source / 'scripts/kiro-handoff-hook.py'), hooks['hooks'][0]['action']['command'])
         with patch.object(sync.plugins, 'prepare_sources', return_value={}), patch.object(
                 sync.plugins, 'install_sources'):
             sync.synchronize_sources({'public': self.repo}, self.claude, self.codex, self.base / 'marketplaces',
@@ -95,6 +98,9 @@ class LocalReleaseTests(unittest.TestCase):
         source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
         self.assertEqual(sync.kiro_drift_source(source, kiro), [])
         self.assertNotEqual(sync.kiro_drift_source(source, self.base / 'kiro-empty'), [])
+        (kiro / 'hooks/agent-config-handoff.json').unlink()
+        self.assertEqual(sync.kiro_drift_source(source, kiro), [kiro / 'hooks/agent-config-handoff.json'])
+        sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
         (kiro / 'skills/example').unlink()
         with self.assertRaisesRegex(ValueError, 'Managed link was modified or removed'):
             sync.kiro_drift_source(source, kiro)
@@ -286,7 +292,7 @@ class LocalReleaseTests(unittest.TestCase):
         self.plugin.side_effect = None
         source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
         self.assertEqual(json.loads((kiro / 'settings/cli.json').read_text()), {
-            'compaction.autoCompactionThreshold': 14.5, 'chat.disableAutoCompaction': False})
+            'compaction.autoCompactionThreshold': 12, 'chat.disableAutoCompaction': False})
         self.assertEqual(sync.kiro_compaction_paths([source], kiro), [])
         self.assertEqual(sync.kiro_drift_source(source, kiro), [])
         (kiro / 'settings/cli.json').write_text('{}')

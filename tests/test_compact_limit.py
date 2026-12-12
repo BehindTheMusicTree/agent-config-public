@@ -36,9 +36,14 @@ class CompactLimitTests(unittest.TestCase):
         self.engine = base / 'engine'
         (self.engine / 'settings').mkdir(parents=True)
         (self.engine / 'settings/compact.json').write_text('{"claudeCompactReserveTokens": 25000}')
+        (self.engine / 'references').mkdir()
+        self.write_offer(120000)
         self.private = base / 'private'
         (self.private / 'settings').mkdir(parents=True)
         self.write_policy(POLICY)
+
+    def write_offer(self, tokens):
+        (self.engine / 'references/handoff-offer.json').write_text(json.dumps({'handoffKiroContextTokens': tokens}))
 
     def write_policy(self, data):
         (self.private / 'settings/compaction-policy.json').write_text(json.dumps(data))
@@ -272,11 +277,11 @@ class CompactLimitTests(unittest.TestCase):
         (self.kiro / 'settings/cli.json').write_text(json.dumps({
             'chat.defaultModel': 'claude-opus-5.5', 'compaction.autoCompactionThreshold': 80,
             'chat.disableAutoCompaction': True}))
-        self.assertEqual(self.policy()['kiro_threshold'], Decimal('14.50'))
+        self.assertEqual(self.policy()['kiro_threshold'], Decimal('12.00'))
         [(path, _, after)] = compact.prepare_kiro(self.policy(), self.kiro)
         self.assertEqual(path, self.kiro / 'settings/cli.json')
         self.assertEqual(json.loads(after['text']), {
-            'chat.defaultModel': 'claude-opus-5.5', 'compaction.autoCompactionThreshold': 14.5,
+            'chat.defaultModel': 'claude-opus-5.5', 'compaction.autoCompactionThreshold': 12,
             'chat.disableAutoCompaction': False})
 
     def test_kiro_is_idempotent_creates_missing_file_and_refuses_bad_files(self):
@@ -301,17 +306,28 @@ class CompactLimitTests(unittest.TestCase):
 
     def test_kiro_threshold_rounds_to_two_decimals_and_whole_numbers_stay_integers(self):
         self.write_policy({**POLICY, 'kiroContextWindow': 986000})
-        self.assertEqual(self.policy()['kiro_threshold'], Decimal('14.71'))
+        self.assertEqual(self.policy()['kiro_threshold'], Decimal('12.17'))
+        self.write_offer(100000)
         self.write_policy({**POLICY, 'targetTokens': 100000, 'kiroContextWindow': 400000,
                            'piContextWindows': {'a/b': 500000}, 'alignPiWindows': []})
         [(_, _, after)] = compact.prepare_kiro(self.policy(), self.kiro)
         self.assertEqual(after['text'].count('"compaction.autoCompactionThreshold": 25,'), 1)
 
     def test_kiro_threshold_outside_the_open_range_is_rejected(self):
-        for window in (10 ** 11, 145001):
+        for tokens, window in ((120000, 10 ** 11), (145001, 145001)):
+            self.write_offer(tokens)
             self.write_policy({**POLICY, 'kiroContextWindow': window})
             with self.assertRaisesRegex(ValueError, 'outside'):
                 self.policy()
+
+    def test_kiro_threshold_needs_one_valid_offer_source(self):
+        self.write_policy({**POLICY, 'kiroContextWindow': 1000000})
+        (self.engine / 'references/handoff-offer.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'Exactly one source must provide references/handoff-offer.json'):
+            self.policy()
+        self.write_offer(0)
+        with self.assertRaisesRegex(ValueError, 'handoffKiroContextTokens'):
+            self.policy()
 
     def test_main_check_and_apply_manage_kiro(self):
         self.write_policy({**POLICY, 'kiroContextWindow': 1000000})
@@ -321,10 +337,10 @@ class CompactLimitTests(unittest.TestCase):
         check = subprocess.run(command + ['--check'], capture_output=True, text=True)
         self.assertEqual(check.returncode, 1)
         self.assertIn('settings/cli.json', check.stdout)
-        self.assertIn('compaction.autoCompactionThreshold 14.5 (% of 1000000)', check.stdout)
+        self.assertIn('compaction.autoCompactionThreshold 12 (% of 1000000, handoff at 120000)', check.stdout)
         subprocess.run(command + ['--apply'], capture_output=True, text=True, check=True)
         self.assertEqual(json.loads((self.kiro / 'settings/cli.json').read_text()), {
-            'compaction.autoCompactionThreshold': 14.5, 'chat.disableAutoCompaction': False})
+            'compaction.autoCompactionThreshold': 12, 'chat.disableAutoCompaction': False})
         self.assertEqual(subprocess.run(command + ['--check'], capture_output=True, text=True).returncode, 0)
 
 
