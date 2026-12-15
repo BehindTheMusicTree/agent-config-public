@@ -112,6 +112,17 @@ class InstructionsTests(unittest.TestCase):
                     self.assertIn('during handoff', routes[0])
                     self.assertNotIn(guide.read_text().splitlines()[0], content)
 
+    def test_explicit_model_request_takes_precedence_over_phase_defaults(self):
+        pi = (ROOT / 'adapters/pi.md').read_text()
+        plans = (ROOT / 'instructions/rules/implementation-plans.md').read_text()
+        for text, expected in (
+                (pi, 'An explicit model request from the user takes precedence over the phase defaults'),
+                (pi, 'the work in a child `pi` process'),
+                (plans, 'An explicit model request from the user takes precedence over the `implement` default'),
+                (plans, 'do not hand the implementation to a child process')):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, text)
+
     def test_composed_sources_install_and_restore_original(self):
         private = self.base / 'private'
         (private / 'instructions/rules').mkdir(parents=True)
