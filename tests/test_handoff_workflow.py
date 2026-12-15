@@ -31,6 +31,19 @@ class HandoffWorkflowTests(unittest.TestCase):
                 for phrase in ('**Reading rule**', 'grep -n', 'line range', 'already written'):
                     self.assertIn(phrase, text)
 
+    def test_pi_structural_lookup_in_following(self):
+        for path in ADAPTERS:
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                start = text.index('- **Following**:')
+                following = text[start:text.index('- **Remaining**:', start)]
+                for phrase in ('target is `pi`', 'unresolved structural question',
+                               'after the resume and state checks', 'before broad searches',
+                               'graphify-out/graph.json', 'graphify query', 'already answered',
+                               'runtime or status checks', 'known line locations', 'targeted search'):
+                    self.assertIn(phrase, following)
+                self.assertLess(following.index('approval'), following.index('graphify query'))
+
     def test_implementation_phase_uses_planning_guide(self):
         for path in ADAPTERS:
             with self.subTest(path=path):
