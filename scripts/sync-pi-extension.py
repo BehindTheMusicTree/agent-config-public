@@ -167,6 +167,7 @@ const CLAUDE_TIERS = new Set(["opus", "sonnet", "haiku"]);
 const QUOTA_EXTENSION = "@hk_net/pi-usage-bars";
 const QUOTA_NAMES: Record<string, string> = { anthropic: "claude", "openai-codex": "codex" };
 const QUOTA_PROBE_MS = 5000;
+const QUOTA_OUTPUT_MAX = 64 * 1024;
 // The CLI flag that starts a session on a routed phase's cell, such as the separate deep reviewer.
 const PHASE_FLAG = "agent-config-phase";
 const TOOL = "agent_config_use_phase_model";
@@ -552,8 +553,13 @@ export default function (pi: ExtensionAPI) {
     if (!ctx.hasUI) process.exitCode = 1;
     return { action: "handled" as const };
   });
-  pi.on("model_select", () => {
+  // A model outside the route ends it; a cell of the route keeps the route on that cell, so a later quota error is read there.
+  pi.on("model_select", (event) => {
     launchError = null;
+    if (!activeRoute) return;
+    const index = activeRoute.cells.findIndex((cell) => cell.provider === event.model.provider && cell.id === event.model.id);
+    if (index < 0) activeRoute = null;
+    else activeRoute.index = index as 0 | 1;
   });
 
   pi.on("session_tree", (_event, ctx) => scan(ctx));
@@ -757,8 +763,21 @@ export default function (pi: ExtensionAPI) {
     if (!provider || !ctx.modelRegistry.find(provider, launch.model)) {
       return fallback("unknown-model", `${provider ?? "no provider"}/${launch.model} is unavailable; ${resume}`);
     }
-    if (launch.phase && !ROUTES?.[launch.phase]) {
-      return fallback("unrouted-phase", `phase ${launch.phase} has no quota route; ${resume}`);
+    if (launch.phase) {
+      const route = ROUTES?.[launch.phase];
+      if (!route) return fallback("unrouted-phase", `phase ${launch.phase} has no quota route; ${resume}`);
+      // Chosen before any session exists, so a route that cannot run keeps this session and its resume line.
+      let cell: RouteCell;
+      try {
+        ({ cell } = await chooseRoute(launch.phase, route));
+      } catch (error) {
+        return fallback("route-unavailable", `${errorMessage(error)}; ${resume}`);
+      }
+      const found = ctx.modelRegistry.find(cell.provider, cell.id);
+      if (!found) return fallback("route-unavailable", `${cell.provider}/${cell.id} is not available; ${resume}`);
+      if (!ctx.modelRegistry.hasConfiguredAuth(found)) {
+        return fallback("route-unavailable", `${cell.provider}/${cell.id} has no configured authentication; ${resume}`);
+      }
     }
     let target: string;
     try {
@@ -841,8 +860,16 @@ export default function (pi: ExtensionAPI) {
         child.kill("SIGKILL");
         done("unknown");
       }, QUOTA_PROBE_MS);
-      child.stdout.on("data", (chunk) => (output += chunk));
-      child.stderr.on("data", (chunk) => (output += chunk));
+      // The usage line is short; a probe that prints more is stopped and read as unknown.
+      const collect = (chunk: Buffer) => {
+        output += chunk;
+        if (output.length <= QUOTA_OUTPUT_MAX) return;
+        clearTimeout(timer);
+        child.kill("SIGKILL");
+        done("unknown");
+      };
+      child.stdout.on("data", collect);
+      child.stderr.on("data", collect);
       child.on("error", () => {
         clearTimeout(timer);
         done("unknown");
@@ -889,8 +916,16 @@ export default function (pi: ExtensionAPI) {
     const message = event.message;
     const route = activeRoute;
     const cell = route?.cells[route.index];
-    if (message.role !== "assistant" || !cell || message.provider !== cell.provider || message.model !== cell.id) return;
-    quotaError = message.stopReason === "error";
+    quotaError =
+      message.role === "assistant" &&
+      !!cell &&
+      message.provider === cell.provider &&
+      message.model === cell.id &&
+      message.stopReason === "error";
+  });
+  // An aborted run can leave its quota error behind; a new run must not inherit it.
+  pi.on("agent_start", () => {
+    quotaError = false;
   });
 
   // A terminal error on the routed cell continues once on the other cell, from the same history, but only when the

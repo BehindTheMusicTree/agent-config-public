@@ -124,6 +124,7 @@ function context(step) {
     },
     modelRegistry: {
       find: (provider, id) => (models.includes(`${provider}/${id}`) ? { provider, id } : undefined),
+      hasConfiguredAuth: (model) => !(step.unauthenticated ?? []).includes(`${model.provider}/${model.id}`),
       getAvailable: () => models.map((name) => ({ provider: name.split("/")[0], id: name.split("/")[1] })),
     },
     ui: {
@@ -200,6 +201,9 @@ with open(log) as handle:
     calls = sum(line.strip() == provider for line in handle)
 answers = json.loads(os.environ['FAKE_PI_QUOTA'])[provider]
 answer = answers[min(calls, len(answers)) - 1]
+if answer == 'flood':
+    print('x' * 200000)
+    answer = 'exhausted'
 if answer != 'unknown':
     name = {'anthropic': 'claude', 'openai-codex': 'codex'}[provider]
     weekly = 100 if answer == 'exhausted' else 70
@@ -274,7 +278,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.extension.write_text(pi_extension.render_handoff(source))
         self.harness = self.root / 'harness.mjs'
         self.harness.write_text(HARNESS)
-        self.extra_env = {}
+        self.with_quota_probe({'anthropic': ['available'], 'openai-codex': ['available']})
 
     def run_steps(self, *steps):
         env = {**os.environ, 'FAKE_PI_HOME': str(self.pi_home), **self.extra_env}
@@ -349,6 +353,12 @@ class PiHandoffExtensionTests(unittest.TestCase):
         message = {'role': 'assistant', 'provider': provider, 'model': model, 'stopReason': stop,
                    'errorMessage': self.USAGE_LIMIT if stop == 'error' else None}
         return self.session_step(event='message_end', payload={'message': message}, model=f'{provider}/{model}')
+
+    def selected(self, provider, model):
+        """A /model choice: Pi reports the new model in model_select."""
+        return self.session_step(event='model_select', payload={'model': {'provider': provider, 'id': model},
+                                                               'source': 'set'},
+                                 model=f'{provider}/{model}', models=self.ROUTE_MODELS)
 
     def settle(self, model, outcome='error'):
         return self.session_step(event='agent_before_settle', payload={'outcome': outcome, 'entries': []}, model=model,
@@ -652,6 +662,52 @@ class PiHandoffExtensionTests(unittest.TestCase):
                                             self.settle('openai-codex/gpt-6.2-astra'))
                 self.assertEqual(settle, [])
 
+    def test_quota_error_is_cleared_by_a_new_run_and_by_any_other_message(self):
+        self.use_routes(self.ROUTED)
+        clearing = {
+            'new run': self.session_step(event='agent_start', payload={}, model='openai-codex/gpt-6.2-astra'),
+            'message of another model': self.message_end('anthropic', 'claude-haiku-5-5'),
+        }
+        for name, step in clearing.items():
+            with self.subTest(name):
+                self.with_quota_probe({'openai-codex': ['available', 'exhausted']})
+                *_, settle = self.run_steps(
+                    self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
+                    self.message_end('openai-codex', 'gpt-6.2-astra'),
+                    step,
+                    self.settle('openai-codex/gpt-6.2-astra'))
+                self.assertEqual(settle, [])
+
+    def test_model_chosen_outside_the_route_ends_it(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['available', 'exhausted']})
+        *_, settle = self.run_steps(
+            self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
+            self.selected('anthropic', 'claude-haiku-5-5'),
+            self.selected('openai-codex', 'gpt-6.2-astra'),
+            self.message_end('openai-codex', 'gpt-6.2-astra'),
+            self.settle('openai-codex/gpt-6.2-astra'))
+        self.assertEqual(settle, [])
+
+    def test_cell_chosen_by_hand_keeps_the_route_on_that_cell(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['available'], 'anthropic': ['exhausted']})
+        *_, settle = self.run_steps(
+            self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
+            self.selected('anthropic', 'claude-opus-5-5'),
+            self.message_end('anthropic', 'claude-opus-5-5'),
+            self.settle('anthropic/claude-opus-5-5'))
+        self.assertIn(['setModel', 'openai-codex/gpt-6.2-astra'], settle)
+
+    def test_quota_probe_that_prints_too_much_reads_as_unknown(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['flood']})
+        preferred, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
+        self.assertEqual(preferred, [
+            ['setModel', 'openai-codex/gpt-6.2-astra'], ['setThinkingLevel', 'medium'],
+            ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at medium to openai-codex/gpt-6.2-astra at medium '
+                           '(openai-codex preferred for plan).']])
+
     def test_explicit_model_choice_ends_the_route(self):
         self.use_routes(self.ROUTED)
         self.with_quota_probe({'openai-codex': ['available', 'exhausted'], 'anthropic': ['available']})
@@ -902,6 +958,27 @@ class PiHandoffExtensionTests(unittest.TestCase):
         *_, unrouted = self.handoff(self.launch_recap(self.other, flags=f'{flags} diag'))
         self.assertEqual(unrouted[-1][0:2], ['notify', 'Handoff not switched (unrouted-phase): phase diag has no quota '
                                                        f'route; resume by hand with: {self.launch_recap(self.other, flags=f"{flags} diag").splitlines()[2]}'])
+
+    def test_switch_on_a_route_that_cannot_run_stays_in_the_source_session(self):
+        self.use_routes(self.ROUTED)
+        flags = '--provider anthropic --model claude-haiku-5-5 --thinking xhigh --agent-config-phase implement'
+        recap = self.launch_recap(self.other, flags=flags)
+        cases = {
+            'both quotas exhausted': ({'anthropic': ['exhausted'], 'openai-codex': ['exhausted']}, {},
+                                      'both anthropic and openai-codex quotas are exhausted for phase implement'),
+            'chosen cell without authentication': ({'anthropic': ['exhausted'], 'openai-codex': ['available']},
+                                                   {'models': self.ROUTE_MODELS,
+                                                    'unauthenticated': ['openai-codex/gpt-6.2-sol']},
+                                                   'openai-codex/gpt-6.2-sol has no configured authentication'),
+        }
+        for name, (plan, extra, detail) in cases.items():
+            with self.subTest(name):
+                self.with_quota_probe(plan)
+                *_, switch = self.handoff(recap, switch_extra=extra)
+                self.assertNotIn('switchSession', [call[0] for call in switch])
+                self.assertEqual(self.fallback_reasons(switch), ['route-unavailable'])
+                self.assertEqual(switch[-1][0:2], ['notify', 'Handoff not switched (route-unavailable): '
+                                                   f'{detail}; resume by hand with: {recap.splitlines()[2]}'])
 
     def test_launch_record_phase_is_read_and_an_empty_one_falls_back(self):
         self.use_routes(self.ROUTED)
