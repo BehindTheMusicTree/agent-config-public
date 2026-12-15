@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.25.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.24.0...v6.25.0) (2026-12-15)
+
+
+### Features
+
+* **pi:** route phase models by subscription quota ([#285](https://github.com/BehindTheMusicTree/agent-config-public/issues/285)) ([3fbe1c2](https://github.com/BehindTheMusicTree/agent-config-public/commit/3fbe1c281dc8f88a891b7733885a13f244a6391c))
+
 ## [6.24.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.23.1...v6.24.0) (2026-12-15)
 
 
