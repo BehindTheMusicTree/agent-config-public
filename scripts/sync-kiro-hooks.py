@@ -3,7 +3,7 @@
 
 Kiro hooks see no context size, and nothing in a Kiro session can open a new session or change the model, so the
 handoff harness is reduced to two global hooks in <kiro_home>/hooks/agent-config-handoff.json, both running
-scripts/kiro-handoff-hook.py: PreCompact (matcher ^auto$) cancels the session's first automatic compaction, and
+scripts/kiro-handoff-hook.py: PreCompact (matcher ^auto$) cancels automatic compactions until the session hands off, and
 Stop makes the agent apply the handoff skill; the user starts the new session with the command the skill prints.
 sync-compact-limit.py sets the compaction threshold to handoffKiroContextTokens. Only that file is managed, and only
 while every hook in it carries MARKER as its description.

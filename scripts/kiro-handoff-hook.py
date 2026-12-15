@@ -2,10 +2,11 @@
 """Hand off instead of compacting in Kiro CLI V3 (hooks installed by scripts/sync-kiro-hooks.py).
 
 Kiro exposes no context size to hooks, so its automatic compaction is the signal: sync-compact-limit.py sets
-the threshold to handoffKiroContextTokens. `precompact` (PreCompact, matcher ^auto$) cancels the first automatic
-compaction of a session and marks it pending; `stop` (Stop) then makes the agent run one more turn that applies
-the handoff skill. Each session hands off once: later compactions run normally, including in sessions that never
-reach Stop (subagents). Invalid input never blocks anything. Markers live in the system temporary directory.
+the threshold to handoffKiroContextTokens. `precompact` (PreCompact, matcher ^auto$) cancels automatic compactions
+while the session's handoff is pending, at most MAX_CANCELS times, because a turn cut short by the user never reaches
+Stop. `stop` (Stop) then makes the agent run one more turn that applies the handoff skill. Each session hands off
+once; after that, or after MAX_CANCELS cancellations in a session that never reaches Stop (subagents), compactions run
+normally. Invalid input never blocks anything. Markers live in the system temporary directory.
 """
 import json
 import os
@@ -18,8 +19,12 @@ import time
 STATE = Path(tempfile.gettempdir()) / 'agent-config-kiro-handoff'
 SESSION = re.compile(r'[A-Za-z0-9_-]{1,128}')
 MAX_AGE = 7 * 24 * 3600
+MAX_CANCELS = 3
+CANCEL = 'agent-config: automatic compaction cancelled until the session hands off'
 REASON = ('The context reached the automatic handoff threshold, so agent-config cancelled the compaction. '
-          'Apply the handoff skill now with no arguments, then end your turn with its report.')
+          'Apply the handoff skill now with no arguments, then end your turn with its report. '
+          'If you already wrote a handoff recap in this session, do not rewrite it: reply with its path and resume '
+          'command only.')
 
 
 def session_id(stream):
@@ -40,14 +45,29 @@ def prune(now):
             pass
 
 
+def cancels(path):
+    """Count the cancellations recorded in a pending marker. An empty marker comes from the previous version."""
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return 0
+    if not text:
+        return 1
+    return int(text) if text.isdigit() else MAX_CANCELS
+
+
 def precompact(sid):
     """Return the exit code: 2 cancels the compaction."""
     STATE.mkdir(mode=0o700, exist_ok=True)
     prune(time.time())
-    if (STATE / f'{sid}.pending').exists() or (STATE / f'{sid}.done').exists():
+    if (STATE / f'{sid}.done').exists():
         return 0
-    (STATE / f'{sid}.pending').touch()
-    print('agent-config: compaction cancelled, handing off at the end of this turn', file=sys.stderr)
+    pending = STATE / f'{sid}.pending'
+    count = cancels(pending)
+    if count >= MAX_CANCELS:
+        return 0
+    pending.write_text(str(count + 1))
+    print(CANCEL, file=sys.stderr)
     return 2
 
 
