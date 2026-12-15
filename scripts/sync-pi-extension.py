@@ -855,27 +855,30 @@ export default function (pi: ExtensionAPI) {
         stdio: ["ignore", "pipe", "pipe"],
       });
       let output = "";
-      // Resolves at the deadline: a grandchild holding the pipes open must not keep the session waiting.
-      const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        done("unknown");
-      }, QUOTA_PROBE_MS);
-      // The usage line is short; a probe that prints more is stopped and read as unknown.
-      const collect = (chunk: Buffer) => {
-        output += chunk;
-        if (output.length <= QUOTA_OUTPUT_MAX) return;
+      let settled = false;
+      // Settles once. The pipes are released as well as the child: a grandchild holding them open would otherwise keep
+      // writing into the output after the child is gone.
+      const settle = (state: "exhausted" | "available" | "unknown") => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         child.kill("SIGKILL");
-        done("unknown");
+        child.stdout.destroy();
+        child.stderr.destroy();
+        done(state);
+      };
+      // Resolves at the deadline: a grandchild holding the pipes open must not keep the session waiting.
+      const timer = setTimeout(() => settle("unknown"), QUOTA_PROBE_MS);
+      // The usage line is short; a probe that prints more is stopped and read as unknown.
+      const collect = (chunk: Buffer) => {
+        if (settled) return;
+        output += chunk;
+        if (output.length > QUOTA_OUTPUT_MAX) settle("unknown");
       };
       child.stdout.on("data", collect);
       child.stderr.on("data", collect);
-      child.on("error", () => {
-        clearTimeout(timer);
-        done("unknown");
-      });
+      child.on("error", () => settle("unknown"));
       child.on("close", () => {
-        clearTimeout(timer);
         const name = QUOTA_NAMES[cell.provider];
         for (const line of output.split("\n")) {
           let data: any;
@@ -887,10 +890,10 @@ export default function (pi: ExtensionAPI) {
           if (data?.extension !== QUOTA_EXTENSION || data.provider !== name) continue;
           const windows = [data.sessionHidden ? null : data.session, data.weeklyHidden ? null : data.weekly];
           const visible = windows.filter((w): w is number => typeof w === "number");
-          if (data.status !== "ok" || visible.length === 0) return done("unknown");
-          return done(visible.some((w) => w >= 100) ? "exhausted" : "available");
+          if (data.status !== "ok" || visible.length === 0) return settle("unknown");
+          return settle(visible.some((w) => w >= 100) ? "exhausted" : "available");
         }
-        done("unknown");
+        settle("unknown");
       });
     });
 
