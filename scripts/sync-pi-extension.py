@@ -888,10 +888,17 @@ export default function (pi: ExtensionAPI) {
             continue;
           }
           if (data?.extension !== QUOTA_EXTENSION || data.provider !== name) continue;
-          const windows = [data.sessionHidden ? null : data.session, data.weeklyHidden ? null : data.weekly];
-          const visible = windows.filter((w): w is number => typeof w === "number");
-          if (data.status !== "ok" || visible.length === 0) return settle("unknown");
-          return settle(visible.some((w) => w >= 100) ? "exhausted" : "available");
+          // A stale reading is the last one kept during a rate-limit cooldown, and a window whose reset has passed
+          // describes a quota that has since renewed: neither is current.
+          const passed = (resetsAt: unknown) => typeof resetsAt === "string" && Date.parse(resetsAt) <= Date.now();
+          const windows = [
+            data.sessionHidden ? null : { used: data.session, resetsAt: data.sessionResetsAt },
+            data.weeklyHidden ? null : { used: data.weekly, resetsAt: data.weeklyResetsAt },
+          ];
+          const visible = windows.filter((w): w is { used: number; resetsAt: unknown } => typeof w?.used === "number");
+          if (data.status !== "ok" || data.stale === true || visible.length === 0) return settle("unknown");
+          if (visible.some((w) => passed(w.resetsAt))) return settle("unknown");
+          return settle(visible.some((w) => w.used >= 100) ? "exhausted" : "available");
         }
         settle("unknown");
       });

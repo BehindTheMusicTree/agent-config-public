@@ -206,8 +206,14 @@ if answer == 'flood':
     answer = 'exhausted'
 if answer != 'unknown':
     name = {'anthropic': 'claude', 'openai-codex': 'codex'}[provider]
-    weekly = 100 if answer == 'exhausted' else 70
-    print(json.dumps({'extension': '@hk_net/pi-usage-bars', 'provider': name, 'status': 'ok', 'session': 20, 'weekly': weekly}))
+    weekly = 70 if answer == 'available' else 100
+    line = {'extension': '@hk_net/pi-usage-bars', 'provider': name, 'status': 'ok', 'session': 20, 'weekly': weekly}
+    # 'stale' is the last reading kept during a rate-limit cooldown; 'ended' is a weekly window whose reset has passed.
+    if answer == 'stale':
+        line.update(stale=True, warning='rate limited; retry in 4m')
+    if answer == 'ended':
+        line['weeklyResetsAt'] = '2000-01-01T00:00:00.000Z'
+    print(json.dumps(line))
 '''
 
 
@@ -604,6 +610,33 @@ class PiHandoffExtensionTests(unittest.TestCase):
     def test_unknown_quota_keeps_the_preferred_cell(self):
         self.use_routes(self.ROUTED)
         self.with_quota_probe({'openai-codex': ['unknown']})
+        preferred, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
+        self.assertEqual(preferred, [
+            ['setModel', 'openai-codex/gpt-6.2-astra'], ['setThinkingLevel', 'medium'],
+            ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at medium to openai-codex/gpt-6.2-astra at medium '
+                           '(openai-codex preferred for plan).']])
+
+    def test_stale_quota_reading_keeps_the_preferred_cell(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['stale'], 'anthropic': ['available']})
+        preferred, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
+        self.assertEqual(preferred, [
+            ['setModel', 'openai-codex/gpt-6.2-astra'], ['setThinkingLevel', 'medium'],
+            ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at medium to openai-codex/gpt-6.2-astra at medium '
+                           '(openai-codex preferred for plan).']])
+
+    def test_stale_fallback_reading_does_not_block_the_route(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': ['stale']})
+        fallback, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
+        self.assertEqual(fallback, [
+            ['setModel', 'anthropic/claude-opus-5-5'], ['setThinkingLevel', 'medium'],
+            ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at medium to anthropic/claude-opus-5-5 at medium '
+                           '(openai-codex quota exhausted).']])
+
+    def test_exhausted_window_past_its_reset_keeps_the_preferred_cell(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['ended'], 'anthropic': ['available']})
         preferred, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
         self.assertEqual(preferred, [
             ['setModel', 'openai-codex/gpt-6.2-astra'], ['setThinkingLevel', 'medium'],
