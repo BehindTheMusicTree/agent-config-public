@@ -471,6 +471,14 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertEqual(unauthenticated[-1], ['toolError', 'anthropic/shared-model has no configured authentication'])
         self.assertEqual(clamped[-1], ['toolError', 'anthropic/shared-model at xhigh was requested but anthropic/shared-model at high is in effect; the switch may be partial'])
 
+    def test_phase_model_tool_reports_the_level_pi_keeps_without_failing(self):
+        claude = ['anthropic/claude-haiku-5-5', 'anthropic/claude-opus-5-5']
+        clamped, = self.run_steps(
+            {'tool': 'agent_config_use_phase_model', 'params': {'phase': 'implement'}, 'models': claude,
+             'model': 'anthropic/claude-opus-5-5', 'thinking': 'medium', 'clamp': 'high'})
+        self.assertEqual(clamped, [['setModel', 'anthropic/claude-haiku-5-5'], ['setThinkingLevel', 'xhigh'],
+                                   ['toolResult', 'Switched from anthropic/claude-opus-5-5 at medium to anthropic/claude-haiku-5-5 at high.']])
+
     def test_phase_model_tool_prefers_the_latest_version_and_its_alias_over_snapshots(self):
         tool = 'agent_config_use_phase_model'
         for models, expected in (

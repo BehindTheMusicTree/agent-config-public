@@ -677,7 +677,8 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
-  // Applies a provider model and an effort, then checks the result: a level Pi did not keep is reported, not retried.
+  // Applies a provider model, then an effort, and returns the state before and after. Pi may keep another level than
+  // the one requested (it clamps), so callers compare the returned state with what they asked for.
   const applyModel = async (ctx: ExtensionContext, target: { provider: string; id: string; effort: ThinkingLevel | null }) => {
     const current = ctx.model;
     const before = current ? `${current.provider}/${current.id} at ${pi.getThinkingLevel()}` : "no model";
@@ -686,16 +687,10 @@ export default function (pi: ExtensionAPI) {
       if (!found) throw new Error(`${target.provider}/${target.id} is not available`);
       if (!(await pi.setModel(found))) throw new Error(`${target.provider}/${target.id} has no configured authentication`);
     }
-    // Without a requested effort, the level Pi gives the model after the switch is kept.
-    const level = target.effort ?? pi.getThinkingLevel();
     if (target.effort) pi.setThinkingLevel(target.effort);
     const now = ctx.model;
     const after = now ? `${now.provider}/${now.id} at ${pi.getThinkingLevel()}` : "no model";
-    const wanted = `${target.provider}/${target.id} at ${level}`;
-    if (after !== wanted) {
-      throw new Error(`${wanted} was requested but ${after} is in effect; the switch may be partial`);
-    }
-    return after === before ? `Unchanged: ${after}.` : `Switched from ${before} to ${after}.`;
+    return { before, after };
   };
 
   // Switches this session to the model and effort the Handoff models table gives a phase, in the column of the
@@ -708,7 +703,8 @@ export default function (pi: ExtensionAPI) {
     const cell = PHASE_MODELS[column]?.[phase];
     if (!cell) throw new Error(`the Handoff models table has no ${column} model for phase ${phase}`);
     const id = resolveModel(cell.model, current.provider, current, ctx.modelRegistry.getAvailable());
-    return applyModel(ctx, { provider: current.provider, id, effort: (cell.effort as ThinkingLevel) || null });
+    const { before, after } = await applyModel(ctx, { provider: current.provider, id, effort: (cell.effort as ThinkingLevel) || null });
+    return after === before ? `Unchanged: ${after}.` : `Switched from ${before} to ${after}.`;
   };
 
   // Switches to a model the user named, across providers: an exact ID, or a Claude tier with its provider. An exact
@@ -728,15 +724,24 @@ export default function (pi: ExtensionAPI) {
       provider = matches[0].provider;
     }
     const id = CLAUDE_TIERS.has(request.model) ? resolveModel(request.model, provider, ctx.model, available) : request.model;
-    return applyModel(ctx, { provider, id, effort: (request.effort as ThinkingLevel | undefined) ?? null });
+    const effort = (request.effort as ThinkingLevel | undefined) ?? null;
+    const { before, after } = await applyModel(ctx, { provider, id, effort });
+    // Without a requested effort, the level Pi keeps after the switch is the expected one.
+    const wanted = `${provider}/${id} at ${effort ?? pi.getThinkingLevel()}`;
+    if (after !== wanted) {
+      throw new Error(`${wanted} was requested but ${after} is in effect; the switch may be partial`);
+    }
+    return after === before ? `Unchanged: ${after}.` : `Switched from ${before} to ${after}.`;
   };
 
   pi.registerTool({
     name: TOOL,
     label: "Use phase model",
     description:
-      "Switch this session to the model and effort that the global Handoff models table gives a phase " +
-      "(for example implement or pr-bump-release), in the column of the current model's family. Reports the change.",
+      "Switch this session to a model. Give a phase to use the model and effort that the global Handoff models table " +
+      "gives it, in the column of the current model's family (for example implement or pr-bump-release). Or give a model, " +
+      "an exact ID or a Claude tier with its provider, and an optional effort, to switch across providers. " +
+      "Give either a phase or a model, not both. Reports the change.",
     parameters: Type.Object({
       phase: Type.Optional(Type.String({ description: "A phase of the Handoff models table" })),
       model: Type.Optional(Type.String({ description: "An exact model ID, or a Claude tier: opus, sonnet or haiku" })),
