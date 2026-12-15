@@ -7,7 +7,6 @@ a failed download is reported by Pi, not by this synchronization. The package ru
 privileges, so only require packages you trust.
 """
 import json
-from pathlib import Path
 import re
 
 FRAGMENT = 'settings/pi-packages.json'
