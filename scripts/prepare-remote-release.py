@@ -124,48 +124,18 @@ def synchronization_lock(releases):
         yield
 
 
-def activate(path, releases):
-    active = releases.parent / 'current'
-    if active.exists() and not active.is_symlink():
-        raise ValueError(f'Refusing to replace unmanaged path: {active}')
-    if active.is_symlink() and active.resolve().parent != releases.resolve():
-        raise ValueError(f'Refusing to replace unmanaged link: {active}')
-    with tempfile.TemporaryDirectory(prefix='.active-', dir=releases.parent) as temporary:
-        link = Path(temporary) / 'current'
-        link.symlink_to(path, target_is_directory=True)
-        os.replace(link, active)
-
-
 def target_arguments(function, **homes):
     """Pass each optional agent home only to snapshot installers that know it; older releases predate those targets."""
     parameters = inspect.signature(function).parameters
     return {name: home for name, home in homes.items() if home and name in parameters}
 
 
-def target_drift(sync, source, kiro_home, pi_home, composed):
+def target_drift(sync, sources, kiro_home, pi_home):
     """Report drift of the optional targets; snapshots without a target's check skip it."""
-    suffix = '' if composed else '_source'
     for agent, home in (('kiro', kiro_home), ('pi', pi_home)):
-        check = getattr(sync, f'{agent}_drift{suffix}', None)
-        if home and check and check(source, home):
-            raise ValueError(f'{agent.capitalize()} skills or instructions differ from active ' + ('sources' if composed else 'release'))
-
-
-def synchronize_remote(repo, version, releases, claude_home, codex_home, adopt_from, kiro_home=None, pi_home=None):
-    with synchronization_lock(releases):
-        active = releases.parent / 'current'
-        if (active.exists() and not active.is_symlink()) or (active.is_symlink() and active.resolve().parent != releases.resolve()):
-            raise ValueError(f'Refusing to replace unmanaged active path: {active}')
-        if active.is_symlink():
-            try:
-                return check_remote(repo, version, releases, claude_home, codex_home, kiro_home, pi_home)
-            except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
-                pass
-        path = prepare_remote(repo, version, releases)
-        sync = load_snapshot_sync(path, 'sync_local')
-        sync.synchronize_source(path, claude_home, codex_home, adopt_from, **target_arguments(sync.synchronize_source, kiro_home=kiro_home, pi_home=pi_home))
-        activate(path, releases)
-        return path
+        check = getattr(sync, f'{agent}_drift', None)
+        if home and check and check(sources, home):
+            raise ValueError(f'{agent.capitalize()} skills or instructions differ from active sources')
 
 
 def synchronize_profile(profile, releases, claude_home, codex_home, adopt_from=None, kiro_home=None, pi_home=None):
@@ -236,58 +206,13 @@ def check_profile(profile, releases, claude_home, codex_home, kiro_home=None, pi
     _, links, changes = sync.plan_sources(sources, claude_home, codex_home)
     if links or changes:
         raise ValueError('Skills, instructions, global Git ignores, the compaction settings, the Codex permissions or the Codex hooks differ from active sources')
-    target_drift(sync, sources, kiro_home, pi_home, True)
+    target_drift(sync, sources, kiro_home, pi_home)
     return sources
-
-
-def check_remote(repo, version, releases, claude_home, codex_home, kiro_home=None, pi_home=None):
-    tag = published_tag(repo, version)
-    active = releases.parent / 'current'
-    if not active.is_symlink() or active.resolve().parent != releases.resolve():
-        raise ValueError('No managed active release')
-    source = active.resolve()
-    metadata = json.loads((source / '.agent-config-release.json').read_text())
-    if metadata['tag'] != tag or source.name != metadata['commit']:
-        raise ValueError(f'Active release does not match published release {tag}')
-    with tempfile.TemporaryDirectory(prefix='agent-config-check-') as temporary:
-        directory = Path(temporary)
-        checkout = directory / 'remote.git'
-        fetch_tag(f'https://github.com/{repo}.git', tag, checkout)
-        expected = release.prepare(checkout, tag, directory / 'releases')
-        if expected.name != metadata['commit'] or release.tree_digest(expected) != release.tree_digest(source):
-            raise ValueError('Active snapshot does not match the published release')
-    sync = load_snapshot_sync(source, 'sync_local_check')
-    sync.plugins.verify(source, claude_home)
-    _, link_changes = sync.skills.plan(source, codex_home / 'skills')
-    if link_changes:
-        raise ValueError('Codex skills differ from active release')
-    override = codex_home / 'AGENTS.override.md'
-    if override.is_file() and override.read_text().strip():
-        raise ValueError('Active Codex override masks generated instructions')
-    target_drift(sync, source, kiro_home, pi_home, False)
-    for agent, home in (('claude', claude_home), ('codex', codex_home)):
-        if sync.instructions.prepare(home, sync.instructions.render(source, agent)):
-            raise ValueError(f'{agent} global instructions differ from active release')
-    if hasattr(sync, 'compaction_changes_source'):
-        if sync.compaction_changes_source(source, claude_home, codex_home):
-            raise ValueError('Claude or Codex compaction settings differ from the active release policy')
-    elif sync.compact.prepare(claude_home, codex_home, source):  # releases that derive Codex from Claude
-        raise ValueError('Codex compaction threshold differs from the Claude compaction window')
-    if hasattr(sync, 'codex_permissions') and sync.codex_permissions.prepare(codex_home, [source]):
-        raise ValueError('Codex managed permissions differ from the active release')
-    if sync.codex_hooks.prepare(codex_home, source):
-        raise ValueError('Codex graphify hook differs from the active release')
-    # Older published installers predate the global Git ignore contract.
-    if hasattr(sync.instructions, 'prepare_git_ignore') and sync.instructions.prepare_git_ignore():
-        raise ValueError('Global Git ignores differ from the active release')
-    return source
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--repo', default='BehindTheMusicTree/agent-config-public')
-    parser.add_argument('--version', help='stable release tag; defaults to GitHub latest')
-    parser.add_argument('--profile', type=Path, help='JSON profile containing public and private repositories')
+    parser.add_argument('--profile', type=Path, required=True, help='JSON profile containing public and private repositories')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--sync-local', action='store_true', help='synchronize Claude, Codex (and Kiro or Pi with --kiro-home or --pi-home) and global instructions')
     mode.add_argument('--check', action='store_true', help='verify installation without making changes')
@@ -302,26 +227,15 @@ def main():
         releases = args.releases.expanduser().resolve()
         kiro_home = args.kiro_home.expanduser().resolve() if args.kiro_home else None
         pi_home = args.pi_home.expanduser().resolve() if args.pi_home else None
-        if args.profile:
-            if args.version or args.repo != 'BehindTheMusicTree/agent-config-public':
-                raise ValueError('--profile cannot be combined with --repo or --version')
-            profile = json.loads(args.profile.expanduser().read_text())
-            if args.check:
-                path = check_profile(profile, releases, args.claude_home.expanduser().resolve(),
-                                     args.codex_home.expanduser().resolve(), kiro_home, pi_home)
-            elif args.sync_local:
-                path = synchronize_profile(profile, releases, args.claude_home.expanduser().resolve(),
-                                           args.codex_home.expanduser().resolve(), args.adopt_from, kiro_home, pi_home)
-            else:
-                path = prepare_profile(profile, releases / 'sources')
-        elif args.check:
-            path = check_remote(args.repo, args.version, releases, args.claude_home.expanduser().resolve(),
-                                args.codex_home.expanduser().resolve(), kiro_home, pi_home)
+        profile = json.loads(args.profile.expanduser().read_text())
+        if args.check:
+            path = check_profile(profile, releases, args.claude_home.expanduser().resolve(),
+                                 args.codex_home.expanduser().resolve(), kiro_home, pi_home)
         elif args.sync_local:
-            path = synchronize_remote(args.repo, args.version, releases, args.claude_home.expanduser().resolve(),
-                                      args.codex_home.expanduser().resolve(), args.adopt_from, kiro_home, pi_home)
+            path = synchronize_profile(profile, releases, args.claude_home.expanduser().resolve(),
+                                       args.codex_home.expanduser().resolve(), args.adopt_from, kiro_home, pi_home)
         else:
-            path = prepare_remote(args.repo, args.version, releases)
+            path = prepare_profile(profile, releases / 'sources')
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         sys.stderr.write(f'Failed to prepare published release: {error}\n')
         return 1
