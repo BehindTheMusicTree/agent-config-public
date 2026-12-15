@@ -48,6 +48,9 @@ OFFER_PATH = 'references/handoff-offer.json'
 _HANDOFF_SPEC = importlib.util.spec_from_file_location('handoff_models', Path(__file__).resolve().parent / 'handoff_models.py')
 handoff_models = importlib.util.module_from_spec(_HANDOFF_SPEC)
 _HANDOFF_SPEC.loader.exec_module(handoff_models)
+_PACKAGES_SPEC = importlib.util.spec_from_file_location('pi_packages', Path(__file__).resolve().parent / 'pi_packages.py')
+pi_packages = importlib.util.module_from_spec(_PACKAGES_SPEC)
+_PACKAGES_SPEC.loader.exec_module(pi_packages)
 
 
 def key_line(key):
@@ -261,18 +264,23 @@ def json_change(path, before, data):
     return [(path, before, {'text': dump(data), 'mode': before['mode'] if before else 0o600})]
 
 
-def prepare_pi(policy, pi_home):
+def prepare_pi(policy, pi_home, required=()):
+    """Return the Pi changes of the compaction policy (None when absent) and the required packages, one settings write."""
     changes = []
     path = pi_home / 'settings.json'
+    if policy is None and not required:
+        return changes
     before, data = read_json_object(path, pi_home)
-    compaction = child_object(data, 'compaction', path, 'compaction')
-    compaction['enabled'] = True
-    overrides = child_object(compaction, 'modelOverrides', path, 'compaction.modelOverrides')
-    for model, window in policy['pi_windows'].items():
-        entry = child_object(overrides, model, path, f'compaction.modelOverrides[{model!r}]')
-        entry['reserveTokens'] = window - policy['target']
+    if policy is not None:
+        compaction = child_object(data, 'compaction', path, 'compaction')
+        compaction['enabled'] = True
+        overrides = child_object(compaction, 'modelOverrides', path, 'compaction.modelOverrides')
+        for model, window in policy['pi_windows'].items():
+            entry = child_object(overrides, model, path, f'compaction.modelOverrides[{model!r}]')
+            entry['reserveTokens'] = window - policy['target']
+    pi_packages.merge_required(data, required, path)
     changes.extend(json_change(path, before, data))
-    if policy['align']:
+    if policy is not None and policy['align']:
         path = pi_home / 'models.json'
         before, data = read_json_object(path, pi_home)
         providers = child_object(data, 'providers', path, 'providers')

@@ -112,6 +112,13 @@ try:
     compact.load_policy([engine] if root == engine else [engine, root])
 except (OSError, ValueError) as exc:
     errors.append(str(exc))
+_spec = importlib.util.spec_from_file_location('pi_packages', engine / 'scripts/pi_packages.py')
+pi_packages = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(pi_packages)
+try:
+    pi_packages.load_required([engine] if root == engine else [engine, root])
+except (OSError, ValueError) as exc:
+    errors.append(str(exc))
 if errors:
     raise SystemExit('\n'.join(errors))
 print('Manifests, commands, skills, and local references validated')
