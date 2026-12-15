@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from launchctl_fake import FakeLaunchctl
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('auto_sync', ROOT / 'scripts/manage-auto-sync.py')
 auto = importlib.util.module_from_spec(spec)
@@ -77,27 +79,54 @@ class AutoSyncTests(unittest.TestCase):
         self.assertEqual(target.read_text(), 'personal')
 
     def test_failed_bootstrap_restores_old_configuration(self):
-        with patch.object(auto.sys, 'platform', 'darwin'), patch.object(auto.subprocess, 'run') as run:
-            run.return_value.returncode = 0
+        fake = FakeLaunchctl()
+        with patch.object(auto.sys, 'platform', 'darwin'), patch.object(auto.subprocess, 'run', fake):
             target = auto.install(self.active, self.state, self.agents, 3600, '/bin', self.profile)
             original = target.read_bytes()
             marker = (self.state / 'launchd-installed.plist').read_bytes()
-            failure = type('Result', (), {'returncode': 1, 'stderr': 'failure'})()
-            success = type('Result', (), {'returncode': 0, 'stderr': ''})()
-            run.side_effect = [success, failure, success, success]
+            fake.failing_bootstraps = 1
             with self.assertRaisesRegex(RuntimeError, 'Failed to start'):
                 auto.install(self.active, self.state, self.agents, 7200, '/bin', self.profile)
             self.assertEqual(target.read_bytes(), original)
             self.assertEqual((self.state / 'launchd-installed.plist').read_bytes(), marker)
+            self.assertEqual(fake.loaded[auto.LABEL], str(target))
+
+    def test_uninstall_with_empty_directories_leaves_foreign_job_running(self):
+        fake = FakeLaunchctl()
+        fake.loaded[auto.LABEL] = '/elsewhere/sync.plist'
+        with patch.object(auto.subprocess, 'run', fake):
+            with self.assertRaisesRegex(ValueError, 'loaded from'):
+                auto.uninstall(self.root / 'missing-state', self.root / 'missing-agents')
+        self.assertEqual(fake.commands('bootout'), [])
+        self.assertIn(auto.LABEL, fake.loaded)
+
+    def test_uninstall_without_files_or_loaded_job_does_nothing(self):
+        fake = FakeLaunchctl()
+        with patch.object(auto.subprocess, 'run', fake):
+            auto.uninstall(self.state, self.agents)
+        self.assertEqual(fake.commands('bootout'), [])
+
+    def test_install_refuses_job_loaded_from_another_file(self):
+        fake = FakeLaunchctl()
+        fake.loaded[auto.LABEL] = '/elsewhere/sync.plist'
+        with patch.object(auto.sys, 'platform', 'darwin'), patch.object(auto.subprocess, 'run', fake):
+            with self.assertRaisesRegex(ValueError, 'loaded from'):
+                auto.install(self.active, self.state, self.agents, 3600, '/bin', self.profile)
+        self.assertEqual(fake.commands('bootout'), [])
+        self.assertEqual(fake.commands('bootstrap'), [])
+        self.assertFalse((self.agents / (auto.LABEL + '.plist')).exists())
+        self.assertFalse((self.state / 'launchd-installed.plist').exists())
 
     def test_install_and_remove_managed_job(self):
-        with patch.object(auto.sys, 'platform', 'darwin'), patch.object(auto.subprocess, 'run') as run:
-            run.return_value.returncode = 0
+        fake = FakeLaunchctl()
+        with patch.object(auto.sys, 'platform', 'darwin'), patch.object(auto.subprocess, 'run', fake):
             target = auto.install(self.active, self.state, self.agents, 3600, '/bin', self.profile)
             self.assertTrue(target.exists())
             self.assertTrue((self.state / 'launchd-installed.plist').exists())
+            self.assertEqual(fake.loaded[auto.LABEL], str(target))
             auto.uninstall(self.state, self.agents)
             self.assertFalse(target.exists())
+            self.assertNotIn(auto.LABEL, fake.loaded)
 
 
 if __name__ == '__main__':

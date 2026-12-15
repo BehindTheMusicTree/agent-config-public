@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,25 @@ def environment(path):
         if os.environ.get(key):
             variables[key] = os.environ[key]
     return variables
+
+
+def loaded_path(label):
+    # launchd identifies a job by its label only, so the file it was loaded from is the sole proof of ownership.
+    result = subprocess.run(['launchctl', 'print', f'gui/{os.getuid()}/{label}'], capture_output=True, text=True, check=False)
+    if result.returncode:
+        return None
+    for line in result.stdout.splitlines():
+        match = re.fullmatch(r'\tpath = (.+)', line)
+        if match:
+            return Path(match.group(1))
+    raise RuntimeError(f'Cannot read the loaded path of {label}')
+
+
+def refuse_foreign_job(label, target):
+    loaded = loaded_path(label)
+    if loaded is not None and os.path.realpath(loaded) != os.path.realpath(target):
+        raise ValueError(f'Refusing to touch {label}: loaded from {loaded}, not {target}')
+    return loaded is not None
 
 
 def install(config, agents, marker):
@@ -27,12 +47,14 @@ def install(config, agents, marker):
         raise ValueError(f'Refusing to overwrite modified or unmanaged job: {target}')
     if marker.exists() and not target.exists():
         raise ValueError(f'Managed scheduler file is missing: {target}')
+    loaded = refuse_foreign_job(label, target)
     marker.parent.mkdir(parents=True, exist_ok=True)
     agents.mkdir(parents=True, exist_ok=True)
     previous = target.read_bytes() if target.exists() else None
     previous_marker = marker.read_bytes() if marker.exists() else None
     domain = f'gui/{os.getuid()}'
-    subprocess.run(['launchctl', 'bootout', f'{domain}/{label}'], capture_output=True, check=False)
+    if loaded:
+        subprocess.run(['launchctl', 'bootout', f'{domain}/{label}'], capture_output=True, check=False)
     fd, name = tempfile.mkstemp(prefix='.agent-config-', dir=agents)
     try:
         with os.fdopen(fd, 'wb') as stream:
@@ -67,6 +89,7 @@ def uninstall(label, agents, marker):
         raise ValueError('Refusing symlinked scheduler files')
     if target.exists() and (not marker.exists() or target.read_bytes() != marker.read_bytes()):
         raise ValueError(f'Refusing to remove modified or unmanaged job: {target}')
-    subprocess.run(['launchctl', 'bootout', f'gui/{os.getuid()}/{label}'], capture_output=True, check=False)
+    if refuse_foreign_job(label, target):
+        subprocess.run(['launchctl', 'bootout', f'gui/{os.getuid()}/{label}'], capture_output=True, check=False)
     target.unlink(missing_ok=True)
     marker.unlink(missing_ok=True)
