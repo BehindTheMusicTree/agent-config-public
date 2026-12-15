@@ -1021,6 +1021,30 @@ class PiHandoffExtensionTests(unittest.TestCase):
         _, _, switch = self.handoff(recap)
         self.assertIn('switchSession', [call[0] for call in switch])
 
+    def test_writer_phase_round_trips_into_the_target_and_the_manual_command(self):
+        self.use_routes(self.ROUTED)
+        checkout = self.root / "phase checkout"
+        checkout.mkdir()
+        git = ['git', '-C', str(checkout), '-c', 'user.name=test', '-c', 'user.email=test@example.invalid']
+        subprocess.run([*git, 'init', '-q', '-b', 'feature/271-x'], check=True, capture_output=True)
+        subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'init'], check=True, capture_output=True)
+        recap = '# Handoff \u2014 agent-config-public, task: 271\n\nBody.\n'
+        writer = subprocess.run(
+            [sys.executable, str(ROOT / 'scripts/write-pi-handoff.py'), '--dir', str(checkout), '--task', '271',
+             '--provider', 'anthropic', '--model', 'claude-haiku-5-5', '--thinking', 'xhigh',
+             '--instruction', INSTRUCTION, '--phase', 'implement'],
+            input=recap, capture_output=True, text=True, env={**os.environ, 'HOME': str(self.root / 'writer-home')})
+        self.assertEqual(writer.returncode, 0, writer.stderr)
+        written, command = writer.stdout.splitlines()
+        path = written.removeprefix('written: ')
+        _, _, switch = self.handoff_written(path)
+        target = next(call[1] for call in switch if call[0] == 'switchSession')
+        target_data = json.loads(Path(target).read_text().splitlines()[1])['data']
+        self.assertEqual(target_data['phase'], 'implement')
+        argv = shlex.split(command)
+        self.assertEqual(argv[argv.index('--thinking'):argv.index('--thinking') + 4],
+                         ['--thinking', 'xhigh', '--agent-config-phase', 'implement'])
+
     def test_writer_output_round_trips_through_the_switch(self):
         """The real writer's file and launch line drive the switch; the manual command names the same target and kickoff."""
         checkout = self.root / "checkout's copy"
