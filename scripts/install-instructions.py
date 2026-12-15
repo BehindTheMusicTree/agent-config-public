@@ -18,6 +18,8 @@ STATE = '.agent-config-instructions.json'
 LEGACY_POLICY = re.compile(r'agent-config/workflow-policies/[a-z0-9]+(?:-[a-z0-9]+)*\.md')
 TITLE = re.compile(r'#\s')
 
+# Set before the local import below: the snapshot must not gain bytecode caches.
+sys.dont_write_bytecode = True
 _spec = importlib.util.spec_from_file_location('review_models', Path(__file__).resolve().parent / 'review_models.py')
 review_models = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(review_models)
