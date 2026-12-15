@@ -31,6 +31,31 @@ class HandoffWorkflowTests(unittest.TestCase):
                 for phrase in ('**Reading rule**', 'grep -n', 'line range', 'already written'):
                     self.assertIn(phrase, text)
 
+    def test_pi_structural_lookup_in_following(self):
+        for path in ADAPTERS:
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                start = text.index('- **Following**:')
+                following = text[start:text.index('- **Remaining**:', start)]
+                self.assertIn('target is `pi` and the next step in planning, diagnosis or review '
+                              'has an unresolved structural question', following)
+                self.assertIn('after the resume and state checks, the reading rule and any owed question '
+                              'or approval, but before broad searches', following)
+                self.assertRegex(following, r"`graphify query '[^']+\?' --budget \d+`")
+
+    def test_pi_graphless_and_non_structural_handoffs_keep_targeted_search(self):
+        for path in ADAPTERS:
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                start = text.index('- **Following**:')
+                following = text[start:text.index('- **Remaining**:', start)]
+                self.assertIn('Require an installed graphify and `graphify-out/graph.json`', following)
+                self.assertIn('if availability is unknown, make the step conditional at resume', following)
+                self.assertIn('already answered, carry forward the useful result or pointer', following)
+                self.assertIn('Omit the command for runtime or status checks, known line locations, '
+                              'or a checkout without the graph or tool', following)
+                self.assertIn('Use targeted search and reads if the graph is unavailable or inconclusive', following)
+
     def test_implementation_phase_uses_planning_guide(self):
         for path in ADAPTERS:
             with self.subTest(path=path):
