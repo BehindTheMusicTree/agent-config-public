@@ -47,7 +47,8 @@ class PrContextCheckpointTests(unittest.TestCase):
         self.assertIn('in Pi, act as on `offer_model_switch`', handoff)
         for text in ('pr-bump-release', 'call the `agent_config_use_phase_model` tool with phase `pr-bump-release` '
                      'without asking', 'continue on the current model', 'ask whether to switch',
-                     'wait for the user to confirm it'):
+                     'wait for the user to confirm it', 'when the user named no model or effort for this run',
+                     'takes precedence over the phase default'):
             with self.subTest(text=text):
                 self.assertIn(text, switch)
         self.assertNotIn('pi --list-models', first)

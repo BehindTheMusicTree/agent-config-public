@@ -677,6 +677,22 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  // Applies a provider model, then an effort, and returns the state before and after. Pi may keep another level than
+  // the one requested (it clamps), so callers compare the returned state with what they asked for.
+  const applyModel = async (ctx: ExtensionContext, target: { provider: string; id: string; effort: ThinkingLevel | null }) => {
+    const current = ctx.model;
+    const before = current ? `${current.provider}/${current.id} at ${pi.getThinkingLevel()}` : "no model";
+    if (current?.provider !== target.provider || current?.id !== target.id) {
+      const found = ctx.modelRegistry.find(target.provider, target.id);
+      if (!found) throw new Error(`${target.provider}/${target.id} is not available`);
+      if (!(await pi.setModel(found))) throw new Error(`${target.provider}/${target.id} has no configured authentication`);
+    }
+    if (target.effort) pi.setThinkingLevel(target.effort);
+    const now = ctx.model;
+    const after = now ? `${now.provider}/${now.id} at ${pi.getThinkingLevel()}` : "no model";
+    return { before, after };
+  };
+
   // Switches this session to the model and effort the Handoff models table gives a phase, in the column of the
   // current model's family, so a session moves to its execution model without a handoff.
   const usePhaseModel = async (ctx: ExtensionContext, phase: string): Promise<string> => {
@@ -687,14 +703,34 @@ export default function (pi: ExtensionAPI) {
     const cell = PHASE_MODELS[column]?.[phase];
     if (!cell) throw new Error(`the Handoff models table has no ${column} model for phase ${phase}`);
     const id = resolveModel(cell.model, current.provider, current, ctx.modelRegistry.getAvailable());
-    const before = `${current.provider}/${current.id} at ${pi.getThinkingLevel()}`;
-    if (id !== current.id) {
-      const found = ctx.modelRegistry.find(current.provider, id);
-      if (!found) throw new Error(`${current.provider}/${id} is not available`);
-      if (!(await pi.setModel(found))) throw new Error(`${current.provider}/${id} has no configured authentication`);
+    const { before, after } = await applyModel(ctx, { provider: current.provider, id, effort: (cell.effort as ThinkingLevel) || null });
+    return after === before ? `Unchanged: ${after}.` : `Switched from ${before} to ${after}.`;
+  };
+
+  // Switches to a model the user named, across providers: an exact ID, or a Claude tier with its provider. An exact
+  // ID must be unique across providers unless the provider is given. Nothing is substituted when the request fails.
+  const useNamedModel = async (
+    ctx: ExtensionContext,
+    request: { model: string; provider?: string; effort?: string },
+  ): Promise<string> => {
+    if (request.effort !== undefined && !THINKING.has(request.effort)) throw new Error(`${request.effort} is not a thinking level`);
+    const available = ctx.modelRegistry.getAvailable();
+    let provider = request.provider;
+    if (provider === undefined) {
+      if (CLAUDE_TIERS.has(request.model)) throw new Error("a Claude tier needs a provider");
+      const matches = available.filter((m) => m.id === request.model);
+      if (matches.length === 0) throw new Error(`no available model ${request.model}`);
+      if (matches.length > 1) throw new Error(`${request.model} is ambiguous; give a provider`);
+      provider = matches[0].provider;
     }
-    if (cell.effort) pi.setThinkingLevel(cell.effort as ThinkingLevel);
-    const after = `${current.provider}/${id} at ${pi.getThinkingLevel()}`;
+    const id = CLAUDE_TIERS.has(request.model) ? resolveModel(request.model, provider, ctx.model, available) : request.model;
+    const effort = (request.effort as ThinkingLevel | undefined) ?? null;
+    const { before, after } = await applyModel(ctx, { provider, id, effort });
+    // Without a requested effort, the level Pi keeps after the switch is the expected one.
+    const wanted = `${provider}/${id} at ${effort ?? pi.getThinkingLevel()}`;
+    if (after !== wanted) {
+      throw new Error(`${wanted} was requested but ${after} is in effect; the switch may be partial`);
+    }
     return after === before ? `Unchanged: ${after}.` : `Switched from ${before} to ${after}.`;
   };
 
@@ -702,11 +738,26 @@ export default function (pi: ExtensionAPI) {
     name: TOOL,
     label: "Use phase model",
     description:
-      "Switch this session to the model and effort that the global Handoff models table gives a phase " +
-      "(for example implement or pr-bump-release), in the column of the current model's family. Reports the change.",
-    parameters: Type.Object({ phase: Type.String({ description: "A phase of the Handoff models table" }) }),
+      "Switch this session to a model. Give a phase to use the model and effort that the global Handoff models table " +
+      "gives it, in the column of the current model's family (for example implement or pr-bump-release). Or give a model, " +
+      "an exact ID or a Claude tier with its provider, and an optional effort, to switch across providers. " +
+      "Give either a phase or a model, not both. Reports the change.",
+    parameters: Type.Object({
+      phase: Type.Optional(Type.String({ description: "A phase of the Handoff models table" })),
+      model: Type.Optional(Type.String({ description: "An exact model ID, or a Claude tier: opus, sonnet or haiku" })),
+      provider: Type.Optional(Type.String({ description: "The provider of model; required for a Claude tier" })),
+      effort: Type.Optional(Type.String({ description: "off, minimal, low, medium, high, xhigh or max" })),
+    }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const text = await usePhaseModel(ctx, params.phase);
+      const named = params.model !== undefined || params.provider !== undefined || params.effort !== undefined;
+      if (params.phase !== undefined && named) throw new Error("phase cannot be combined with model, provider or effort");
+      if (params.provider === "") throw new Error("provider must not be empty");
+      if (params.phase === undefined && !params.model) {
+        throw new Error("give a phase, or a model with an optional provider and effort");
+      }
+      const text = params.phase !== undefined
+        ? await usePhaseModel(ctx, params.phase)
+        : await useNamedModel(ctx, { model: params.model as string, provider: params.provider, effort: params.effort });
       return { content: [{ type: "text", text }], details: undefined };
     },
   });

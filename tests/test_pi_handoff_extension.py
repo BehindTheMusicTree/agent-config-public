@@ -35,7 +35,7 @@ HANDOFF_TABLE = '''# Global
 ## Next
 '''
 FAKE_TYPEBOX = '{"name": "typebox", "type": "module", "exports": "./index.mjs"}\n'
-FAKE_TYPEBOX_INDEX = 'export const Type = { Object: (properties) => ({ type: "object", properties }), String: (o) => ({ type: "string", ...o }) };\n'
+FAKE_TYPEBOX_INDEX = 'export const Type = { Object: (properties) => ({ type: "object", properties }), String: (o) => ({ type: "string", ...o }), Optional: (schema) => ({ ...schema, optional: true }) };\n'
 
 # Stand-in for the Pi package: the SessionManager parts the extension uses, with Pi's header and entry shapes.
 FAKE_PACKAGE = '{"name": "@earendil-works/pi-coding-agent", "type": "module", "exports": "./index.mjs"}\n'
@@ -80,7 +80,7 @@ const handlers = {};
 const commands = {};
 const tools = {};
 const log = [];
-const state = { thinking: "off", setModelOk: true };
+const state = { thinking: "off", setModelOk: true, model: undefined, clamp: null };
 const pi = {
   on: (name, handler) => { (handlers[name] ??= []).push(handler); },
   registerCommand: (name, spec) => { commands[name] = spec; },
@@ -88,8 +88,12 @@ const pi = {
   appendEntry: (customType, data) => { log.push(["appendEntry", customType, data]); },
   sendUserMessage: (text, options) => { log.push(["sendUserMessage", text, options ?? null]); },
   getThinkingLevel: () => state.thinking,
-  setThinkingLevel: (level) => { state.thinking = level; log.push(["setThinkingLevel", level]); },
-  setModel: async (model) => { log.push(["setModel", `${model.provider}/${model.id}`]); return state.setModelOk; },
+  setThinkingLevel: (level) => { state.thinking = state.clamp ?? level; log.push(["setThinkingLevel", level]); },
+  setModel: async (model) => {
+    log.push(["setModel", `${model.provider}/${model.id}`]);
+    if (state.setModelOk) state.model = { provider: model.provider, id: model.id };
+    return state.setModelOk;
+  },
 };
 const extensionModule = await import(pathToFileURL(extension).href);
 extensionModule.default(pi);
@@ -98,10 +102,11 @@ function context(step) {
   const branch = step.branch ?? [];
   const models = step.models ?? [MODEL_DEFAULT];
   const [provider, id] = (step.model ?? "anthropic/claude-opus-5-5").split("/");
+  state.model = { provider, id };
   return {
     cwd: step.cwd,
     hasUI: step.hasUI ?? true,
-    model: { provider, id },
+    get model() { return state.model; },
     signal: undefined,
     abort: () => { log.push(["abort"]); },
     getContextUsage: () => (step.tokens === undefined ? undefined : { tokens: step.tokens, contextWindow: 200000, percent: null }),
@@ -145,6 +150,7 @@ for (const step of steps) {
   log.length = 0;
   if (step.thinking !== undefined) state.thinking = step.thinking;
   state.setModelOk = step.setModelOk ?? true;
+  state.clamp = step.clamp ?? null;
   if (step.call === "parseLaunch") {
     out.push(extensionModule.parseLaunch(step.text));
     continue;
@@ -417,6 +423,61 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertEqual(unknown_phase, [['toolError', 'the Handoff models table has no claude model for phase ship']])
         self.assertEqual(other, [['toolError', 'provider google has no Handoff models column']])
         self.assertEqual(no_auth[-1], ['toolError', 'anthropic/claude-haiku-5-5 has no configured authentication'])
+
+    def test_explicit_model_switches_provider_in_place(self):
+        codex = ['openai-codex/gpt-6.2-sol', 'anthropic/claude-haiku-5-5']
+        tool = 'agent_config_use_phase_model'
+        exact, tier, same_model, effort_only, kept_effort, = self.run_steps(
+            {'tool': tool, 'params': {'model': 'claude-haiku-5-5', 'provider': 'anthropic', 'effort': 'xhigh'},
+             'models': codex, 'model': 'openai-codex/gpt-6.3-astra', 'thinking': 'medium'},
+            {'tool': tool, 'params': {'model': 'haiku', 'provider': 'anthropic', 'effort': 'xhigh'},
+             'models': codex, 'model': 'openai-codex/gpt-6.3-astra', 'thinking': 'medium'},
+            {'tool': tool, 'params': {'model': 'claude-haiku-5-5', 'provider': 'anthropic', 'effort': 'high'},
+             'models': codex, 'model': 'anthropic/claude-haiku-5-5', 'thinking': 'medium'},
+            {'tool': tool, 'params': {'model': 'claude-haiku-5-5', 'provider': 'anthropic', 'effort': 'high'},
+             'models': codex, 'model': 'anthropic/claude-haiku-5-5', 'thinking': 'high'},
+            {'tool': tool, 'params': {'model': 'claude-haiku-5-5', 'provider': 'anthropic'},
+             'models': codex, 'model': 'openai-codex/gpt-6.2-sol', 'thinking': 'medium'})
+        self.assertEqual(exact, [
+            ['setModel', 'anthropic/claude-haiku-5-5'], ['setThinkingLevel', 'xhigh'],
+            ['toolResult', 'Switched from openai-codex/gpt-6.3-astra at medium to anthropic/claude-haiku-5-5 at xhigh.']])
+        self.assertEqual(tier, exact)
+        self.assertEqual(same_model, [['setThinkingLevel', 'high'],
+                                      ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at medium to anthropic/claude-haiku-5-5 at high.']])
+        self.assertEqual(effort_only, [['setThinkingLevel', 'high'], ['toolResult', 'Unchanged: anthropic/claude-haiku-5-5 at high.']])
+        self.assertEqual(kept_effort, [['setModel', 'anthropic/claude-haiku-5-5'],
+                                       ['toolResult', 'Switched from openai-codex/gpt-6.2-sol at medium to anthropic/claude-haiku-5-5 at medium.']])
+
+    def test_explicit_model_rejects_ambiguous_or_partial_requests_without_a_substitute(self):
+        models = ['openai-codex/shared-model', 'anthropic/shared-model', 'openai-codex/gpt-6.2-sol']
+        tool = 'agent_config_use_phase_model'
+        tier_without_provider, ambiguous, bad_effort, mixed, empty_model, unauthenticated, clamped = self.run_steps(
+            {'tool': tool, 'params': {'model': 'haiku'}, 'models': models, 'model': 'openai-codex/gpt-6.2-sol'},
+            {'tool': tool, 'params': {'model': 'shared-model'}, 'models': models, 'model': 'openai-codex/gpt-6.2-sol'},
+            {'tool': tool, 'params': {'model': 'gpt-6.2-sol', 'effort': 'turbo'}, 'models': models,
+             'model': 'openai-codex/gpt-6.2-sol'},
+            {'tool': tool, 'params': {'phase': 'implement', 'effort': 'high'}, 'models': models,
+             'model': 'openai-codex/gpt-6.2-sol'},
+            {'tool': tool, 'params': {'provider': 'anthropic'}, 'models': models, 'model': 'openai-codex/gpt-6.2-sol'},
+            {'tool': tool, 'params': {'model': 'shared-model', 'provider': 'anthropic', 'effort': 'high'},
+             'models': models, 'model': 'openai-codex/gpt-6.2-sol', 'setModelOk': False},
+            {'tool': tool, 'params': {'model': 'shared-model', 'provider': 'anthropic', 'effort': 'xhigh'},
+             'models': models, 'model': 'openai-codex/gpt-6.2-sol', 'clamp': 'high'})
+        self.assertEqual(tier_without_provider, [['toolError', 'a Claude tier needs a provider']])
+        self.assertEqual(ambiguous, [['toolError', 'shared-model is ambiguous; give a provider']])
+        self.assertEqual(bad_effort, [['toolError', 'turbo is not a thinking level']])
+        self.assertEqual(mixed, [['toolError', 'phase cannot be combined with model, provider or effort']])
+        self.assertEqual(empty_model, [['toolError', 'give a phase, or a model with an optional provider and effort']])
+        self.assertEqual(unauthenticated[-1], ['toolError', 'anthropic/shared-model has no configured authentication'])
+        self.assertEqual(clamped[-1], ['toolError', 'anthropic/shared-model at xhigh was requested but anthropic/shared-model at high is in effect; the switch may be partial'])
+
+    def test_phase_model_tool_reports_the_level_pi_keeps_without_failing(self):
+        claude = ['anthropic/claude-haiku-5-5', 'anthropic/claude-opus-5-5']
+        clamped, = self.run_steps(
+            {'tool': 'agent_config_use_phase_model', 'params': {'phase': 'implement'}, 'models': claude,
+             'model': 'anthropic/claude-opus-5-5', 'thinking': 'medium', 'clamp': 'high'})
+        self.assertEqual(clamped, [['setModel', 'anthropic/claude-haiku-5-5'], ['setThinkingLevel', 'xhigh'],
+                                   ['toolResult', 'Switched from anthropic/claude-opus-5-5 at medium to anthropic/claude-haiku-5-5 at high.']])
 
     def test_phase_model_tool_prefers_the_latest_version_and_its_alias_over_snapshots(self):
         tool = 'agent_config_use_phase_model'
