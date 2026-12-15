@@ -810,6 +810,15 @@ class PiHandoffGeneratorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Exactly one source'):
             pi_extension.render_handoff(self.source, [self.source, private])
 
+    def test_quota_routes_come_from_the_single_source_that_ships_them(self):
+        routes = {'routes': {'plan': ['openai-codex/gpt-6.2-astra:medium', 'anthropic/claude-opus-5-5:medium']}}
+        (self.source / 'settings').mkdir(exist_ok=True)
+        (self.source / 'settings/pi-routes.json').write_text(json.dumps(routes))
+        text = pi_extension.render_handoff(self.source)
+        self.assertIn('const ROUTES: Record<string, [RouteCell, RouteCell]> | null = {"plan": [{"provider": "openai-codex", "id": "gpt-6.2-astra", "effort": "medium"}, {"provider": "anthropic", "id": "claude-opus-5-5", "effort": "medium"}]};', text)
+        (self.source / 'settings/pi-routes.json').unlink()
+        self.assertIn('const ROUTES: Record<string, [RouteCell, RouteCell]> | null = null;', pi_extension.render_handoff(self.source))
+
     def run_cli(self, *args):
         return subprocess.run([sys.executable, str(ROOT / 'scripts/sync-pi-extension.py'), '--pi-home', str(self.pi_home),
                                *args], capture_output=True, text=True, check=False)

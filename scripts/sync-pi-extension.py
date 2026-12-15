@@ -139,6 +139,7 @@ export default function (pi: ExtensionAPI) {
 
 
 HANDOFF_TEMPLATE = r'''%(marker)s
+import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -154,9 +155,16 @@ const OFFER_TIMEOUT_MS = %(offer_timeout_ms)d;
 // of implement or pr-bump-release that no reasoning phase uses. A run on an execution model is offered only when idle.
 const PHASE_MODELS: Record<string, Record<string, { model: string; effort: string | null }>> | null = %(phase_models)s;
 const EXECUTION_MODELS: Record<string, string[]> = %(execution_models)s;
+// Phase -> [preferred, fallback] cells of the quota routes (null without settings/pi-routes.json).
+type RouteCell = { provider: string; id: string; effort: ThinkingLevel };
+const ROUTES: Record<string, [RouteCell, RouteCell]> | null = %(routes)s;
 // Pi provider -> Handoff models column.
 const COLUMNS: Record<string, string> = { anthropic: "claude", "openai-codex": "codex" };
 const CLAUDE_TIERS = new Set(["opus", "sonnet", "haiku"]);
+// The usage extension's identity in `pi --usage` output and the provider name it reports per Pi provider.
+const QUOTA_EXTENSION = "@hk_net/pi-usage-bars";
+const QUOTA_NAMES: Record<string, string> = { anthropic: "claude", "openai-codex": "codex" };
+const QUOTA_PROBE_MS = 5000;
 const TOOL = "agent_config_use_phase_model";
 const TYPE = "agent-config-handoff";
 const COMMAND = "agent-config-handoff";
@@ -752,9 +760,59 @@ export default function (pi: ExtensionAPI) {
     return { before, after };
   };
 
+  // Reads a cell's subscription quota through the usage extension, in its own `pi` process so this session is
+  // untouched. "exhausted" only when a visible window is at 100 percent; anything unreadable is "unknown", never exhausted.
+  const quotaOf = (cell: RouteCell): Promise<"exhausted" | "available" | "unknown"> =>
+    new Promise((done) => {
+      const child = spawn("pi", ["-p", "--no-session", "--provider", cell.provider, "--model", cell.id, "--usage"], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      const timer = setTimeout(() => child.kill("SIGKILL"), QUOTA_PROBE_MS);
+      child.stdout.on("data", (chunk) => (output += chunk));
+      child.stderr.on("data", (chunk) => (output += chunk));
+      child.on("error", () => {
+        clearTimeout(timer);
+        done("unknown");
+      });
+      child.on("close", () => {
+        clearTimeout(timer);
+        const name = QUOTA_NAMES[cell.provider];
+        for (const line of output.split("\n")) {
+          let data: any;
+          try {
+            data = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (data?.extension !== QUOTA_EXTENSION || data.provider !== name) continue;
+          const windows = [data.sessionHidden ? null : data.session, data.weeklyHidden ? null : data.weekly];
+          const visible = windows.filter((w): w is number => typeof w === "number");
+          if (data.status !== "ok" || visible.length === 0) return done("unknown");
+          return done(visible.some((w) => w >= 100) ? "exhausted" : "available");
+        }
+        done("unknown");
+      });
+    });
+
+  // A phase with a quota route runs on its preferred cell unless that provider's quota is exhausted; then on the
+  // fallback, which must not be exhausted too. The reason is reported with the change.
+  const routePhase = async (ctx: ExtensionContext, phase: string, [preferred, fallback]: [RouteCell, RouteCell]) => {
+    const exhausted = (await quotaOf(preferred)) === "exhausted";
+    if (exhausted && (await quotaOf(fallback)) === "exhausted") {
+      throw new Error(`both ${preferred.provider} and ${fallback.provider} quotas are exhausted for phase ${phase}`);
+    }
+    const cell = exhausted ? fallback : preferred;
+    const { before, after } = await applyModel(ctx, { provider: cell.provider, id: cell.id, effort: cell.effort });
+    const reason = exhausted ? `${preferred.provider} quota exhausted` : `${preferred.provider} preferred for ${phase}`;
+    return after === before ? `Unchanged: ${after} (${reason}).` : `Switched from ${before} to ${after} (${reason}).`;
+  };
+
   // Switches this session to the model and effort the Handoff models table gives a phase, in the column of the
   // current model's family, so a session moves to its execution model without a handoff.
   const usePhaseModel = async (ctx: ExtensionContext, phase: string): Promise<string> => {
+    const route = ROUTES?.[phase];
+    if (route) return routePhase(ctx, phase, route);
     if (!PHASE_MODELS) throw new Error("no Handoff models table is installed");
     const current = ctx.model;
     const column = current ? COLUMNS[current.provider] : undefined;
@@ -831,10 +889,18 @@ def _load(name, filename):
     return module
 
 
+def _routes_json(routes):
+    if routes is None:
+        return None
+    cell = lambda c: {'provider': c['provider'], 'id': c['id'], 'effort': c['effort']}
+    return {phase: [cell(preferred), cell(fallback)] for phase, (preferred, fallback) in routes.items()}
+
+
 def render_handoff(root, table_roots=None):
     """Render the handoff extension from root's offer settings and the Handoff models table of table_roots."""
     threshold, auto_threshold, timeout = _load('context_size', 'context-size.py').load_pi_settings(root)
     handoff_models = _load('handoff_models', 'handoff_models.py')
+    pi_routes = _load('pi_routes', 'pi_routes.py')
     table = handoff_models.load(table_roots if table_roots is not None else [root])
     return HANDOFF_TEMPLATE % {
         'marker': HANDOFF_MARKER,
@@ -843,6 +909,7 @@ def render_handoff(root, table_roots=None):
         'offer_timeout_ms': timeout * 1000,
         'phase_models': json.dumps(handoff_models.phase_models(table)) if table else 'null',
         'execution_models': json.dumps(handoff_models.execution_models(table) if table else {}),
+        'routes': json.dumps(_routes_json(pi_routes.load(table_roots if table_roots is not None else [root]))),
     }
 
 
