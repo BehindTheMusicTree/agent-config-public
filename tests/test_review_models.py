@@ -61,7 +61,14 @@ class ReviewModelsTests(unittest.TestCase):
                 self.assertIn('| anthropic | claude-sonnet-5-5/medium | claude-opus-5-5/medium |', text)
                 self.assertIn('| openai-codex | gpt-6.2-sol/medium | gpt-6.2-astra/medium |', text)
                 self.assertIn('standard `sonnet`, deep `opus`', text)
+                self.assertIn('Kiro model IDs for the anthropic row: standard `claude-sonnet-5.5`, '
+                              'deep `claude-opus-5.5`.', text)
                 self.assertIn('above `medium`', text)
+
+    def test_kiro_model_ids_use_catalog_dots(self):
+        self.assertEqual(review_models.kiro_model('claude-sonnet-5-5'), 'claude-sonnet-5.5')
+        self.assertEqual(review_models.kiro_model('claude-opus-4-8'), 'claude-opus-4.8')
+        self.assertEqual(review_models.kiro_model('claude-haiku-5'), 'claude-haiku-5')
 
     def test_effort_above_cap_fails_rendering(self):
         bad = self.variant(**{'openai-codex': {'standard': 'gpt-6.2-sol/medium', 'deep': 'gpt-6.2-astra/high'}})
