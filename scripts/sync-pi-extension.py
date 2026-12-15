@@ -768,7 +768,11 @@ export default function (pi: ExtensionAPI) {
         stdio: ["ignore", "pipe", "pipe"],
       });
       let output = "";
-      const timer = setTimeout(() => child.kill("SIGKILL"), QUOTA_PROBE_MS);
+      // Resolves at the deadline: a grandchild holding the pipes open must not keep the session waiting.
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        done("unknown");
+      }, QUOTA_PROBE_MS);
       child.stdout.on("data", (chunk) => (output += chunk));
       child.stderr.on("data", (chunk) => (output += chunk));
       child.on("error", () => {
