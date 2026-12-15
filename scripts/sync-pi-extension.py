@@ -182,17 +182,25 @@ const LAUNCH_META = "agent-config-launch-v1: ";
 
 type ThinkingLevel = Parameters<ExtensionAPI["setThinkingLevel"]>[0];
 type Part = { type?: string; text?: unknown };
-type Data = { state?: string; provider?: string; model?: string; thinking?: ThinkingLevel | null };
+type Data = { state?: string; provider?: string; model?: string; thinking?: ThinkingLevel | null; phase?: string };
 type Launch = {
   dir: string;
   provider?: string;
   model?: string;
   thinking?: ThinkingLevel;
+  phase?: string;
   recapPath: string;
   instruction: string;
   line: string;
 };
-type Target = { dir: string; provider: string; model: string; thinking: ThinkingLevel | null; recapPath: string };
+type Target = {
+  dir: string;
+  provider: string;
+  model: string;
+  thinking: ThinkingLevel | null;
+  phase?: string;
+  recapPath: string;
+};
 type Handoff = { after: string | null; thinking: ThinkingLevel; recapPath: string | null };
 
 const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -250,6 +258,7 @@ export function parseLaunch(recap: string): Launch | null {
     let provider: string | undefined;
     let model: string | undefined;
     let thinking: ThinkingLevel | undefined;
+    let phase: string | undefined;
     let recapPath: string | undefined;
     let instruction: string | undefined;
     let valid = true;
@@ -258,6 +267,7 @@ export function parseLaunch(recap: string): Launch | null {
       if (token === "--provider") provider = tokens[++i];
       else if (token === "--model") model = tokens[++i];
       else if (token === "--thinking") thinking = tokens[++i] as ThinkingLevel;
+      else if (token === `--${PHASE_FLAG}`) phase = tokens[++i];
       else if (token.startsWith("@")) recapPath = token.slice(1);
       else if (token.startsWith("-")) valid = false;
       else if (recapPath === undefined && i + 1 < tokens.length && /^\/.*\.md$/.test(token)) recapPath = token;
@@ -270,7 +280,7 @@ export function parseLaunch(recap: string): Launch | null {
       provider = model.slice(0, slash);
       model = model.slice(slash + 1);
     }
-    return { dir: tokens[1], provider, model, thinking, recapPath, instruction, line };
+    return { dir: tokens[1], provider, model, thinking, ...(phase ? { phase } : {}), recapPath, instruction, line };
   }
   return null;
 }
@@ -297,7 +307,9 @@ export function readLaunch(recap: string, recapPath: string): { launch: Launch }
   }
   const record = data as Record<string, unknown>;
   const fields = ["client", "dir", "provider", "model", "thinking", "recapPath", "instruction"];
-  if (Object.keys(record).sort().join() !== [...fields].sort().join()) {
+  // A routed launch adds its phase; the record of any other launch keeps the fields it always had.
+  const expected = record.phase === undefined ? fields : [...fields, "phase"];
+  if (Object.keys(record).sort().join() !== [...expected].sort().join()) {
     return { invalid: "the launch record does not have exactly the expected fields" };
   }
   const text = (value: unknown): string | null => (typeof value === "string" && value.length > 0 ? value : null);
@@ -317,8 +329,10 @@ export function readLaunch(recap: string, recapPath: string): { launch: Launch }
     return { invalid: "the launch record names an unknown thinking level" };
   }
   const level = thinking === null ? undefined : (thinking as ThinkingLevel);
-  const line = launchLine({ dir, provider, model, thinking: level, recapPath, instruction });
-  return { launch: { dir, provider, model, thinking: level, recapPath, instruction, line } };
+  const phase = record.phase === undefined ? undefined : text(record.phase);
+  if (phase === null) return { invalid: "the launch record names an invalid phase" };
+  const line = launchLine({ dir, provider, model, thinking: level, ...(phase ? { phase } : {}), recapPath, instruction });
+  return { launch: { dir, provider, model, thinking: level, ...(phase ? { phase } : {}), recapPath, instruction, line } };
 }
 
 // The resume line the writer prints, rebuilt from the record for manual use only. It is never executed from the recap.
@@ -326,6 +340,7 @@ function launchLine(launch: Omit<Launch, "line">): string {
   const quote = (text: string): string => (/^[\w@+=:,./-]+$/.test(text) ? text : `'${text.replace(/'/g, "'\\''")}'`);
   const parts = [`cd '${launch.dir.replace(/'/g, "'\\''")}' && pi --provider ${quote(launch.provider ?? "")} --model ${quote(launch.model ?? "")}`];
   if (launch.thinking) parts.push(`--thinking ${launch.thinking}`);
+  if (launch.phase) parts.push(`--${PHASE_FLAG} ${quote(launch.phase)}`);
   parts.push(`'@${launch.recapPath.replace(/'/g, "'\\''")}' '${launch.instruction.replace(/'/g, "'\\''")}'`);
   return parts.join(" ");
 }
@@ -344,6 +359,7 @@ export function createTargetSession(ctx: ExtensionCommandContext, target: Target
     provider: target.provider,
     model: target.model,
     thinking: target.thinking,
+    ...(target.phase ? { phase: target.phase } : {}),
     recap: target.recapPath,
   });
   const file = manager.getSessionFile();
@@ -484,6 +500,12 @@ export default function (pi: ExtensionAPI) {
       else if (data.state === "started") target = null;
     }
     if (!target) return;
+    // A routed phase reads the quotas again here, before the kickoff, and blocks it when it cannot be routed.
+    if (target.phase) {
+      await routeLaunch(ctx, target.phase);
+      pi.appendEntry(TYPE, { state: "started", applied: launchError === null });
+      return;
+    }
     const found = target.provider && target.model ? ctx.modelRegistry.find(target.provider, target.model) : undefined;
     const applied = found !== undefined && (await pi.setModel(found));
     if (applied && target.thinking) pi.setThinkingLevel(target.thinking);
@@ -538,11 +560,8 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (event, ctx) => {
     scan(ctx);
     if (event.reason !== "resume") return;
-    try {
-      await applyTarget(ctx);
-    } catch (error) {
-      reportError(ctx, error);
-    }
+    launch = applyTarget(ctx).catch((error) => reportError(ctx, error));
+    await launch;
   });
 
   // The requested entry moves the leaf, so the recap search starts from the leaf read before it is appended.
@@ -738,6 +757,9 @@ export default function (pi: ExtensionAPI) {
     if (!provider || !ctx.modelRegistry.find(provider, launch.model)) {
       return fallback("unknown-model", `${provider ?? "no provider"}/${launch.model} is unavailable; ${resume}`);
     }
+    if (launch.phase && !ROUTES?.[launch.phase]) {
+      return fallback("unrouted-phase", `phase ${launch.phase} has no quota route; ${resume}`);
+    }
     let target: string;
     try {
       target = createTargetSession(ctx, {
@@ -746,6 +768,7 @@ export default function (pi: ExtensionAPI) {
         model: launch.model,
         // A recap that names no effort keeps the session's own, not the one lowered for the recap.
         thinking: launch.thinking ?? current.thinking,
+        phase: launch.phase,
         recapPath,
       });
     } catch (error) {

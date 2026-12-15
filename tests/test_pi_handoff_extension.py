@@ -892,6 +892,46 @@ class PiHandoffExtensionTests(unittest.TestCase):
             ['appendEntry', TYPE, {'state': 'started', 'applied': False}],
         ])
 
+    def test_switch_records_the_launch_phase_and_rejects_an_unrouted_one(self):
+        self.use_routes(self.ROUTED)
+        flags = '--provider anthropic --model claude-haiku-5-5 --thinking xhigh --agent-config-phase'
+        *_, switch = self.handoff(self.launch_recap(self.other, flags=f'{flags} implement'))
+        target = next(call[1] for call in switch if call[0] == 'switchSession')
+        data = json.loads(Path(target).read_text().splitlines()[1])['data']
+        self.assertEqual((data['state'], data['phase']), ('target', 'implement'))
+        *_, unrouted = self.handoff(self.launch_recap(self.other, flags=f'{flags} diag'))
+        self.assertEqual(unrouted[-1][0:2], ['notify', 'Handoff not switched (unrouted-phase): phase diag has no quota '
+                                                       f'route; resume by hand with: {self.launch_recap(self.other, flags=f"{flags} diag").splitlines()[2]}'])
+
+    def test_launch_record_phase_is_read_and_an_empty_one_falls_back(self):
+        self.use_routes(self.ROUTED)
+        *_, switch = self.handoff(self.record(phase='implement'))
+        target = next(call[1] for call in switch if call[0] == 'switchSession')
+        data = json.loads(Path(target).read_text().splitlines()[1])['data']
+        self.assertEqual(data['phase'], 'implement')
+        _, _, invalid = self.handoff(self.record(phase=''))
+        self.assertNotIn('switchSession', [call[0] for call in invalid])
+        self.assertEqual(self.fallback_reasons(invalid), ['invalid-launch'])
+
+    def test_resumed_target_with_a_phase_routes_again_before_the_kickoff(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'anthropic': ['available', 'exhausted'], 'openai-codex': ['exhausted']})
+        target = custom_entry(1, 'target', provider='anthropic', model='claude-haiku-5-5', thinking='high',
+                              phase='implement', recap=str(self.recap))
+        start = self.session_step(event='session_start', payload={'reason': 'resume', 'previousSessionFile': 'x'},
+                                  branch=[target], models=self.ROUTE_MODELS, model='anthropic/claude-haiku-5-5',
+                                  thinking='high')
+        kickoff = {**self.prompt('anthropic/claude-haiku-5-5', has_ui=True), 'payload': {'text': 'go', 'source': 'extension'}}
+        routed, sent, blocked, held = self.run_steps(start, kickoff, start, kickoff)
+        self.assertEqual(routed, [
+            ['setThinkingLevel', 'high'],
+            ['notify', '--agent-config-phase implement: Unchanged: anthropic/claude-haiku-5-5 at high (anthropic '
+                       'preferred for implement).', 'info'],
+            ['appendEntry', TYPE, {'state': 'started', 'applied': True}]])
+        self.assertEqual(sent, [])
+        self.assertEqual(blocked, [['appendEntry', TYPE, {'state': 'started', 'applied': False}]])
+        self.assertEqual(held[-1], ['result', {'action': 'handled'}])
+
     def test_parse_launch_reads_the_handoff_skill_line(self):
         plan_example = ("cd '/Users/u/git/y' && pi --provider anthropic --model claude-haiku-5-5 --thinking xhigh "
                         "'@/Users/u/git/y/.git/agent-handoff-y-feat.md' 'Reprends depuis le récap d'\\''hier.'")
@@ -903,8 +943,11 @@ class PiHandoffExtensionTests(unittest.TestCase):
             {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m '/r/recap.md' 'go'"},
             {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m 'r.md' 'go'"},
             {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m '/r/notes.txt' 'go'"},
-            {'call': 'parseLaunch', 'text': "cd '/x' && pi '@/r.md' 'go'"})
-        launch, wrapped, claude, bad_thinking, bare, relative, not_markdown, no_model = results
+            {'call': 'parseLaunch', 'text': "cd '/x' && pi '@/r.md' 'go'"},
+            {'call': 'parseLaunch', 'text': "cd '/x' && pi --model m --agent-config-phase plan '@/r.md' 'go'"})
+        launch, wrapped, claude, bad_thinking, bare, relative, not_markdown, no_model, phased = results
+        self.assertNotIn('phase', launch)
+        self.assertEqual((phased['model'], phased['phase'], phased['recapPath']), ('m', 'plan', '/r.md'))
         self.assertEqual({k: launch[k] for k in ('dir', 'provider', 'model', 'thinking', 'recapPath', 'instruction')}, {
             'dir': '/Users/u/git/y', 'provider': 'anthropic', 'model': 'claude-haiku-5-5', 'thinking': 'xhigh',
             'recapPath': '/Users/u/git/y/.git/agent-handoff-y-feat.md', 'instruction': INSTRUCTION})

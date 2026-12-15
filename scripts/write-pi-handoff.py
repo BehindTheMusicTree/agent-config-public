@@ -20,6 +20,7 @@ META_PREFIX = 'agent-config-launch-v1: '
 LAUNCH_PREFIX = 'agent-config-launch-'
 PLACEHOLDER = '__RECAP_PATH__'
 THINKING = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
+PHASES = ('plan', 'plan-complex', 'review-deep', 'implement')
 INTEGRATION_BRANCHES = ('main', 'master', 'develop')
 TASK = re.compile(r'[0-9]+|[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?')
 UNSAFE = re.compile(r'[^A-Za-z0-9._-]')
@@ -106,6 +107,8 @@ def read_input(args):
         raise Fail(f'--task must be an issue number or a kebab-case slug of at most 30 characters: {task}')
     if args.thinking is not None and args.thinking not in THINKING:
         raise Fail(f'--thinking must be one of {", ".join(THINKING)}: {args.thinking}')
+    if args.phase is not None and args.phase not in PHASES:
+        raise Fail(f'--phase must be one of {", ".join(PHASES)}: {args.phase}')
     body = sys.stdin.read()
     if not body.strip():
         raise Fail('the recap on stdin is empty')
@@ -114,13 +117,15 @@ def read_input(args):
         raise Fail(f'the first line of the recap must end with `task: {task}`')
     if any(line.startswith(LAUNCH_PREFIX) for line in body.split('\n')):
         raise Fail(f'the recap must not contain a line starting with {LAUNCH_PREFIX}')
-    return directory, provider, model, args.thinking, instruction, task, body
+    return directory, provider, model, args.thinking, args.phase, instruction, task, body
 
 
-def command_line(directory, provider, model, thinking, instruction, path):
+def command_line(directory, provider, model, thinking, phase, instruction, path):
     parts = [f'cd {shq(str(directory))} && pi --provider {shlex.quote(provider)} --model {shlex.quote(model)}']
     if thinking:
         parts.append(f'--thinking {thinking}')
+    if phase:
+        parts.append(f'--agent-config-phase {phase}')
     parts.append(f'{shq("@" + path)} {shq(instruction)}')
     return ' '.join(parts)
 
@@ -145,10 +150,11 @@ def main(argv=None):
     parser.add_argument('--provider', required=True)
     parser.add_argument('--model', required=True)
     parser.add_argument('--thinking')
+    parser.add_argument('--phase')
     parser.add_argument('--instruction', required=True)
     args = parser.parse_args(argv)
     try:
-        directory, provider, model, thinking, instruction, task, body = read_input(args)
+        directory, provider, model, thinking, phase, instruction, task, body = read_input(args)
         store = locate(directory)[0]
         store.mkdir(parents=True, exist_ok=True)
         lock = os.open(store, os.O_RDONLY)
@@ -161,11 +167,14 @@ def main(argv=None):
             path = str(dest)
             metadata = {'client': 'pi', 'dir': str(directory), 'provider': provider, 'model': model,
                         'thinking': thinking, 'recapPath': path, 'instruction': instruction}
+            # Only a routed launch carries a phase, so the record of any other launch keeps its fields.
+            if phase:
+                metadata['phase'] = phase
             header, _, rest = body.partition('\n')
             # The placeholder is replaced in the recap text only, so the record and the printed command agree.
             content = (f'{header.replace(PLACEHOLDER, path)}\n{META_PREFIX}{json.dumps(metadata, ensure_ascii=False)}\n'
                        f'{rest.replace(PLACEHOLDER, path)}')
-            command = command_line(directory, provider, model, thinking, instruction, path)
+            command = command_line(directory, provider, model, thinking, phase, instruction, path)
             write_atomic(store, dest, content)
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)

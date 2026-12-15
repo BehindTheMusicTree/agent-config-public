@@ -41,7 +41,9 @@ class ReviewerAuthorizationTests(unittest.TestCase):
         text = (ROOT / 'adapters/pi.md').read_text()
         for expected in ('pi -p --no-session', '--provider "$PI_PROVIDER"', '--model <model>',
                          '--thinking <effort>', '**Review models**', '--tools read,bash,grep,find,ls',
-                         '/skill:review', 'spawn nothing', 'run no command that modifies files'):
+                         '/skill:review', 'spawn nothing', 'run no command that modifies files',
+                         'phase `review-deep` and `preview: true`', '`--agent-config-phase review-deep`',
+                         'Never add that flag for a standard review'):
             with self.subTest(expected=expected):
                 self.assertIn(expected, text)
 
