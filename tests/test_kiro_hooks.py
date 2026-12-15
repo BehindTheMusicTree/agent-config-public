@@ -83,32 +83,48 @@ class KiroHandoffHookTests(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with patch('sys.stdout', out), patch('sys.stderr', err):
             code = handoff.main(['kiro-handoff-hook.py', event], stream)
-        return code, out.getvalue()
+        return code, out.getvalue(), err.getvalue()
 
-    def test_first_auto_compaction_is_cancelled_then_stop_asks_for_the_handoff_once(self):
+    def test_auto_compaction_stays_cancelled_until_the_handoff_then_runs(self):
         event = {'session_id': 'sess_1', 'hook_event_name': 'PreCompact', 'reason': 'auto'}
-        self.assertEqual(self.run_hook('stop', {'session_id': 'sess_1'}), (0, ''))
-        self.assertEqual(self.run_hook('precompact', event), (2, ''))
-        self.assertEqual(self.run_hook('precompact', event), (0, ''))
-        code, out = self.run_hook('stop', {'session_id': 'sess_1'})
-        self.assertEqual((code, json.loads(out)), (0, {'decision': 'block', 'reason': handoff.REASON}))
-        self.assertEqual(self.run_hook('stop', {'session_id': 'sess_1'}), (0, ''))
-        self.assertEqual(self.run_hook('precompact', event), (0, ''))
-        self.assertEqual(self.run_hook('precompact', {**event, 'session_id': 'sess_2'}), (2, ''))
+        cancel = handoff.CANCEL + '\n'
+        self.assertEqual(self.run_hook('stop', {'session_id': 'sess_1'}), (0, '', ''))
+        for _ in range(handoff.MAX_CANCELS):
+            self.assertEqual(self.run_hook('precompact', event), (2, '', cancel))
+        self.assertEqual(self.run_hook('precompact', event), (0, '', ''))
+        code, out, err = self.run_hook('stop', {'session_id': 'sess_1'})
+        self.assertEqual((code, json.loads(out), err), (0, {'decision': 'block', 'reason': handoff.REASON}, ''))
+        self.assertEqual(self.run_hook('stop', {'session_id': 'sess_1'}), (0, '', ''))
+        self.assertEqual(self.run_hook('precompact', event), (0, '', ''))
+        self.assertEqual(self.run_hook('precompact', {**event, 'session_id': 'sess_2'}), (2, '', cancel))
+
+    def test_a_pending_marker_from_the_previous_version_counts_as_one_cancel(self):
+        handoff.STATE.mkdir()
+        (handoff.STATE / 'sess_1.pending').touch()
+        event = {'session_id': 'sess_1'}
+        self.assertEqual(self.run_hook('precompact', event)[0], 2)
+        self.assertEqual(self.run_hook('precompact', event)[0], 2)
+        self.assertEqual(self.run_hook('precompact', event)[0], 0)
+
+    def test_an_unreadable_marker_stops_cancelling(self):
+        handoff.STATE.mkdir()
+        for content in ('garbage', '²'):
+            (handoff.STATE / 'sess_1.pending').write_text(content)
+            self.assertEqual(self.run_hook('precompact', {'session_id': 'sess_1'}), (0, '', ''))
 
     def test_invalid_input_and_internal_errors_never_block(self):
         for payload in ('not json', '[]', {'session_id': '../escape'}, {'session_id': 3}, {}):
-            self.assertEqual(self.run_hook('precompact', payload), (0, ''))
-            self.assertEqual(self.run_hook('stop', payload), (0, ''))
+            self.assertEqual(self.run_hook('precompact', payload), (0, '', ''))
+            self.assertEqual(self.run_hook('stop', payload), (0, '', ''))
         with patch.object(handoff, 'precompact', side_effect=RuntimeError('boom')):
-            self.assertEqual(self.run_hook('precompact', {'session_id': 'sess_1'}), (0, ''))
+            self.assertEqual(self.run_hook('precompact', {'session_id': 'sess_1'})[:2], (0, ''))
 
     def test_stale_markers_are_pruned(self):
         handoff.STATE.mkdir()
         old = handoff.STATE / 'sess_old.done'
         old.touch()
         with patch.object(handoff.time, 'time', return_value=old.stat().st_mtime + handoff.MAX_AGE + 1):
-            self.assertEqual(self.run_hook('precompact', {'session_id': 'sess_new'}), (2, ''))
+            self.assertEqual(self.run_hook('precompact', {'session_id': 'sess_new'}), (2, '', handoff.CANCEL + '\n'))
         self.assertFalse(old.exists())
 
 

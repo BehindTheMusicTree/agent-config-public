@@ -477,6 +477,45 @@ class PiHandoffExtensionTests(unittest.TestCase):
                                  self.typed('go on', 140000))
         self.assertEqual(resumed, [[], []])
 
+    def compaction(self, tokens, reason='threshold', **extra):
+        payload = {'reason': reason, 'willRetry': False}
+        return self.session_step(event='session_before_compact', payload=payload, tokens=tokens,
+                                 branch=[user_entry(1)], **extra)
+
+    CANCEL = ['result', {'cancel': True}]
+
+    def test_threshold_compaction_is_cancelled_while_the_automatic_handoff_is_pending(self):
+        _, *compactions = self.run_steps(self.turn(130000), *[self.compaction(130000) for _ in range(4)])
+        self.assertEqual([self.CANCEL in step for step in compactions], [True, True, True, False])
+        armed, = self.run_steps(self.compaction(130000))
+        self.assertIn(self.CANCEL, armed)
+
+    def test_threshold_compaction_during_the_recap_run_is_always_cancelled(self):
+        _, started, *compactions = self.run_steps(
+            self.turn(130000), self.settled([user_entry(1)], tokens=130000),
+            *[self.compaction(130000) for _ in range(5)])
+        self.assertIn(self.SKILL, started)
+        self.assertEqual([self.CANCEL in step for step in compactions], [True] * 5)
+
+    def test_threshold_compaction_runs_once_the_automatic_handoff_has_ended(self):
+        _, started, fallback, compaction = self.run_steps(
+            self.turn(130000), self.settled([user_entry(1)], tokens=130000),
+            self.settled([user_entry(1)]), self.compaction(130000))
+        self.assertIn(self.SKILL, started)
+        self.assertNotIn(self.CANCEL, compaction)
+
+    def test_manual_and_overflow_compactions_are_never_cancelled(self):
+        _, manual, overflow = self.run_steps(
+            self.turn(130000), self.compaction(130000, reason='manual'), self.compaction(130000, reason='overflow'))
+        self.assertNotIn(self.CANCEL, manual)
+        self.assertNotIn(self.CANCEL, overflow)
+
+    def test_compaction_is_cancelled_only_at_the_automatic_threshold_in_an_interactive_session(self):
+        below, print_mode = self.run_steps(
+            self.compaction(129999), self.compaction(130000, hasUI=False))
+        self.assertNotIn(self.CANCEL, below)
+        self.assertNotIn(self.CANCEL, print_mode)
+
     def test_nothing_is_offered_without_ui_after_an_abort_or_in_an_ephemeral_session(self):
         results = self.run_steps(
             self.turn(80000, hasUI=False), self.turn(130000, sessionFile=None), self.typed('x', 130000, hasUI=False),
