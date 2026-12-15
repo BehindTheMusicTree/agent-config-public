@@ -79,7 +79,9 @@ class HandoffWorkflowTests(unittest.TestCase):
                 for phrase in ('`claude`, `codex`, `pi` or `kiro`', 'the active Pi model family',
                                '`openai-codex`', '`anthropic`', 'optional `kiro` column',
                                "&& pi --provider <provider> --model <model>", 'resume from the attached recap',
-                               '&& kiro-cli chat <model flags>', '`--thinking <effort>`'):
+                               '&& kiro-cli chat <model flags>', '`--thinking <effort>`',
+                               'and no model was supplied, first call the `agent_config_use_phase_model`',
+                               'end with `--agent-config-phase <phase>`'):
                     self.assertIn(phrase, text)
 
     def test_explicit_model_drops_table_effort(self):

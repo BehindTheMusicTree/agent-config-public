@@ -63,6 +63,17 @@ class WritePiHandoffTests(unittest.TestCase):
                                 '@' + str(path), INSTRUCTION])
         self.assertEqual(shlex.split(command)[:2], ['cd', str(self.repo)])
 
+    def test_phase_is_recorded_and_printed_as_the_agent_config_phase_flag(self):
+        result = self.write(self.recap(), extra=['--phase', 'plan-complex'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written, command = result.stdout.splitlines()
+        path = Path(written.removeprefix('written: '))
+        metadata = json.loads(path.read_text().splitlines()[1].removeprefix(META))
+        self.assertEqual(metadata['phase'], 'plan-complex')
+        argv = shlex.split(command.split(' && ', 1)[1])
+        self.assertEqual(argv, ['pi', '--provider', 'anthropic', '--model', 'claude-haiku-5-5', '--thinking', 'xhigh',
+                                '--agent-config-phase', 'plan-complex', '@' + str(path), INSTRUCTION])
+
     def test_placeholder_is_replaced_by_the_written_path(self):
         result = self.write(self.recap(body='Resume with `__RECAP_PATH__`.\n'))
         path = Path(result.stdout.splitlines()[0].removeprefix('written: '))
@@ -102,6 +113,7 @@ class WritePiHandoffTests(unittest.TestCase):
         cases = [
             ('relative dir', self.recap(), dict(dir='relative/dir')),
             ('unknown thinking', self.recap(), dict(thinking='turbo')),
+            ('unknown phase', self.recap(), dict(extra=['--phase', 'review'])),
             ('bad task slug', self.recap(), dict(task='Bad Task!')),
             ('multi-line instruction', self.recap(), dict(extra=['--instruction', 'two\nlines'])),
             ('no task on first line', 'no task line\n', dict()),

@@ -139,6 +139,7 @@ export default function (pi: ExtensionAPI) {
 
 
 HANDOFF_TEMPLATE = r'''%(marker)s
+import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -154,9 +155,21 @@ const OFFER_TIMEOUT_MS = %(offer_timeout_ms)d;
 // of implement or pr-bump-release that no reasoning phase uses. A run on an execution model is offered only when idle.
 const PHASE_MODELS: Record<string, Record<string, { model: string; effort: string | null }>> | null = %(phase_models)s;
 const EXECUTION_MODELS: Record<string, string[]> = %(execution_models)s;
+// Phase -> [preferred, fallback] cells of the quota routes (null without settings/pi-routes.json).
+type RouteCell = { provider: string; id: string; effort: ThinkingLevel };
+// The cell in use (index) for a routed phase; failedOver is set once the other cell took over.
+type ActiveRoute = { phase: string; cells: [RouteCell, RouteCell]; index: 0 | 1; failedOver: boolean };
+const ROUTES: Record<string, [RouteCell, RouteCell]> | null = %(routes)s;
 // Pi provider -> Handoff models column.
 const COLUMNS: Record<string, string> = { anthropic: "claude", "openai-codex": "codex" };
 const CLAUDE_TIERS = new Set(["opus", "sonnet", "haiku"]);
+// The usage extension's identity in `pi --usage` output and the provider name it reports per Pi provider.
+const QUOTA_EXTENSION = "@hk_net/pi-usage-bars";
+const QUOTA_NAMES: Record<string, string> = { anthropic: "claude", "openai-codex": "codex" };
+const QUOTA_PROBE_MS = 5000;
+const QUOTA_OUTPUT_MAX = 64 * 1024;
+// The CLI flag that starts a session on a routed phase's cell, such as the separate deep reviewer.
+const PHASE_FLAG = "agent-config-phase";
 const TOOL = "agent_config_use_phase_model";
 const TYPE = "agent-config-handoff";
 const COMMAND = "agent-config-handoff";
@@ -170,17 +183,25 @@ const LAUNCH_META = "agent-config-launch-v1: ";
 
 type ThinkingLevel = Parameters<ExtensionAPI["setThinkingLevel"]>[0];
 type Part = { type?: string; text?: unknown };
-type Data = { state?: string; provider?: string; model?: string; thinking?: ThinkingLevel | null };
+type Data = { state?: string; provider?: string; model?: string; thinking?: ThinkingLevel | null; phase?: string };
 type Launch = {
   dir: string;
   provider?: string;
   model?: string;
   thinking?: ThinkingLevel;
+  phase?: string;
   recapPath: string;
   instruction: string;
   line: string;
 };
-type Target = { dir: string; provider: string; model: string; thinking: ThinkingLevel | null; recapPath: string };
+type Target = {
+  dir: string;
+  provider: string;
+  model: string;
+  thinking: ThinkingLevel | null;
+  phase?: string;
+  recapPath: string;
+};
 type Handoff = { after: string | null; thinking: ThinkingLevel; recapPath: string | null };
 
 const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -238,6 +259,7 @@ export function parseLaunch(recap: string): Launch | null {
     let provider: string | undefined;
     let model: string | undefined;
     let thinking: ThinkingLevel | undefined;
+    let phase: string | undefined;
     let recapPath: string | undefined;
     let instruction: string | undefined;
     let valid = true;
@@ -246,6 +268,7 @@ export function parseLaunch(recap: string): Launch | null {
       if (token === "--provider") provider = tokens[++i];
       else if (token === "--model") model = tokens[++i];
       else if (token === "--thinking") thinking = tokens[++i] as ThinkingLevel;
+      else if (token === `--${PHASE_FLAG}`) phase = tokens[++i];
       else if (token.startsWith("@")) recapPath = token.slice(1);
       else if (token.startsWith("-")) valid = false;
       else if (recapPath === undefined && i + 1 < tokens.length && /^\/.*\.md$/.test(token)) recapPath = token;
@@ -258,7 +281,7 @@ export function parseLaunch(recap: string): Launch | null {
       provider = model.slice(0, slash);
       model = model.slice(slash + 1);
     }
-    return { dir: tokens[1], provider, model, thinking, recapPath, instruction, line };
+    return { dir: tokens[1], provider, model, thinking, ...(phase ? { phase } : {}), recapPath, instruction, line };
   }
   return null;
 }
@@ -285,7 +308,9 @@ export function readLaunch(recap: string, recapPath: string): { launch: Launch }
   }
   const record = data as Record<string, unknown>;
   const fields = ["client", "dir", "provider", "model", "thinking", "recapPath", "instruction"];
-  if (Object.keys(record).sort().join() !== [...fields].sort().join()) {
+  // A routed launch adds its phase; the record of any other launch keeps the fields it always had.
+  const expected = record.phase === undefined ? fields : [...fields, "phase"];
+  if (Object.keys(record).sort().join() !== [...expected].sort().join()) {
     return { invalid: "the launch record does not have exactly the expected fields" };
   }
   const text = (value: unknown): string | null => (typeof value === "string" && value.length > 0 ? value : null);
@@ -305,8 +330,10 @@ export function readLaunch(recap: string, recapPath: string): { launch: Launch }
     return { invalid: "the launch record names an unknown thinking level" };
   }
   const level = thinking === null ? undefined : (thinking as ThinkingLevel);
-  const line = launchLine({ dir, provider, model, thinking: level, recapPath, instruction });
-  return { launch: { dir, provider, model, thinking: level, recapPath, instruction, line } };
+  const phase = record.phase === undefined ? undefined : text(record.phase);
+  if (phase === null) return { invalid: "the launch record names an invalid phase" };
+  const line = launchLine({ dir, provider, model, thinking: level, ...(phase ? { phase } : {}), recapPath, instruction });
+  return { launch: { dir, provider, model, thinking: level, ...(phase ? { phase } : {}), recapPath, instruction, line } };
 }
 
 // The resume line the writer prints, rebuilt from the record for manual use only. It is never executed from the recap.
@@ -314,6 +341,7 @@ function launchLine(launch: Omit<Launch, "line">): string {
   const quote = (text: string): string => (/^[\w@+=:,./-]+$/.test(text) ? text : `'${text.replace(/'/g, "'\\''")}'`);
   const parts = [`cd '${launch.dir.replace(/'/g, "'\\''")}' && pi --provider ${quote(launch.provider ?? "")} --model ${quote(launch.model ?? "")}`];
   if (launch.thinking) parts.push(`--thinking ${launch.thinking}`);
+  if (launch.phase) parts.push(`--${PHASE_FLAG} ${quote(launch.phase)}`);
   parts.push(`'@${launch.recapPath.replace(/'/g, "'\\''")}' '${launch.instruction.replace(/'/g, "'\\''")}'`);
   return parts.join(" ");
 }
@@ -332,6 +360,7 @@ export function createTargetSession(ctx: ExtensionCommandContext, target: Target
     provider: target.provider,
     model: target.model,
     thinking: target.thinking,
+    ...(target.phase ? { phase: target.phase } : {}),
     recap: target.recapPath,
   });
   const file = manager.getSessionFile();
@@ -426,6 +455,9 @@ export default function (pi: ExtensionAPI) {
   // A handoff accepted during a run starts once the run has stopped.
   let pending: { tokens: number | null; instructions: string } | null = null;
   let handoff: Handoff | null = null;
+  // A quota error counts only when the routed cell's own assistant message ended in error.
+  let activeRoute: ActiveRoute | null = null;
+  let quotaError = false;
 
   const reportError = (ctx: ExtensionContext, error: unknown) => {
     try {
@@ -469,6 +501,12 @@ export default function (pi: ExtensionAPI) {
       else if (data.state === "started") target = null;
     }
     if (!target) return;
+    // A routed phase reads the quotas again here, before the kickoff, and blocks it when it cannot be routed.
+    if (target.phase) {
+      await routeLaunch(ctx, target.phase);
+      pi.appendEntry(TYPE, { state: "started", applied: launchError === null });
+      return;
+    }
     const found = target.provider && target.model ? ctx.modelRegistry.find(target.provider, target.model) : undefined;
     const applied = found !== undefined && (await pi.setModel(found));
     if (applied && target.thinking) pi.setThinkingLevel(target.thinking);
@@ -481,15 +519,55 @@ export default function (pi: ExtensionAPI) {
     pi.appendEntry(TYPE, { state: "started", applied });
   };
 
+  // A launch with --agent-config-phase runs on the cell the phase's route chooses before the first request. A launch
+  // that cannot be routed sends nothing (print mode exits 1) until the model changes. Registered before the handoff's
+  // own input handler so a blocked launch starts no automatic handoff either.
+  pi.registerFlag(PHASE_FLAG, { type: "string", description: "Start on the quota route of this phase (e.g. review-deep)" });
+  let launch: Promise<void> | null = null;
+  let launchError: string | null = null;
+  const report = (ctx: ExtensionContext, message: string, level: "info" | "warning" | "error") => {
+    if (ctx.hasUI) ctx.ui.notify(message, level);
+    else process.stderr.write(`${message}\n`);
+  };
+  const routeLaunch = async (ctx: ExtensionContext, phase: string) => {
+    try {
+      const route = ROUTES?.[phase];
+      if (!route) throw new Error(`phase ${phase} has no quota route`);
+      report(ctx, `--${PHASE_FLAG} ${phase}: ${await routePhase(ctx, phase, route)}`, "info");
+    } catch (error) {
+      launchError = `--${PHASE_FLAG} ${phase}: ${errorMessage(error)}; nothing was sent`;
+    }
+  };
+  pi.on("session_start", async (event, ctx) => {
+    // The quota probe is itself a `pi --usage` launch: it never routes.
+    if (event.reason !== "startup" || process.argv.includes("--usage")) return;
+    const phase = pi.getFlag(PHASE_FLAG);
+    if (typeof phase !== "string" || phase === "") return;
+    launch = routeLaunch(ctx, phase);
+    await launch;
+  });
+  pi.on("input", async (_event, ctx) => {
+    if (launch) await launch;
+    if (!launchError) return;
+    report(ctx, launchError, "error");
+    if (!ctx.hasUI) process.exitCode = 1;
+    return { action: "handled" as const };
+  });
+  // A model outside the route ends it; a cell of the route keeps the route on that cell, so a later quota error is read there.
+  pi.on("model_select", (event) => {
+    launchError = null;
+    if (!activeRoute) return;
+    const index = activeRoute.cells.findIndex((cell) => cell.provider === event.model.provider && cell.id === event.model.id);
+    if (index < 0) activeRoute = null;
+    else activeRoute.index = index as 0 | 1;
+  });
+
   pi.on("session_tree", (_event, ctx) => scan(ctx));
   pi.on("session_start", async (event, ctx) => {
     scan(ctx);
     if (event.reason !== "resume") return;
-    try {
-      await applyTarget(ctx);
-    } catch (error) {
-      reportError(ctx, error);
-    }
+    launch = applyTarget(ctx).catch((error) => reportError(ctx, error));
+    await launch;
   });
 
   // The requested entry moves the leaf, so the recap search starts from the leaf read before it is appended.
@@ -685,6 +763,22 @@ export default function (pi: ExtensionAPI) {
     if (!provider || !ctx.modelRegistry.find(provider, launch.model)) {
       return fallback("unknown-model", `${provider ?? "no provider"}/${launch.model} is unavailable; ${resume}`);
     }
+    if (launch.phase) {
+      const route = ROUTES?.[launch.phase];
+      if (!route) return fallback("unrouted-phase", `phase ${launch.phase} has no quota route; ${resume}`);
+      // Chosen before any session exists, so a route that cannot run keeps this session and its resume line.
+      let cell: RouteCell;
+      try {
+        ({ cell } = await chooseRoute(launch.phase, route));
+      } catch (error) {
+        return fallback("route-unavailable", `${errorMessage(error)}; ${resume}`);
+      }
+      const found = ctx.modelRegistry.find(cell.provider, cell.id);
+      if (!found) return fallback("route-unavailable", `${cell.provider}/${cell.id} is not available; ${resume}`);
+      if (!ctx.modelRegistry.hasConfiguredAuth(found)) {
+        return fallback("route-unavailable", `${cell.provider}/${cell.id} has no configured authentication; ${resume}`);
+      }
+    }
     let target: string;
     try {
       target = createTargetSession(ctx, {
@@ -693,6 +787,7 @@ export default function (pi: ExtensionAPI) {
         model: launch.model,
         // A recap that names no effort keeps the session's own, not the one lowered for the recap.
         thinking: launch.thinking ?? current.thinking,
+        phase: launch.phase,
         recapPath,
       });
     } catch (error) {
@@ -752,9 +847,141 @@ export default function (pi: ExtensionAPI) {
     return { before, after };
   };
 
-  // Switches this session to the model and effort the Handoff models table gives a phase, in the column of the
-  // current model's family, so a session moves to its execution model without a handoff.
-  const usePhaseModel = async (ctx: ExtensionContext, phase: string): Promise<string> => {
+  // Reads a cell's subscription quota through the usage extension, in its own `pi` process so this session is
+  // untouched. "exhausted" only when a visible window is at 100 percent; anything unreadable is "unknown", never exhausted.
+  const quotaOf = (cell: RouteCell): Promise<"exhausted" | "available" | "unknown"> =>
+    new Promise((done) => {
+      const child = spawn("pi", ["-p", "--no-session", "--provider", cell.provider, "--model", cell.id, "--usage"], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      let settled = false;
+      // Settles once. The pipes are released as well as the child: a grandchild holding them open would otherwise keep
+      // writing into the output after the child is gone.
+      const settle = (state: "exhausted" | "available" | "unknown") => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        child.kill("SIGKILL");
+        child.stdout.destroy();
+        child.stderr.destroy();
+        done(state);
+      };
+      // Resolves at the deadline: a grandchild holding the pipes open must not keep the session waiting.
+      const timer = setTimeout(() => settle("unknown"), QUOTA_PROBE_MS);
+      // The usage line is short; a probe that prints more is stopped and read as unknown.
+      const collect = (chunk: Buffer) => {
+        if (settled) return;
+        output += chunk;
+        if (output.length > QUOTA_OUTPUT_MAX) settle("unknown");
+      };
+      child.stdout.on("data", collect);
+      child.stderr.on("data", collect);
+      child.on("error", () => settle("unknown"));
+      child.on("close", () => {
+        const name = QUOTA_NAMES[cell.provider];
+        for (const line of output.split("\n")) {
+          let data: any;
+          try {
+            data = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (data?.extension !== QUOTA_EXTENSION || data.provider !== name) continue;
+          // During a cooldown the last successful reading can still have status "ok". Even in the fresh cache,
+          // one window may have reset while the other is still exhausted.
+          if (data.status !== "ok" || data.stale === true) return settle("unknown");
+          const now = Date.now();
+          const current = (resetsAt: unknown) =>
+            resetsAt == null || (typeof resetsAt === "string" && Date.parse(resetsAt) > now);
+          const windows = [
+            data.sessionHidden || !current(data.sessionResetsAt) ? null : data.session,
+            data.weeklyHidden || !current(data.weeklyResetsAt) ? null : data.weekly,
+          ];
+          const visible = windows.filter((w): w is number => typeof w === "number" && Number.isFinite(w));
+          if (!visible.length) return settle("unknown");
+          return settle(visible.some((w) => w >= 100) ? "exhausted" : "available");
+        }
+        settle("unknown");
+      });
+    });
+
+  // A phase with a quota route runs on its preferred cell unless that provider's quota is exhausted; then on the
+  // fallback, which must not be exhausted too. The reason is reported with the change.
+  const chooseRoute = async (phase: string, [preferred, fallback]: [RouteCell, RouteCell]) => {
+    const exhausted = (await quotaOf(preferred)) === "exhausted";
+    if (exhausted && (await quotaOf(fallback)) === "exhausted") {
+      throw new Error(`both ${preferred.provider} and ${fallback.provider} quotas are exhausted for phase ${phase}`);
+    }
+    const reason = exhausted ? `${preferred.provider} quota exhausted` : `${preferred.provider} preferred for ${phase}`;
+    return { index: (exhausted ? 1 : 0) as 0 | 1, cell: exhausted ? fallback : preferred, reason };
+  };
+  const routePhase = async (ctx: ExtensionContext, phase: string, route: [RouteCell, RouteCell]) => {
+    const { index, cell, reason } = await chooseRoute(phase, route);
+    const { before, after } = await applyModel(ctx, { provider: cell.provider, id: cell.id, effort: cell.effort });
+    activeRoute = { phase, cells: route, index, failedOver: false };
+    return after === before ? `Unchanged: ${after} (${reason}).` : `Switched from ${before} to ${after} (${reason}).`;
+  };
+
+  // Only the routed cell's own assistant message can make its error a quota candidate; any other message clears it.
+  pi.on("message_end", (event) => {
+    const message = event.message;
+    const route = activeRoute;
+    const cell = route?.cells[route.index];
+    quotaError =
+      message.role === "assistant" &&
+      !!cell &&
+      message.provider === cell.provider &&
+      message.model === cell.id &&
+      message.stopReason === "error";
+  });
+  // An aborted run can leave its quota error behind; a new run must not inherit it.
+  pi.on("agent_start", () => {
+    quotaError = false;
+  });
+
+  // A terminal error on the routed cell continues once on the other cell, from the same history, but only when the
+  // cell's quota reading confirms exhaustion. Pi skips this boundary on abort, so an automatic handoff adds no second
+  // continuation; failedOver makes a failure on the other cell a hard exit.
+  pi.on("agent_before_settle", async (event, ctx) => {
+    const failed = quotaError;
+    quotaError = false;
+    try {
+      const route = activeRoute;
+      if (!failed || !route || route.failedOver || event.outcome !== "error" || handoff || pending) return;
+      const active = route.cells[route.index];
+      if ((await quotaOf(active)) !== "exhausted") return;
+      const otherIndex = route.index === 0 ? 1 : 0;
+      const other = route.cells[otherIndex];
+      if ((await quotaOf(other)) === "exhausted") {
+        report(ctx, `both ${active.provider} and ${other.provider} quotas are exhausted for phase ${route.phase}`, "error");
+        return;
+      }
+      const { before, after } = await applyModel(ctx, { provider: other.provider, id: other.id, effort: other.effort });
+      route.index = otherIndex;
+      route.failedOver = true;
+      report(ctx, `Switched from ${before} to ${after} (${active.provider} quota exhausted mid-run)`, "warning");
+      const data = { state: "quota-failover", from: `${active.provider}/${active.id}`, to: `${other.provider}/${other.id}` };
+      return {
+        entries: [
+          ...event.entries,
+          { type: "custom", customType: TYPE, data },
+          {
+            type: "custom_message",
+            customType: "agent-config-quota-failover",
+            content: "The previous model hit its subscription quota; continue the task from where it stopped.",
+            display: false,
+          },
+        ],
+        continue: true,
+      };
+    } catch (error) {
+      report(ctx, `Quota failover: ${errorMessage(error)}`, "error");
+    }
+  });
+
+  // The model and effort the Handoff models table gives a phase, in the column of the current model's family.
+  const tableCell = (ctx: ExtensionContext, phase: string) => {
     if (!PHASE_MODELS) throw new Error("no Handoff models table is installed");
     const current = ctx.model;
     const column = current ? COLUMNS[current.provider] : undefined;
@@ -762,8 +989,36 @@ export default function (pi: ExtensionAPI) {
     const cell = PHASE_MODELS[column]?.[phase];
     if (!cell) throw new Error(`the Handoff models table has no ${column} model for phase ${phase}`);
     const id = resolveModel(cell.model, current.provider, current, ctx.modelRegistry.getAvailable());
-    const { before, after } = await applyModel(ctx, { provider: current.provider, id, effort: (cell.effort as ThinkingLevel) || null });
+    return { provider: current.provider, id, effort: (cell.effort as ThinkingLevel) || null };
+  };
+
+  // Switches this session to its phase's model: the quota route's choice for a routed phase, otherwise the Handoff
+  // models table's cell, so a session moves to its execution model without a handoff.
+  const usePhaseModel = async (ctx: ExtensionContext, phase: string): Promise<string> => {
+    const route = ROUTES?.[phase];
+    if (route) return routePhase(ctx, phase, route);
+    const { before, after } = await applyModel(ctx, tableCell(ctx, phase));
+    activeRoute = null;
     return after === before ? `Unchanged: ${after}.` : `Switched from ${before} to ${after}.`;
+  };
+
+  // What usePhaseModel would choose now, without switching: for a separate process (the deep reviewer) or the
+  // implementation approval question. A routed phase reads the quotas again and gives the launch flags with the phase.
+  const previewPhase = async (ctx: ExtensionContext, phase: string): Promise<string> => {
+    const named = (c: { provider: string; id: string; effort: string | null }) =>
+      `${c.provider}/${c.id}${c.effort ? ` at ${c.effort}` : ""}`;
+    const route = ROUTES?.[phase];
+    if (route) {
+      const { cell, reason } = await chooseRoute(phase, route);
+      return `Phase ${phase} is routed by quota: preferred ${named(route[0])}, fallback ${named(route[1])}. ` +
+        `Current choice: ${named(cell)} (${reason}). Launch flags: --provider ${cell.provider} --model ${cell.id} ` +
+        `--thinking ${cell.effort} --${PHASE_FLAG} ${phase}`;
+    }
+    if (phase === "review-deep") return "Phase review-deep has no quota route. Use the Review models table.";
+    const cell = tableCell(ctx, phase);
+    const thinking = cell.effort ? ` --thinking ${cell.effort}` : "";
+    return `Phase ${phase} has no quota route. Current choice: ${named(cell)} (Handoff models table). ` +
+      `Launch flags: --provider ${cell.provider} --model ${cell.id}${thinking}`;
   };
 
   // Switches to a model the user named, across providers: an exact ID, or a Claude tier with its provider. An exact
@@ -785,6 +1040,7 @@ export default function (pi: ExtensionAPI) {
     const id = CLAUDE_TIERS.has(request.model) ? resolveModel(request.model, provider, ctx.model, available) : request.model;
     const effort = (request.effort as ThinkingLevel | undefined) ?? null;
     const { before, after } = await applyModel(ctx, { provider, id, effort });
+    activeRoute = null;
     // Without a requested effort, the level Pi keeps after the switch is the expected one.
     const wanted = `${provider}/${id} at ${effort ?? pi.getThinkingLevel()}`;
     if (after !== wanted) {
@@ -800,12 +1056,14 @@ export default function (pi: ExtensionAPI) {
       "Switch this session to a model. Give a phase to use the model and effort that the global Handoff models table " +
       "gives it, in the column of the current model's family (for example implement or pr-bump-release). Or give a model, " +
       "an exact ID or a Claude tier with its provider, and an optional effort, to switch across providers. " +
-      "Give either a phase or a model, not both. Reports the change.",
+      "Give either a phase or a model, not both. Reports the change. With preview and a phase, switches nothing and " +
+      "reports the model the phase would use now, with the flags to launch a separate pi process on it.",
     parameters: Type.Object({
       phase: Type.Optional(Type.String({ description: "A phase of the Handoff models table" })),
       model: Type.Optional(Type.String({ description: "An exact model ID, or a Claude tier: opus, sonnet or haiku" })),
       provider: Type.Optional(Type.String({ description: "The provider of model; required for a Claude tier" })),
       effort: Type.Optional(Type.String({ description: "off, minimal, low, medium, high, xhigh or max" })),
+      preview: Type.Optional(Type.Boolean({ description: "With a phase: report its current choice without switching" })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const named = params.model !== undefined || params.provider !== undefined || params.effort !== undefined;
@@ -814,8 +1072,9 @@ export default function (pi: ExtensionAPI) {
       if (params.phase === undefined && !params.model) {
         throw new Error("give a phase, or a model with an optional provider and effort");
       }
+      if (params.preview && params.phase === undefined) throw new Error("preview needs a phase");
       const text = params.phase !== undefined
-        ? await usePhaseModel(ctx, params.phase)
+        ? await (params.preview ? previewPhase(ctx, params.phase) : usePhaseModel(ctx, params.phase))
         : await useNamedModel(ctx, { model: params.model as string, provider: params.provider, effort: params.effort });
       return { content: [{ type: "text", text }], details: undefined };
     },
@@ -831,10 +1090,18 @@ def _load(name, filename):
     return module
 
 
+def _routes_json(routes):
+    if routes is None:
+        return None
+    cell = lambda c: {'provider': c['provider'], 'id': c['id'], 'effort': c['effort']}
+    return {phase: [cell(preferred), cell(fallback)] for phase, (preferred, fallback) in routes.items()}
+
+
 def render_handoff(root, table_roots=None):
     """Render the handoff extension from root's offer settings and the Handoff models table of table_roots."""
     threshold, auto_threshold, timeout = _load('context_size', 'context-size.py').load_pi_settings(root)
     handoff_models = _load('handoff_models', 'handoff_models.py')
+    pi_routes = _load('pi_routes', 'pi_routes.py')
     table = handoff_models.load(table_roots if table_roots is not None else [root])
     return HANDOFF_TEMPLATE % {
         'marker': HANDOFF_MARKER,
@@ -843,6 +1110,7 @@ def render_handoff(root, table_roots=None):
         'offer_timeout_ms': timeout * 1000,
         'phase_models': json.dumps(handoff_models.phase_models(table)) if table else 'null',
         'execution_models': json.dumps(handoff_models.execution_models(table) if table else {}),
+        'routes': json.dumps(_routes_json(pi_routes.load(table_roots if table_roots is not None else [root]))),
     }
 
 

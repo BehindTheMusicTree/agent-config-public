@@ -123,6 +123,17 @@ class InstructionsTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertIn(expected, text)
 
+    def test_pi_quota_routes_select_phases_and_preview_the_implement_model(self):
+        pi = (ROOT / 'adapters/pi.md').read_text()
+        plans = (ROOT / 'instructions/rules/implementation-plans.md').read_text()
+        for text, expected in (
+                (pi, 'Before drafting a plan, select `plan`'),
+                (pi, '`pi --agent-config-phase <phase>`'),
+                (plans, 'for phase `implement` with `preview: true`'),
+                (plans, 'agreeing to the default is not an explicit model request')):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, text)
+
     def test_composed_sources_install_and_restore_original(self):
         private = self.base / 'private'
         (private / 'instructions/rules').mkdir(parents=True)
