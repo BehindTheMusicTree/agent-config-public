@@ -490,6 +490,13 @@ class PiHandoffExtensionTests(unittest.TestCase):
         armed, = self.run_steps(self.compaction(130000))
         self.assertIn(self.CANCEL, armed)
 
+    def test_threshold_compaction_during_the_recap_run_is_always_cancelled(self):
+        _, started, *compactions = self.run_steps(
+            self.turn(130000), self.settled([user_entry(1)], tokens=130000),
+            *[self.compaction(130000) for _ in range(5)])
+        self.assertIn(self.SKILL, started)
+        self.assertEqual([self.CANCEL in step for step in compactions], [True] * 5)
+
     def test_threshold_compaction_runs_once_the_automatic_handoff_has_ended(self):
         _, started, fallback, compaction = self.run_steps(
             self.turn(130000), self.settled([user_entry(1)], tokens=130000),
