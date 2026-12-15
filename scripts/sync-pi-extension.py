@@ -13,10 +13,10 @@ MARKER.
 
 agent-config-handoff.ts offers a handoff when the context reaches the offer threshold in
 references/handoff-offer.json, and hands off without asking at the automatic threshold. While that automatic handoff
-is pending, it cancels threshold compactions (at most three per session before the recap starts), so the recap sees the full context. On
-acceptance the handoff skill writes the recap, and the extension switches to a new Pi session in the recap's resume
-directory, with the model and effort the recap names. It also registers a tool that switches the session to the model
-the global Handoff models table gives a phase; that table comes from whichever source ships it.
+is pending, it cancels threshold compactions (at most three per session before the recap starts), so the recap sees
+the full context. On acceptance the handoff skill writes the recap, and the extension switches to a new Pi session in
+the recap's resume directory, with the model and effort the recap names. It also registers a tool that switches the
+session to the model the global Handoff models table gives a phase; that table comes from whichever source ships it.
 """
 import argparse
 import importlib.util
@@ -743,7 +743,10 @@ export default function (pi: ExtensionAPI) {
         cancels += 1;
       }
       if (ctx.hasUI) {
-        ctx.ui.notify(`Compaction deferred until the handoff runs (${cancels} of ${MAX_CANCELS})`, "info");
+        const message = handoff
+          ? "Compaction deferred until the recap finishes"
+          : `Compaction deferred until the handoff runs (${cancels} of ${MAX_CANCELS})`;
+        ctx.ui.notify(message, "info");
       }
       return { cancel: true };
     } catch (error) {
