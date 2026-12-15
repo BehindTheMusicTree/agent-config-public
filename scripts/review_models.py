@@ -17,7 +17,7 @@ EFFORTS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 PROVIDER_EFFORTS = {'anthropic': EFFORTS, 'openai-codex': ('minimal', 'low', 'medium', 'high', 'xhigh')}
 PROVIDERS = tuple(PROVIDER_EFFORTS)
 MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
-CLAUDE_FAMILY = re.compile(r'claude-(haiku|sonnet|opus)-[0-9][A-Za-z0-9._-]*')
+CLAUDE_FAMILY = re.compile(r'claude-(haiku|sonnet|opus)-([0-9][A-Za-z0-9._-]*)')
 
 
 def load(roots):
@@ -68,6 +68,12 @@ def claude_alias(model):
     return CLAUDE_FAMILY.fullmatch(model).group(1)
 
 
+def kiro_model(model):
+    """Kiro catalog ID of a Claude model: the version separator is a dot (claude-sonnet-5-5 -> claude-sonnet-5.5)."""
+    match = CLAUDE_FAMILY.fullmatch(model)
+    return f'claude-{match.group(1)}-' + re.sub(r'(?<=\d)-(?=\d)', '.', match.group(2))
+
+
 def render(matrix):
     """Return the instruction section describing the matrix, or None without one."""
     if matrix is None:
@@ -86,6 +92,9 @@ def render(matrix):
     for provider, cells in matrix['models'].items():
         lines.append(f'| {provider} | ' + ' | '.join(f'{model}/{effort}' for model, effort in cells.values()) + ' |')
     if 'anthropic' in matrix['models']:
-        aliases = ', '.join(f'{depth} `{claude_alias(model)}`' for depth, (model, _) in matrix['models']['anthropic'].items())
-        lines += ['', f'Claude Code agent aliases for the anthropic row: {aliases}.']
+        anthropic = matrix['models']['anthropic'].items()
+        aliases = ', '.join(f'{depth} `{claude_alias(model)}`' for depth, (model, _) in anthropic)
+        kiro_ids = ', '.join(f'{depth} `{kiro_model(model)}`' for depth, (model, _) in anthropic)
+        lines += ['', f'Claude Code agent aliases for the anthropic row: {aliases}.',
+                  f'Kiro model IDs for the anthropic row: {kiro_ids}.']
     return '\n'.join(lines)

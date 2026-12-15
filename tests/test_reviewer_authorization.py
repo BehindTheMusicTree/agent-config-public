@@ -28,6 +28,15 @@ class ReviewerAuthorizationTests(unittest.TestCase):
     def test_reviewer_does_not_delegate_further(self):
         self.assertIn('acting as the fresh reviewer', (ROOT / 'commands/review.md').read_text())
 
+    def test_kiro_reviewer_runs_as_a_separate_process_on_the_review_cell(self):
+        text = (ROOT / 'adapters/kiro.md').read_text()
+        for expected in ('kiro-cli chat --no-interactive --trust-workspace',
+                         '--trust-tools=fs_read,execute_bash,grep,glob,code,load_resource',
+                         '--model <model> --effort <effort>', '**Review models**', '"Kiro model IDs"',
+                         'skill::review', 'spawn nothing', 'run no command that modifies files'):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, text)
+
     def test_pi_reviewer_runs_as_a_separate_process_on_the_session_model(self):
         text = (ROOT / 'adapters/pi.md').read_text()
         for expected in ('pi -p --no-session', '--provider "$PI_PROVIDER"', '--model <model>',
