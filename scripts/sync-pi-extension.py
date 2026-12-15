@@ -157,6 +157,8 @@ const PHASE_MODELS: Record<string, Record<string, { model: string; effort: strin
 const EXECUTION_MODELS: Record<string, string[]> = %(execution_models)s;
 // Phase -> [preferred, fallback] cells of the quota routes (null without settings/pi-routes.json).
 type RouteCell = { provider: string; id: string; effort: ThinkingLevel };
+// The cell in use (index) for a routed phase; failedOver is set once the other cell took over.
+type ActiveRoute = { phase: string; cells: [RouteCell, RouteCell]; index: 0 | 1; failedOver: boolean };
 const ROUTES: Record<string, [RouteCell, RouteCell]> | null = %(routes)s;
 // Pi provider -> Handoff models column.
 const COLUMNS: Record<string, string> = { anthropic: "claude", "openai-codex": "codex" };
@@ -434,6 +436,9 @@ export default function (pi: ExtensionAPI) {
   // A handoff accepted during a run starts once the run has stopped.
   let pending: { tokens: number | null; instructions: string } | null = null;
   let handoff: Handoff | null = null;
+  // A quota error counts only when the routed cell's own assistant message ended in error.
+  let activeRoute: ActiveRoute | null = null;
+  let quotaError = false;
 
   const reportError = (ctx: ExtensionContext, error: unknown) => {
     try {
@@ -808,9 +813,65 @@ export default function (pi: ExtensionAPI) {
     }
     const cell = exhausted ? fallback : preferred;
     const { before, after } = await applyModel(ctx, { provider: cell.provider, id: cell.id, effort: cell.effort });
+    activeRoute = { phase, cells: [preferred, fallback], index: exhausted ? 1 : 0, failedOver: false };
     const reason = exhausted ? `${preferred.provider} quota exhausted` : `${preferred.provider} preferred for ${phase}`;
     return after === before ? `Unchanged: ${after} (${reason}).` : `Switched from ${before} to ${after} (${reason}).`;
   };
+
+  // Only the routed cell's own assistant message can make its error a quota candidate; any other message clears it.
+  pi.on("message_end", (event) => {
+    const message = event.message;
+    const route = activeRoute;
+    const cell = route?.cells[route.index];
+    if (message.role !== "assistant" || !cell || message.provider !== cell.provider || message.model !== cell.id) return;
+    quotaError = message.stopReason === "error";
+  });
+
+  // A terminal error on the routed cell continues once on the other cell, from the same history, but only when the
+  // cell's quota reading confirms exhaustion. Pi skips this boundary on abort, so an automatic handoff adds no second
+  // continuation; failedOver makes a failure on the other cell a hard exit.
+  pi.on("agent_before_settle", async (event, ctx) => {
+    const failed = quotaError;
+    quotaError = false;
+    try {
+      const route = activeRoute;
+      if (!failed || !route || route.failedOver || event.outcome !== "error" || handoff || pending) return;
+      const active = route.cells[route.index];
+      if ((await quotaOf(active)) !== "exhausted") return;
+      const otherIndex = route.index === 0 ? 1 : 0;
+      const other = route.cells[otherIndex];
+      if ((await quotaOf(other)) === "exhausted") {
+        if (ctx.hasUI) {
+          ctx.ui.notify(`both ${active.provider} and ${other.provider} quotas are exhausted for phase ${route.phase}`, "error");
+        }
+        return;
+      }
+      const { before, after } = await applyModel(ctx, { provider: other.provider, id: other.id, effort: other.effort });
+      route.index = otherIndex;
+      route.failedOver = true;
+      if (ctx.hasUI) {
+        ctx.ui.notify(`Switched from ${before} to ${after} (${active.provider} quota exhausted mid-run)`, "warning");
+      }
+      const data = { state: "quota-failover", from: `${active.provider}/${active.id}`, to: `${other.provider}/${other.id}` };
+      return {
+        entries: [
+          ...event.entries,
+          { type: "custom", customType: TYPE, data },
+          {
+            type: "custom_message",
+            customType: "agent-config-quota-failover",
+            content: "The previous model hit its subscription quota; continue the task from where it stopped.",
+            display: false,
+          },
+        ],
+        continue: true,
+      };
+    } catch (error) {
+      reportError(ctx, error);
+    }
+  });
+
+  // Switches this session to the model and effort the Handoff models table gives a phase, in the column of the
 
   // Switches this session to the model and effort the Handoff models table gives a phase, in the column of the
   // current model's family, so a session moves to its execution model without a handoff.
@@ -825,6 +886,7 @@ export default function (pi: ExtensionAPI) {
     if (!cell) throw new Error(`the Handoff models table has no ${column} model for phase ${phase}`);
     const id = resolveModel(cell.model, current.provider, current, ctx.modelRegistry.getAvailable());
     const { before, after } = await applyModel(ctx, { provider: current.provider, id, effort: (cell.effort as ThinkingLevel) || null });
+    activeRoute = null;
     return after === before ? `Unchanged: ${after}.` : `Switched from ${before} to ${after}.`;
   };
 
@@ -847,6 +909,7 @@ export default function (pi: ExtensionAPI) {
     const id = CLAUDE_TIERS.has(request.model) ? resolveModel(request.model, provider, ctx.model, available) : request.model;
     const effort = (request.effort as ThinkingLevel | undefined) ?? null;
     const { before, after } = await applyModel(ctx, { provider, id, effort });
+    activeRoute = null;
     // Without a requested effort, the level Pi keeps after the switch is the expected one.
     const wanted = `${provider}/${id} at ${effort ?? pi.getThinkingLevel()}`;
     if (after !== wanted) {
