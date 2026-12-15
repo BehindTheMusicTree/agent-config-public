@@ -124,8 +124,11 @@ class RemoteReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='snapshot-test-') as directory:
             scripts = Path(directory) / 'scripts'
             shutil.copytree(ROOT / 'scripts', scripts, ignore=shutil.ignore_patterns('__pycache__'))
-            for name in ('prepare-remote-release.py', 'sync-local-release.py'):
-                subprocess.run([sys.executable, str(scripts / name), '--help'], check=True, capture_output=True)
+            # -E ignores PYTHONDONTWRITEBYTECODE so the scripts must disable bytecode writes themselves.
+            for name in ('prepare-remote-release.py', 'sync-local-release.py', 'sync-compact-limit.py',
+                         'install-instructions.py', 'render-project-rules.py', 'check-project-agents.py'):
+                subprocess.run([sys.executable, '-E', str(scripts / name), '--help'], check=True, capture_output=True)
+            self.assertEqual(list(scripts.rglob('*.pyc')), [])
             self.assertFalse((scripts / '__pycache__').exists())
 
     def test_only_accepts_published_stable_release(self):

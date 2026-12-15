@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Set before the local import below: the snapshot must not gain bytecode caches.
+sys.dont_write_bytecode = True
 _spec = importlib.util.spec_from_file_location('project_rules', Path(__file__).resolve().parent / 'project_rules.py')
 project_rules = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(project_rules)

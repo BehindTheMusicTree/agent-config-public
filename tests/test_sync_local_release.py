@@ -63,7 +63,10 @@ class LocalReleaseTests(unittest.TestCase):
         self.assertEqual((self.codex / 'skills/example').resolve(), source / 'skills/example')
         self.assertIn(str(source), (self.codex / 'AGENTS.md').read_text())
         self.assertTrue((self.claude / 'CLAUDE.md').is_file())
+        # Snapshot immutability: running the installer, twice, must leave no generated files behind.
+        self.assertEqual(list(source.rglob('*.pyc')), [])
         self.assertEqual(self.execute(), source)
+        self.assertEqual(list(source.rglob('*.pyc')), [])
 
     def test_kiro_is_synchronized_checked_and_rolled_back(self):
         kiro = self.base / 'kiro'

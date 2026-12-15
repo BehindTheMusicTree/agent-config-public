@@ -36,6 +36,8 @@ GLOBAL_PATH = 'instructions/global.md'
 HANDOFF_HEADING = '## Handoff models'
 CLAUDE_TIERS = ('opus', 'sonnet', 'haiku')
 CODEX_MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
+# Set before the local imports below: the snapshot must not gain bytecode caches.
+sys.dont_write_bytecode = True
 _REVIEW_SPEC = importlib.util.spec_from_file_location('review_models', Path(__file__).resolve().parent / 'review_models.py')
 review_models = importlib.util.module_from_spec(_REVIEW_SPEC)
 _REVIEW_SPEC.loader.exec_module(review_models)
@@ -369,7 +371,6 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.dont_write_bytecode = True
     try:
         sys.exit(main())
     except (OSError, ValueError, KeyError, TypeError) as exc:
