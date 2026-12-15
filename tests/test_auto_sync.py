@@ -45,6 +45,9 @@ class AutoSyncTests(unittest.TestCase):
             auto.build_plist(self.active, self.state, 3600, '/bin', None)
         with self.assertRaisesRegex(ValueError, 'Profile not found'):
             auto.build_plist(self.active, self.state, 3600, '/bin', self.root / 'missing.json')
+        (self.active / 'scripts/prepare-remote-release.py').unlink()
+        with self.assertRaisesRegex(ValueError, 'profile is required'):
+            auto.build_plist(self.active, self.state, 3600, '/bin', None)
 
     def test_kiro_is_opt_in_and_requires_a_supporting_release(self):
         config = auto.build_plist(self.active, self.state, 3600, '/bin', self.profile)

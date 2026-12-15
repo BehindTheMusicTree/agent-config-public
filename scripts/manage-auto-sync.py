@@ -19,6 +19,11 @@ LABEL = 'org.behindthemusictree.agent-config.sync'
 def build_plist(active, state, interval, path, profile, kiro_home=None, pi_home=None):
     if interval < 300:
         raise ValueError('Sync interval must be at least 300 seconds')
+    if profile is None:
+        raise ValueError('A release profile is required: pass --profile <file>')
+    profile = profile.expanduser().resolve()
+    if not profile.is_file():
+        raise ValueError(f'Profile not found: {profile}')
     runner = active / 'scripts/prepare-remote-release.py'
     if not runner.is_file():
         raise ValueError(f'No active release updater: {runner}')
@@ -26,11 +31,6 @@ def build_plist(active, state, interval, path, profile, kiro_home=None, pi_home=
     if not python:
         raise ValueError('python3 is required')
     arguments = [str(Path(python).resolve()), str(runner), '--sync-local', '--releases', str(state / 'releases')]
-    if profile is None:
-        raise ValueError('A release profile is required: pass --profile <file>')
-    profile = profile.expanduser().resolve()
-    if not profile.is_file():
-        raise ValueError(f'Profile not found: {profile}')
     arguments.extend(['--profile', str(profile)])
     for flag, name, home in (('--kiro-home', 'Kiro', kiro_home), ('--pi-home', 'Pi', pi_home)):
         if home is not None:
