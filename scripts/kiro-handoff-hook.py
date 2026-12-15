@@ -66,7 +66,9 @@ def precompact(sid):
     count = cancels(pending)
     if count >= MAX_CANCELS:
         return 0
-    pending.write_text(str(count + 1))
+    temp = pending.with_name(pending.name + '.tmp')
+    temp.write_text(str(count + 1))
+    os.replace(temp, pending)
     print(CANCEL, file=sys.stderr)
     return 2
 
