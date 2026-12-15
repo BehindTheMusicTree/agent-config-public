@@ -7,6 +7,14 @@ ROOT = Path(__file__).resolve().parents[1]
 ADAPTERS = ('skills/handoff/SKILL.md', 'commands/handoff.md')
 
 
+def pi_section(text):
+    return text[text.index('For `pi`, skip the guard below'):text.index('For the other targets')]
+
+
+def guard_section(text):
+    return text[text.index('For the other targets'):text.index('## Step 5')]
+
+
 class HandoffWorkflowTests(unittest.TestCase):
     """Resumed sessions overflowed their context by printing whole plans and
     sources, so the recap must hand them line-range pointers and a reading rule."""
@@ -45,7 +53,7 @@ class HandoffWorkflowTests(unittest.TestCase):
                 text = (ROOT / path).read_text()
                 for phrase in ('`claude`, `codex`, `pi` or `kiro`', 'the active Pi model family',
                                '`openai-codex`', '`anthropic`', 'optional `kiro` column',
-                               "&& pi <model flags> '@", 'resume from the attached recap',
+                               "&& pi --provider <provider> --model <model>", 'resume from the attached recap',
                                '&& kiro-cli chat <model flags>', '`--thinking <effort>`'):
                     self.assertIn(phrase, text)
 
@@ -108,9 +116,14 @@ class HandoffWorkflowTests(unittest.TestCase):
         for path in ADAPTERS:
             with self.subTest(path=path):
                 text = (ROOT / path).read_text()
-                for phrase in ('.task-<task>.md', 'task: <task>', 'head -n 1', 'written:', '__RECAP_PATH__',
-                               "as `'@__RECAP_PATH__'`"):
+                for phrase in ('.task-<task>.md', 'written:', '__RECAP_PATH__', "as `'@__RECAP_PATH__'`"):
                     self.assertIn(phrase, text)
+                # The Pi writer takes the task as --task and checks the header itself; the other targets
+                # keep `task: <task>` in the header, which their guard matches with head -n 1.
+                self.assertIn("--task '<task>'", pi_section(text))
+                self.assertIn('write-pi-handoff.py', pi_section(text))
+                self.assertNotIn('head -n 1', pi_section(text))
+                self.assertIn("grep -qE 'task: <task>[[:space:]]*$'", guard_section(text))
                 self.assertNotIn('@@RECAP_PATH@@', text)
                 self.assertNotIn('overwriting any previous recap for that name', text)
 
@@ -124,6 +137,9 @@ class HandoffWorkflowTests(unittest.TestCase):
                     self.assertIn(phrase, text)
                 self.assertNotIn('"${l//__RECAP_PATH__/"', text)
                 self.assertIn('r=${l//__RECAP_PATH__/"$f"}', text)
+                pi = pi_section(text)
+                self.assertIn('The writer quotes the launch line it prints', pi)
+                self.assertIn("with each `'` in it written `'\\''`", pi)
 
 
 if __name__ == '__main__':
