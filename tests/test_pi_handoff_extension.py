@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -265,8 +266,12 @@ class PiHandoffExtensionTests(unittest.TestCase):
     def handoff(self, recap, branch=None, thinking='xhigh', switch_extra=None):
         """Runs the command, the settled turn that wrote the recap, and the switch; returns the three outputs."""
         self.recap.write_text(recap)
+        return self.handoff_written(self.recap, branch=branch, thinking=thinking, switch_extra=switch_extra)
+
+    def handoff_written(self, path, branch=None, thinking='xhigh', switch_extra=None):
+        """The same steps for a recap already written at path, by the real writer or a test."""
         before = branch or [user_entry(1)]
-        written = before + [written_entry(9, self.recap)]
+        written = before + [written_entry(9, path)]
         return self.run_steps(
             self.session_step(command=COMMAND, args='', branch=before, thinking=thinking, tokens=80000),
             self.settled(written),
@@ -655,10 +660,103 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertEqual((no_model['dir'], no_model['recapPath'], no_model['instruction']), ('/x', '/r.md', 'go'))
         self.assertNotIn('model', no_model)
 
+    def test_switch_with_metadata_only_opens_the_target(self):
+        metadata = {'client': 'pi', 'dir': str(self.other), 'provider': 'anthropic', 'model': 'claude-haiku-5-5',
+                    'thinking': 'xhigh', 'recapPath': str(self.recap), 'instruction': INSTRUCTION}
+        recap = (f'# Handoff — task: 271\n'
+                 f'agent-config-launch-v1: {json.dumps(metadata)}\n\nBody without any command.\n')
+        start, settled, switch = self.handoff(recap)
+        self.assertEqual(start[-1], ['sendUserMessage', '/skill:handoff pi', {'expandPromptTemplates': True}])
+        self.assertEqual(settled, [['sendUserMessage', f'/{COMMAND} switch', {'expandPromptTemplates': True}]])
+        target = next(call[1] for call in switch if call[0] == 'switchSession')
+        self.assertEqual(switch, [
+            ['appendEntry', TYPE, {'state': 'switched', 'target': target, 'dir': str(self.other)}],
+            ['switchSession', target],
+            ['nextSendUserMessage', f'{INSTRUCTION}\n\n{self.recap.read_text()}', None],
+        ])
+
+    def test_switch_with_a_misleading_command_in_prose_uses_the_metadata(self):
+        metadata = {'client': 'pi', 'dir': str(self.other), 'provider': 'anthropic', 'model': 'claude-haiku-5-5',
+                    'thinking': 'xhigh', 'recapPath': str(self.recap), 'instruction': INSTRUCTION}
+        misleading = f"cd {shq(str(self.repo))} && pi --model openai-codex/gpt-6.2-sol {shq('@' + str(self.recap))} 'go'"
+        recap = f'# Handoff — task: 271\nagent-config-launch-v1: {json.dumps(metadata)}\n\n{misleading}\n'
+        _, _, switch = self.handoff(recap)
+        target = next(call[1] for call in switch if call[0] == 'switchSession')
+        self.assertEqual(switch[0], ['appendEntry', TYPE, {'state': 'switched', 'target': target, 'dir': str(self.other)}])
+
+    def record(self, directory=None, **changes):
+        metadata = {'client': 'pi', 'dir': str(directory or self.other), 'provider': 'anthropic',
+                    'model': 'claude-haiku-5-5', 'thinking': 'xhigh', 'recapPath': str(self.recap),
+                    'instruction': INSTRUCTION, **changes}
+        return f'# Handoff \u2014 task: 271\nagent-config-launch-v1: {json.dumps(metadata)}\n\nBody.\n'
+
+    def fallback_reasons(self, switch):
+        return [call[2]['reason'] for call in switch if call[0] == 'appendEntry' and call[2].get('state') == 'fallback']
+
+    def test_launch_record_naming_another_recap_falls_back_without_switching(self):
+        _, _, switch = self.handoff(self.record(recapPath=str(self.root / 'other.md')))
+        self.assertNotIn('switchSession', [call[0] for call in switch])
+        self.assertEqual(self.fallback_reasons(switch), ['invalid-launch'])
+
+    def test_unknown_launch_record_version_falls_back(self):
+        _, _, switch = self.handoff(self.record().replace('agent-config-launch-v1: ', 'agent-config-launch-v2: '))
+        self.assertNotIn('switchSession', [call[0] for call in switch])
+        self.assertEqual(self.fallback_reasons(switch), ['invalid-launch'])
+
+    def test_launch_record_without_a_model_falls_back(self):
+        _, _, switch = self.handoff(self.record(model=None))
+        self.assertEqual(self.fallback_reasons(switch), ['invalid-launch'])
+
+    def test_launch_record_without_effort_keeps_the_sessions_own_effort(self):
+        _, _, switch = self.handoff(self.record(thinking=None), thinking='high')
+        target = next(call[1] for call in switch if call[0] == 'switchSession')
+        self.assertEqual(json.loads(Path(target).read_text().splitlines()[1])['data']['thinking'], 'high')
+
     def test_switch_with_a_bare_recap_path_opens_the_target(self):
         recap = self.launch_recap(self.other).replace(shq('@' + str(self.recap)), shq(str(self.recap)))
         _, _, switch = self.handoff(recap)
         self.assertIn('switchSession', [call[0] for call in switch])
+
+    def test_writer_output_round_trips_through_the_switch(self):
+        """The real writer's file and launch line drive the switch; the manual command names the same target and kickoff."""
+        checkout = self.root / "checkout's copy"
+        checkout.mkdir()
+        git = ['git', '-C', str(checkout), '-c', 'user.name=test', '-c', 'user.email=test@example.invalid']
+        subprocess.run([*git, 'init', '-q', '-b', 'feature/271-x'], check=True, capture_output=True)
+        subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'init'], check=True, capture_output=True)
+        # The prose launch line disagrees with the metadata: only the metadata may drive the switch.
+        misleading = f"cd {shq(str(self.repo))} && pi --model openai-codex/gpt-6.2-sol {shq('@__RECAP_PATH__')} 'go'"
+        recap = f'# Handoff \u2014 agent-config-public, task: 271\n{misleading}\n\nBody.\n'
+        writer = subprocess.run(
+            [sys.executable, str(ROOT / 'scripts/write-pi-handoff.py'), '--dir', str(checkout), '--task', '271',
+             '--provider', 'anthropic', '--model', 'claude-haiku-5-5', '--thinking', 'xhigh',
+             '--instruction', INSTRUCTION],
+            input=recap, capture_output=True, text=True, env={**os.environ, 'HOME': str(self.root / 'writer-home')})
+        self.assertEqual(writer.returncode, 0, writer.stderr)
+        written, command = writer.stdout.splitlines()
+        path = written.removeprefix('written: ')
+        stored = Path(path).read_text()
+        self.assertNotIn('__RECAP_PATH__', stored)
+
+        start, _, switch = self.handoff_written(path)
+        self.assertEqual(start[-1], ['sendUserMessage', '/skill:handoff pi', {'expandPromptTemplates': True}])
+        target = next(call[1] for call in switch if call[0] == 'switchSession')
+        self.assertEqual(switch[0], ['appendEntry', TYPE, {'state': 'switched', 'target': target, 'dir': str(checkout)}])
+        lines = [json.loads(line) for line in Path(target).read_text().splitlines()]
+        self.assertEqual(lines[0]['cwd'], str(checkout))
+        target_data = lines[1]['data']
+
+        argv = shlex.split(command)
+        self.assertEqual(len(argv), 12, argv)
+        self.assertEqual(argv[:4], ['cd', str(checkout), '&&', 'pi'])
+        self.assertEqual([argv[4], argv[6], argv[8]], ['--provider', '--model', '--thinking'])
+        manual = {'provider': argv[5], 'model': argv[7], 'thinking': argv[9],
+                  'recap': argv[10].removeprefix('@'), 'instruction': argv[11]}
+        self.assertEqual(manual, {'provider': target_data['provider'], 'model': target_data['model'],
+                                  'thinking': target_data['thinking'], 'recap': target_data['recap'],
+                                  'instruction': INSTRUCTION})
+        self.assertEqual(manual['recap'], path)
+        self.assertEqual(switch[2], ['nextSendUserMessage', f"{manual['instruction']}\n\n{stored}", None])
 
 
 class PiHandoffGeneratorTests(unittest.TestCase):

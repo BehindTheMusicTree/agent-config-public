@@ -165,6 +165,8 @@ const THINKING = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "m
 const HEAVY_THINKING = new Set(["high", "xhigh", "max"]);
 // The result line of the handoff skill's write, naming the recap file.
 const WRITTEN = /^written: (\/\S.*\.md)$/m;
+const LAUNCH_PREFIX = "agent-config-launch-";
+const LAUNCH_META = "agent-config-launch-v1: ";
 
 type ThinkingLevel = Parameters<ExtensionAPI["setThinkingLevel"]>[0];
 type Part = { type?: string; text?: unknown };
@@ -259,6 +261,61 @@ export function parseLaunch(recap: string): Launch | null {
     return { dir: tokens[1], provider, model, thinking, recapPath, instruction, line };
   }
   return null;
+}
+
+// The record write-pi-handoff.py stores on the line after the header. A recap that carries the reserved prefix is
+// trusted only through this record: a command in its prose is never used, and an invalid record fails the switch.
+// A recap without the prefix is a legacy recap, read by parseLaunch.
+export function readLaunch(recap: string, recapPath: string): { launch: Launch } | { invalid: string } | null {
+  const lines = recap.split("\n");
+  // Any version of the record counts as marked, so an unknown version fails instead of reading as a legacy recap.
+  const marked = lines.filter((line) => line.startsWith(LAUNCH_PREFIX));
+  if (marked.length === 0) return null;
+  if (marked.length > 1 || !lines[1]?.startsWith(LAUNCH_META)) {
+    return { invalid: "the launch record must be the only one and sit on the line after the header" };
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(lines[1].slice(LAUNCH_META.length));
+  } catch {
+    return { invalid: "the launch record is not valid JSON" };
+  }
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    return { invalid: "the launch record is not an object" };
+  }
+  const record = data as Record<string, unknown>;
+  const fields = ["client", "dir", "provider", "model", "thinking", "recapPath", "instruction"];
+  if (Object.keys(record).sort().join() !== [...fields].sort().join()) {
+    return { invalid: "the launch record does not have exactly the expected fields" };
+  }
+  const text = (value: unknown): string | null => (typeof value === "string" && value.length > 0 ? value : null);
+  const dir = text(record.dir);
+  const provider = text(record.provider);
+  const model = text(record.model);
+  const instruction = text(record.instruction);
+  const thinking = record.thinking;
+  if (record.client !== "pi") return { invalid: `the launch record names client ${String(record.client)}, not pi` };
+  if (!dir?.startsWith("/") || !provider || !model || !instruction || instruction.includes("\n")) {
+    return { invalid: "the launch record has an invalid dir, provider, model or instruction" };
+  }
+  if (record.recapPath !== recapPath) {
+    return { invalid: `the launch record names recap ${String(record.recapPath)}, not ${recapPath}` };
+  }
+  if (thinking !== null && (typeof thinking !== "string" || !THINKING.has(thinking))) {
+    return { invalid: "the launch record names an unknown thinking level" };
+  }
+  const level = thinking === null ? undefined : (thinking as ThinkingLevel);
+  const line = launchLine({ dir, provider, model, thinking: level, recapPath, instruction });
+  return { launch: { dir, provider, model, thinking: level, recapPath, instruction, line } };
+}
+
+// The resume line the writer prints, rebuilt from the record for manual use only. It is never executed from the recap.
+function launchLine(launch: Omit<Launch, "line">): string {
+  const quote = (text: string): string => (/^[\w@+=:,./-]+$/.test(text) ? text : `'${text.replace(/'/g, "'\\''")}'`);
+  const parts = [`cd '${launch.dir.replace(/'/g, "'\\''")}' && pi --provider ${quote(launch.provider ?? "")} --model ${quote(launch.model ?? "")}`];
+  if (launch.thinking) parts.push(`--thinking ${launch.thinking}`);
+  parts.push(`'@${launch.recapPath.replace(/'/g, "'\\''")}' '${launch.instruction.replace(/'/g, "'\\''")}'`);
+  return parts.join(" ");
 }
 
 // Pi persists a session only once it holds a message, so the target file is written here, in the header and
@@ -617,7 +674,9 @@ export default function (pi: ExtensionAPI) {
     } catch (error) {
       return fallback("no-recap", errorMessage(error));
     }
-    const launch = parseLaunch(recap);
+    const read = readLaunch(recap, recapPath);
+    if (read && "invalid" in read) return fallback("invalid-launch", `${read.invalid}; the recap is ${recapPath}`);
+    const launch = read ? read.launch : parseLaunch(recap);
     if (!launch) return fallback("not-pi", `the recap at ${recapPath} has no Pi launch line`);
     const resume = `resume by hand with: ${launch.line}`;
     if (!launch.model) return fallback("missing-model", `the Pi launch line names no --model; ${resume}`);

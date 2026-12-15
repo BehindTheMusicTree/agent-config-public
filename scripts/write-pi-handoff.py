@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Write a Pi handoff recap with launch metadata, then print its resume command.
+
+The metadata line after the header is the machine input: the Pi extension reads it and never runs
+a command found in the prose. Repository, branch, integration ref and store come from --dir, not the caller's cwd.
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+META_PREFIX = 'agent-config-launch-v1: '
+PLACEHOLDER = '__RECAP_PATH__'
+THINKING = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
+INTEGRATION_BRANCHES = ('main', 'master', 'develop')
+TASK = re.compile(r'[0-9]+|[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?')
+UNSAFE = re.compile(r'[^A-Za-z0-9._-]')
+
+
+class Fail(Exception):
+    pass
+
+
+def git(cwd, *args, check=True, stdin=None):
+    result = subprocess.run(['git', '-C', str(cwd), *args], capture_output=True, text=True, input=stdin)
+    if result.returncode:
+        if check:
+            raise Fail(f"git {' '.join(args)} failed in {cwd}: {result.stderr.strip() or 'no output'}")
+        return None
+    return result.stdout
+
+
+def single_line(name, value):
+    if not value or not value.strip():
+        raise Fail(f'--{name} must not be empty')
+    if '\n' in value or '\r' in value:
+        raise Fail(f'--{name} must be a single line')
+    return value
+
+
+def task_line(task):
+    return re.compile(r'(?:^|\s)task: ' + re.escape(task) + r'\s*$')
+
+
+def owns(path, task):
+    """True when the recap at path belongs to this task: its first line ends with `task: <task>`."""
+    first = path.read_text(encoding='utf-8').split('\n', 1)[0]
+    return task_line(task).search(first) is not None
+
+
+def shq(text):
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def locate(directory):
+    """Return the store directory, the repo and branch names, and the integration branches, all from --dir."""
+    listing = git(directory, 'worktree', 'list', '--porcelain')
+    main = next((line[len('worktree '):] for line in listing.splitlines() if line.startswith('worktree ')), None)
+    if main is None:
+        raise Fail(f'no worktree is listed for {directory}')
+    common = git(directory, 'rev-parse', '--path-format=absolute', '--git-common-dir').rstrip('\n')
+    digest = git(directory, 'hash-object', '--stdin', stdin=common).strip()[:12]
+    store = Path(os.environ['HOME']) / '.local/share/agent-config/repos' / digest
+    repo = UNSAFE.sub('-', Path(main).name)
+    branch = git(directory, 'branch', '--show-current').strip()
+    integration = set(INTEGRATION_BRANCHES)
+    default = git(directory, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD', check=False)
+    if default and default.strip().startswith('origin/'):
+        integration.add(default.strip()[len('origin/'):])
+    if branch:
+        name = branch
+    else:
+        name = 'detached-' + git(directory, 'rev-parse', '--short', 'HEAD').strip()
+    return store, repo, UNSAFE.sub('-', name), (branch or None), integration
+
+
+def choose_destination(directory, task):
+    """Return (store, path). The branch path holds the recap unless another task owns it or the branch is shared."""
+    store, repo, name, branch, integration = locate(directory)
+    task_path = store / f'agent-handoff-{repo}-{name}.task-{task}.md'
+    branch_path = store / f'agent-handoff-{repo}-{name}.md'
+    if branch is None or branch in integration:
+        return store, task_path
+    if branch_path.exists() and not owns(branch_path, task):
+        return store, task_path
+    return store, branch_path
+
+
+def read_input(args):
+    directory = Path(single_line('dir', args.dir))
+    if not directory.is_absolute() or not directory.is_dir():
+        raise Fail(f'--dir must be an existing absolute directory: {args.dir}')
+    provider = single_line('provider', args.provider)
+    model = single_line('model', args.model)
+    instruction = single_line('instruction', args.instruction)
+    task = single_line('task', args.task)
+    if not TASK.fullmatch(task):
+        raise Fail(f'--task must be an issue number or a kebab-case slug of at most 30 characters: {task}')
+    if args.thinking is not None and args.thinking not in THINKING:
+        raise Fail(f'--thinking must be one of {", ".join(THINKING)}: {args.thinking}')
+    body = sys.stdin.read()
+    if not body.strip():
+        raise Fail('the recap on stdin is empty')
+    first = body.split('\n', 1)[0]
+    if task_line(task).search(first) is None:
+        raise Fail(f'the first line of the recap must end with `task: {task}`')
+    if any(line.startswith(META_PREFIX) for line in body.split('\n')):
+        raise Fail(f'the recap must not contain its own {META_PREFIX.strip()} line')
+    return directory, provider, model, args.thinking, instruction, task, body
+
+
+def command_line(directory, provider, model, thinking, instruction, path):
+    parts = [f'cd {shq(str(directory))} && pi --provider {shlex.quote(provider)} --model {shlex.quote(model)}']
+    if thinking:
+        parts.append(f'--thinking {thinking}')
+    parts.append(f'{shq("@" + path)} {shq(instruction)}')
+    return ' '.join(parts)
+
+
+def write_atomic(store, dest, content):
+    fd, temp = tempfile.mkstemp(dir=store, prefix='.' + dest.name + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(content)
+        os.chmod(temp, 0o644)
+        os.replace(temp, dest)
+    except BaseException:
+        if os.path.exists(temp):
+            os.unlink(temp)
+        raise
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
+    parser.add_argument('--dir', required=True)
+    parser.add_argument('--task', required=True)
+    parser.add_argument('--provider', required=True)
+    parser.add_argument('--model', required=True)
+    parser.add_argument('--thinking')
+    parser.add_argument('--instruction', required=True)
+    args = parser.parse_args(argv)
+    try:
+        directory, provider, model, thinking, instruction, task, body = read_input(args)
+        store = locate(directory)[0]
+        store.mkdir(parents=True, exist_ok=True)
+        lock = os.open(store, os.O_RDONLY)
+        try:
+            # Selection and replacement happen under one lock, so two writers cannot pick the same file.
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            store, dest = choose_destination(directory, task)
+            if dest.exists() and not owns(dest, task):
+                raise Fail(f'refusing to overwrite {dest}: it belongs to another task')
+            path = str(dest)
+            metadata = {'client': 'pi', 'dir': str(directory), 'provider': provider, 'model': model,
+                        'thinking': thinking, 'recapPath': path, 'instruction': instruction}
+            header, _, rest = body.partition('\n')
+            content = f'{header}\n{META_PREFIX}{json.dumps(metadata, ensure_ascii=False)}\n{rest}'
+            content = content.replace(PLACEHOLDER, path)
+            command = command_line(directory, provider, model, thinking, instruction, path)
+            write_atomic(store, dest, content)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            os.close(lock)
+    except Fail as error:
+        print(f'write-pi-handoff: {error}', file=sys.stderr)
+        return 1
+    print(f'written: {path}')
+    print(command)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
