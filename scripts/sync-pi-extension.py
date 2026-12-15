@@ -12,10 +12,11 @@ set such a note aside, because most of their searches are line-level work that g
 MARKER.
 
 agent-config-handoff.ts offers a handoff when the context reaches the offer threshold in
-references/handoff-offer.json, and hands off without asking at the automatic threshold. On acceptance the handoff
-skill writes the recap, and the extension switches to a new Pi session in the recap's resume directory, with the
-model and effort the recap names. It also registers a tool that switches the session to the model the global
-Handoff models table gives a phase; that table comes from whichever source ships it.
+references/handoff-offer.json, and hands off without asking at the automatic threshold. While that automatic handoff
+is pending, it cancels threshold compactions (at most three per session), so the recap sees the full context. On
+acceptance the handoff skill writes the recap, and the extension switches to a new Pi session in the recap's resume
+directory, with the model and effort the recap names. It also registers a tool that switches the session to the model
+the global Handoff models table gives a phase; that table comes from whichever source ships it.
 """
 import argparse
 import importlib.util
@@ -151,6 +152,9 @@ const THRESHOLD = %(threshold)d;
 const AUTO_THRESHOLD = %(auto_threshold)d;
 // A mid-run offer blocks the run, so it expires and is made again once the session is idle.
 const OFFER_TIMEOUT_MS = %(offer_timeout_ms)d;
+// Threshold compactions are cancelled while an automatic handoff is pending, at most MAX_CANCELS times per session: the
+// recap then sees the full context, and a handoff that never ends cannot keep the compaction waiting forever.
+const MAX_CANCELS = 3;
 // The global Handoff models table per column and phase (null without the table), and the execution models: those
 // of implement or pr-bump-release that no reasoning phase uses. A run on an execution model is offered only when idle.
 const PHASE_MODELS: Record<string, Record<string, { model: string; effort: string | null }>> | null = %(phase_models)s;
@@ -458,6 +462,8 @@ export default function (pi: ExtensionAPI) {
   // A quota error counts only when the routed cell's own assistant message ended in error.
   let activeRoute: ActiveRoute | null = null;
   let quotaError = false;
+  // Threshold compactions cancelled in this session (see session_before_compact).
+  let cancels = 0;
 
   const reportError = (ctx: ExtensionContext, error: unknown) => {
     try {
@@ -473,6 +479,7 @@ export default function (pi: ExtensionAPI) {
     deferred = false;
     armedNotice = false;
     pending = null;
+    cancels = 0;
     for (const entry of ctx.sessionManager.getBranch()) {
       if (entry.type !== "custom" || entry.customType !== TYPE) continue;
       const { state } = (entry.data ?? {}) as Data;
@@ -715,6 +722,25 @@ export default function (pi: ExtensionAPI) {
       pi.appendEntry(TYPE, { state: "auto", tokens });
       await start(ctx, tokens, `-- ${text}`);
       return { action: "handled" };
+    } catch (error) {
+      reportError(ctx, error);
+    }
+  });
+
+  // A threshold compaction would summarize context the pending automatic handoff has not carried yet. Cancelling it
+  // lets the run continue at full context, so the recap sees everything. Only a handoff that is still to run counts:
+  // one that ended (recap switched, or fell back in this session) lets compaction proceed as usual.
+  pi.on("session_before_compact", (event, ctx) => {
+    try {
+      if (event.reason !== "threshold" || cancels >= MAX_CANCELS || !interactive(ctx)) return;
+      const tokens = tokensOf(ctx);
+      if (tokens === null || tokens < AUTO_THRESHOLD) return;
+      if (!handoff && !pending && autoDone) return;
+      cancels += 1;
+      if (ctx.hasUI) {
+        ctx.ui.notify(`Compaction deferred until the handoff runs (${cancels} of ${MAX_CANCELS})`, "info");
+      }
+      return { cancel: true };
     } catch (error) {
       reportError(ctx, error);
     }
