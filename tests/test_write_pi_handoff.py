@@ -106,6 +106,7 @@ class WritePiHandoffTests(unittest.TestCase):
             ('multi-line instruction', self.recap(), dict(extra=['--instruction', 'two\nlines'])),
             ('no task on first line', 'no task line\n', dict()),
             ('reserved metadata in prose', self.recap(body=f'{META}{{}}\n'), dict()),
+            ('other launch-prefixed line in prose', self.recap(body='agent-config-launch-v2: x\n'), dict()),
         ]
         for name, recap, options in cases:
             with self.subTest(name):
@@ -113,6 +114,14 @@ class WritePiHandoffTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn('write-pi-handoff:', result.stderr)
                 self.assertEqual(path.read_bytes(), before)
+
+    def test_placeholder_in_the_instruction_stays_literal_in_record_and_command(self):
+        result = self.write(self.recap(), extra=['--instruction', 'read __RECAP_PATH__ first'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written, command = result.stdout.splitlines()
+        lines = Path(written.removeprefix('written: ')).read_text().splitlines()
+        self.assertEqual(json.loads(lines[1].removeprefix(META))['instruction'], 'read __RECAP_PATH__ first')
+        self.assertEqual(shlex.split(command)[-1], 'read __RECAP_PATH__ first')
 
     def test_non_git_directory_fails_with_an_actionable_message(self):
         plain = self.root / 'plain'

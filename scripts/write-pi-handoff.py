@@ -16,6 +16,8 @@ import tempfile
 from pathlib import Path
 
 META_PREFIX = 'agent-config-launch-v1: '
+# The reader refuses a whole recap with any line under this prefix, so the writer refuses the same lines.
+LAUNCH_PREFIX = 'agent-config-launch-'
 PLACEHOLDER = '__RECAP_PATH__'
 THINKING = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 INTEGRATION_BRANCHES = ('main', 'master', 'develop')
@@ -110,8 +112,8 @@ def read_input(args):
     first = body.split('\n', 1)[0]
     if task_line(task).search(first) is None:
         raise Fail(f'the first line of the recap must end with `task: {task}`')
-    if any(line.startswith(META_PREFIX) for line in body.split('\n')):
-        raise Fail(f'the recap must not contain its own {META_PREFIX.strip()} line')
+    if any(line.startswith(LAUNCH_PREFIX) for line in body.split('\n')):
+        raise Fail(f'the recap must not contain a line starting with {LAUNCH_PREFIX}')
     return directory, provider, model, args.thinking, instruction, task, body
 
 
@@ -160,8 +162,9 @@ def main(argv=None):
             metadata = {'client': 'pi', 'dir': str(directory), 'provider': provider, 'model': model,
                         'thinking': thinking, 'recapPath': path, 'instruction': instruction}
             header, _, rest = body.partition('\n')
-            content = f'{header}\n{META_PREFIX}{json.dumps(metadata, ensure_ascii=False)}\n{rest}'
-            content = content.replace(PLACEHOLDER, path)
+            # The placeholder is replaced in the recap text only, so the record and the printed command agree.
+            content = (f'{header.replace(PLACEHOLDER, path)}\n{META_PREFIX}{json.dumps(metadata, ensure_ascii=False)}\n'
+                       f'{rest.replace(PLACEHOLDER, path)}')
             command = command_line(directory, provider, model, thinking, instruction, path)
             write_atomic(store, dest, content)
         finally:
