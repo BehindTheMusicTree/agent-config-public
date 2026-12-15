@@ -30,7 +30,7 @@ After the first successful synchronization, macOS users can run `python3 scripts
 
 The updater reconciles all configured sources together. Personal files and local modifications remain protected; missing sources require explicit removal. Claude plugin operations are journaled for retry. If a plugin update fails, Codex links and generated instructions are restored; Claude may already contain newly installed plugins. Retry the same pinned private version to finish that migration before selecting another pair.
 
-Keep the previous release snapshots and configuration for recovery. Roll back a pair by pinning the preceding private version in the profile and synchronizing again. Global instruction originals can be restored through `scripts/install-instructions.py --restore`. A rollback to a release older than the Codex permission synchronization leaves `~/.codex/rules/agent-config.rules` in place and unchecked: delete it by hand.
+A snapshot that holds `__pycache__` directories, written by an installer run before the bytecode fix (#264), makes `prepare-release.py` refuse it (`Existing snapshot does not match release`). Delete those generated directories from that snapshot and synchronize again; any other difference is not a cache and must be investigated, not deleted. Keep the previous release snapshots and configuration for recovery. Roll back a pair by pinning the preceding private version in the profile and synchronizing again. Global instruction originals can be restored through `scripts/install-instructions.py --restore`. A rollback to a release older than the Codex permission synchronization leaves `~/.codex/rules/agent-config.rules` in place and unchecked: delete it by hand.
 
 ## Managed Claude permissions
 
