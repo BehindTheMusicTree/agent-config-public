@@ -134,6 +134,21 @@ class LocalReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sync.pi_drift_source(source, pi)
 
+    def test_pi_required_packages_without_compaction(self):
+        pi = self.base / 'pi'
+        (self.repo / 'settings/pi-packages.json').write_text(json.dumps({'required': ['npm:@example/quota']}))
+        self.git('add', '.')
+        self.git('commit', '-qm', 'pi packages')
+        self.git('tag', '-f', 'v1.0.0')
+        pi.mkdir()
+        (pi / 'settings.json').write_text(json.dumps({'theme': 'dark', 'packages': ['npm:mine']}))
+        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+        self.assertEqual(json.loads((pi / 'settings.json').read_text()),
+                         {'theme': 'dark', 'packages': ['npm:mine', 'npm:@example/quota']})
+        self.assertEqual(sync.pi_drift_source(source, pi), [])
+        (pi / 'settings.json').write_text(json.dumps({'theme': 'dark', 'packages': ['npm:mine']}))
+        self.assertEqual(sync.pi_drift_source(source, pi), [pi / 'settings.json'])
+
     def test_failed_install_restores_pi_and_distinct_directories_are_enforced(self):
         pi = self.base / 'pi'
         self.plugin.side_effect = RuntimeError('plugin failed')
@@ -271,7 +286,7 @@ class LocalReleaseTests(unittest.TestCase):
         self.assertEqual(json.loads((pi / 'models.json').read_text())['providers']['openai-codex']['modelOverrides'],
                          {'gpt-6.2-sol': {'contextWindow': 500000}})
         self.assertEqual(sync.compaction_changes_source(source, self.claude, self.codex), [])
-        self.assertEqual(sync.pi_compaction_paths([source], pi), [])
+        self.assertEqual(sync.pi_settings_paths([source], pi), [])
         for drift in (lambda: settings.write_text('{}'),
                       lambda: (self.codex / 'config.toml').write_text('model_context_window = 1\n')):
             drift()
@@ -279,7 +294,7 @@ class LocalReleaseTests(unittest.TestCase):
             sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
             self.assertEqual(sync.compaction_changes_source(source, self.claude, self.codex), [])
         (pi / 'settings.json').write_text('{}')
-        self.assertEqual([path.name for path in sync.pi_compaction_paths([source], pi)], ['settings.json'])
+        self.assertEqual([path.name for path in sync.pi_settings_paths([source], pi)], ['settings.json'])
 
     def test_kiro_threshold_is_applied_checked_and_rolled_back(self):
         kiro = self.base / 'kiro'
@@ -476,6 +491,103 @@ class LocalReleaseTests(unittest.TestCase):
         self.assertFalse((self.codex / 'skills/ops').exists())
         self.assertFalse((self.codex / 'AGENTS.md').exists())
         self.assertFalse((self.claude / 'CLAUDE.md').exists())
+
+    def private_source(self):
+        private = self.base / 'private'
+        (private / 'skills/ops').mkdir(parents=True)
+        (private / 'skills/ops/SKILL.md').write_text('# private\n')
+        (private / 'settings').mkdir()
+        (private / 'instructions/rules').mkdir(parents=True)
+        (private / 'instructions/global.md').write_text('Private instructions')
+        (private / 'instructions/rules/internal.md').write_text('Private rule')
+        (private / 'instructions/scopes.json').write_text(json.dumps({
+            'internal': {'source': 'instructions/rules/internal.md', 'when': 'Working internally'}}))
+        return private
+
+    def sync_sources_with_pi(self, sources, pi, install=None):
+        with patch.object(sync.plugins, 'prepare_sources', return_value={}), patch.object(
+                sync.plugins, 'install_sources', side_effect=install):
+            return sync.synchronize_sources(sources, self.claude, self.codex, self.base / 'marketplaces', pi_home=pi)
+
+    def test_pi_packages_union_across_sources_and_drift_is_checked(self):
+        private = self.private_source()
+        (self.repo / 'settings/pi-packages.json').write_text(json.dumps({'required': ['npm:@example/quota', 'npm:@example/other']}))
+        (private / 'settings/pi-packages.json').write_text(json.dumps({'required': ['npm:@example/quota', 'npm:@hk/bars']}))
+        pi = self.base / 'pi'
+        pi.mkdir()
+        (pi / 'settings.json').write_text(json.dumps({'packages': ['npm:mine']}))
+        sources = {'public': self.repo, 'private': private}
+        self.sync_sources_with_pi(sources, pi)
+        self.assertEqual(json.loads((pi / 'settings.json').read_text())['packages'], [
+            'npm:mine', 'npm:@example/quota', 'npm:@example/other', 'npm:@hk/bars'])
+        self.assertEqual(sync.pi_drift(sources, pi), [])
+        self.sync_sources_with_pi(sources, pi)
+        self.assertEqual(sync.pi_drift(sources, pi), [])
+        (pi / 'settings.json').write_text(json.dumps({'packages': ['npm:mine', 'npm:@example/other', 'npm:@hk/bars']}))
+        self.assertEqual(sync.pi_drift(sources, pi), [pi / 'settings.json'])
+
+    def test_pi_packages_failed_install_restores_the_settings(self):
+        private = self.private_source()
+        (private / 'settings/pi-packages.json').write_text(json.dumps({'required': ['npm:@hk/bars']}))
+        pi = self.base / 'pi'
+        pi.mkdir()
+        (pi / 'settings.json').write_text(json.dumps({'packages': ['npm:mine']}))
+        with self.assertRaisesRegex(RuntimeError, 'local skills and instructions restored'):
+            self.sync_sources_with_pi({'public': self.repo, 'private': private}, pi, install=RuntimeError('failed'))
+        self.assertEqual(json.loads((pi / 'settings.json').read_text()), {'packages': ['npm:mine']})
+        self.assertFalse((pi / 'AGENTS.md').exists())
+
+    def test_pi_required_packages_keep_pins_filters_and_create_new_homes(self):
+        (self.repo / 'settings/pi-packages.json').write_text(json.dumps({'required': ['npm:@example/quota']}))
+        self.git('add', '.')
+        self.git('commit', '-qm', 'pi packages')
+        self.git('tag', '-f', 'v1.0.0')
+        pi = self.base / 'new-pi'
+        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+        self.assertEqual(json.loads((pi / 'settings.json').read_text()), {'packages': ['npm:@example/quota']})
+        for packages in (['npm:@example/quota@1.2.3'],
+                         [{'source': 'npm:@example/quota', 'extensions': ['extensions/*.ts']}]):
+            (pi / 'settings.json').write_text(json.dumps({'packages': packages}))
+            self.assertEqual(sync.pi_drift_source(source, pi), [])
+            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+            self.assertEqual(json.loads((pi / 'settings.json').read_text()), {'packages': packages})
+
+    def test_pi_required_packages_without_a_target_or_fragment_touch_nothing(self):
+        pi = self.base / 'pi'
+        pi.mkdir()
+        (pi / 'settings.json').write_text('{"packages": 3}')
+        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+        self.assertEqual((pi / 'settings.json').read_text(), '{"packages": 3}')
+        self.assertEqual(sync.pi_drift_source(source, pi), [])
+        (self.repo / 'settings/pi-packages.json').write_text(json.dumps({'required': ['npm:@example/quota']}))
+        self.git('add', '.')
+        self.git('commit', '-qm', 'pi packages')
+        self.git('tag', '-f', 'v1.0.0')
+        sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex)
+        self.assertFalse((self.base / 'unused-pi').exists())
+
+    def test_pi_required_packages_reject_malformed_fragments_and_settings_before_writes(self):
+        for content in ({'required': ['npm:pkg@1.0.0']}, {'required': ['git:github.com/x']},
+                        {'required': ['npm:x'], 'extra': []}, {'required': ['npm:x', 'npm:x']},
+                        {'required': 'npm:x'}):
+            (self.repo / 'settings/pi-packages.json').write_text(json.dumps(content))
+            with self.assertRaisesRegex(ValueError, 'pi-packages.json'):
+                sync.pi_packages.load_required([self.repo])
+        (self.repo / 'settings/pi-packages.json').write_text('{')
+        with self.assertRaisesRegex(ValueError, 'invalid JSON'):
+            sync.pi_packages.load_required([self.repo])
+        (self.repo / 'settings/pi-packages.json').write_text(json.dumps({'required': ['npm:@example/quota']}))
+        self.git('add', '.')
+        self.git('commit', '-qm', 'pi packages')
+        self.git('tag', '-f', 'v1.0.0')
+        pi = self.base / 'pi'
+        pi.mkdir()
+        for settings in ('{"packages": "npm:mine"}', '{"packages": [3]}'):
+            (pi / 'settings.json').write_text(settings)
+            with self.assertRaisesRegex(ValueError, 'packages'):
+                sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+            self.assertEqual((pi / 'settings.json').read_text(), settings)
+        self.plugin.assert_not_called()
 
 
 if __name__ == '__main__':

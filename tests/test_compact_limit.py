@@ -249,6 +249,21 @@ class CompactLimitTests(unittest.TestCase):
                 'gpt-6.2-sol': {'contextWindow': 500000, 'name': 'n'}, 'gpt-6.1-terra': {'contextWindow': 500000}}},
             'mine': {'models': []}})
 
+    def test_pi_packages_share_one_settings_write_with_compaction(self):
+        (self.pi / 'settings.json').write_text(json.dumps({'packages': ['npm:mine']}))
+        (self.pi / 'settings.json').chmod(0o640)
+        (self.pi / 'models.json').write_text(json.dumps({'providers': {'openai-codex': {'modelOverrides': {
+            'gpt-6.2-sol': {'contextWindow': 500000}, 'gpt-6.1-terra': {'contextWindow': 500000}}}}}))
+        changes = compact.prepare_pi(self.policy(), self.pi, ['npm:@example/quota'])
+        self.assertEqual([path.name for path, _, _ in changes], ['settings.json'])
+        path, _, after = changes[0]
+        self.assertEqual(after['mode'], 0o640)
+        data = json.loads(after['text'])
+        self.assertEqual(data['packages'], ['npm:mine', 'npm:@example/quota'])
+        self.assertEqual(data['compaction']['modelOverrides']['openai-codex/gpt-6.2-sol'], {'reserveTokens': 355000})
+        path.write_text(after['text'])
+        self.assertEqual(compact.prepare_pi(self.policy(), self.pi, ['npm:@example/quota']), [])
+
     def test_pi_is_idempotent_and_refuses_bad_files(self):
         policy = self.policy()
         for path, _, after in compact.prepare_pi(policy, self.pi):

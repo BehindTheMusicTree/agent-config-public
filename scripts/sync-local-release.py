@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synchronize Codex and optional Kiro and Pi skills, global instructions, the canonical compaction policy, managed Claude and Codex permissions, the Codex graphify hook and the Pi graphify extension from a local release tag."""
+"""Synchronize Codex and optional Kiro and Pi skills, global instructions, the canonical compaction policy, the Pi packages a source requires, managed Claude and Codex permissions, the Codex graphify hook and the Pi graphify extension from a local release tag."""
 import argparse
 import importlib.util
 import os
@@ -22,6 +22,7 @@ skills = load('codex_skills', 'sync-codex-skills.py')
 instructions = load('global_instructions', 'install-instructions.py')
 plugins = load('claude_plugin', 'sync-claude-plugin.py')
 compact = load('compact_limit', 'sync-compact-limit.py')
+pi_packages = load('pi_packages', 'pi_packages.py')
 permissions = load('claude_permissions', 'sync-claude-permissions.py')
 codex_hooks = load('codex_hooks', 'sync-codex-hooks.py')
 codex_permissions = load('codex_permissions', 'sync-codex-permissions.py')
@@ -42,10 +43,10 @@ def plan_sources(sources, claude_home, codex_home, adopt_from=None, remove_sourc
     policy = compact.load_policy(sources.values())
     if policy is not None:
         changes.extend(compact.prepare_codex(policy, codex_home))
-        if pi_home:
-            changes.extend(compact.prepare_pi(policy, pi_home))
         if kiro_home:
             changes.extend(compact.prepare_kiro(policy, kiro_home))
+    if pi_home:
+        changes.extend(compact.prepare_pi(policy, pi_home, pi_packages.load_required(sources.values())))
     # Always prepared, so malformed settings fail before any side effect; applied later when excluded here.
     permission_changes = permissions.prepare(claude_home, list(sources.values()))
     claude_changes = compact.compose_claude(policy, claude_home, permission_changes) if policy else permission_changes
@@ -119,9 +120,10 @@ def kiro_drift_source(source, kiro_home):
             + kiro_hook_paths(source, kiro_home))
 
 
-def pi_compaction_paths(roots, pi_home):
+def pi_settings_paths(roots, pi_home):
+    roots = list(roots)
     policy = compact.load_policy(roots)
-    return [path for path, _, _ in compact.prepare_pi(policy, pi_home)] if policy else []
+    return [path for path, _, _ in compact.prepare_pi(policy, pi_home, pi_packages.load_required(roots))]
 
 
 def pi_extension_paths(source, pi_home, table_roots=None):
@@ -129,12 +131,12 @@ def pi_extension_paths(source, pi_home, table_roots=None):
 
 
 def pi_drift(sources, pi_home):
-    return (target_drift(sources, 'pi', pi_home) + pi_compaction_paths(sources.values(), pi_home)
+    return (target_drift(sources, 'pi', pi_home) + pi_settings_paths(sources.values(), pi_home)
             + pi_extension_paths(hooks_root(sources), pi_home, list(sources.values())))
 
 
 def pi_drift_source(source, pi_home):
-    return (target_drift_source(source, 'pi', pi_home) + pi_compaction_paths([source], pi_home)
+    return (target_drift_source(source, 'pi', pi_home) + pi_settings_paths([source], pi_home)
             + pi_extension_paths(source, pi_home))
 
 
@@ -167,11 +169,11 @@ def synchronize_source(source, claude_home, codex_home, adopt_from=None, kiro_ho
     policy = compact.load_policy([source])
     if policy is not None:
         changes.extend(compact.prepare_codex(policy, codex_home))
-        if pi_home:
-            changes.extend(compact.prepare_pi(policy, pi_home))
         if kiro_home:
             changes.extend(compact.prepare_kiro(policy, kiro_home))
         compact.compose_claude(policy, claude_home)  # fail before any side effect; written after the plugin install
+    if pi_home:
+        changes.extend(compact.prepare_pi(policy, pi_home, pi_packages.load_required([source])))
     changes.extend(codex_permissions.prepare(codex_home, [source]))
     changes.extend(codex_hooks.prepare(codex_home, source))
     if pi_home:
