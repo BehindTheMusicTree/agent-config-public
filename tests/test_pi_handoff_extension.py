@@ -36,7 +36,7 @@ HANDOFF_TABLE = '''# Global
 ## Next
 '''
 FAKE_TYPEBOX = '{"name": "typebox", "type": "module", "exports": "./index.mjs"}\n'
-FAKE_TYPEBOX_INDEX = 'export const Type = { Object: (properties) => ({ type: "object", properties }), String: (o) => ({ type: "string", ...o }), Optional: (schema) => ({ ...schema, optional: true }) };\n'
+FAKE_TYPEBOX_INDEX = 'export const Type = { Object: (properties) => ({ type: "object", properties }), String: (o) => ({ type: "string", ...o }), Boolean: (o) => ({ type: "boolean", ...o }), Optional: (schema) => ({ ...schema, optional: true }) };\n'
 
 # Stand-in for the Pi package: the SessionManager parts the extension uses, with Pi's header and entry shapes.
 FAKE_PACKAGE = '{"name": "@earendil-works/pi-coding-agent", "type": "module", "exports": "./index.mjs"}\n'
@@ -81,11 +81,14 @@ const handlers = {};
 const commands = {};
 const tools = {};
 const log = [];
-const state = { thinking: "off", setModelOk: true, model: undefined, clamp: null };
+const state = { thinking: "off", setModelOk: true, model: undefined, clamp: null, flags: {} };
+const flags = {};
 const pi = {
   on: (name, handler) => { (handlers[name] ??= []).push(handler); },
   registerCommand: (name, spec) => { commands[name] = spec; },
   registerTool: (spec) => { tools[spec.name] = spec; },
+  registerFlag: (name, spec) => { flags[name] = spec; },
+  getFlag: (name) => (name in flags ? state.flags[name] : undefined),
   appendEntry: (customType, data) => { log.push(["appendEntry", customType, data]); },
   sendUserMessage: (text, options) => { log.push(["sendUserMessage", text, options ?? null]); },
   getThinkingLevel: () => state.thinking,
@@ -96,6 +99,7 @@ const pi = {
     return state.setModelOk;
   },
 };
+process.stderr.write = (text) => { log.push(["stderr", String(text)]); return true; };
 const extensionModule = await import(pathToFileURL(extension).href);
 extensionModule.default(pi);
 
@@ -152,6 +156,9 @@ for (const step of steps) {
   if (step.thinking !== undefined) state.thinking = step.thinking;
   state.setModelOk = step.setModelOk ?? true;
   state.clamp = step.clamp ?? null;
+  state.flags = step.flags ?? {};
+  const argv = process.argv.length;
+  process.argv.push(...(step.argv ?? []));
   if (step.call === "parseLaunch") {
     out.push(extensionModule.parseLaunch(step.text));
     continue;
@@ -172,6 +179,9 @@ for (const step of steps) {
       if (result !== undefined) log.push(["result", result]);
     }
   }
+  process.argv.length = argv;
+  if (process.exitCode) log.push(["exitCode", process.exitCode]);
+  process.exitCode = 0;
   out.push([...log]);
 }
 console.log(JSON.stringify(out));
@@ -664,6 +674,92 @@ class PiHandoffExtensionTests(unittest.TestCase):
             self.settle('openai-codex/gpt-6.2-astra'))
         self.assertIn(['abort'], handoff)
         self.assertEqual(settle, [])
+
+    def preview(self, phase, model='anthropic/claude-opus-5-5'):
+        return {**self.use_phase(phase, model), 'params': {'phase': phase, 'preview': True}}
+
+    def launch(self, phase, model, has_ui=False, **extra):
+        return self.session_step(event='session_start', payload={'reason': 'startup'}, flags={'agent-config-phase': phase},
+                                 model=model, models=self.ROUTE_MODELS, thinking='medium', hasUI=has_ui, **extra)
+
+    def prompt(self, model, has_ui=False):
+        return self.session_step(event='input', payload={'text': 'review', 'source': 'interactive'}, model=model,
+                                 hasUI=has_ui)
+
+    def test_preview_reports_the_current_choice_without_switching(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': ['available']})
+        plan, diag = self.run_steps(self.preview('plan'), self.preview('diag'))
+        self.assertEqual(plan, [['toolResult',
+            'Phase plan is routed by quota: preferred openai-codex/gpt-6.2-astra at medium, fallback '
+            'anthropic/claude-opus-5-5 at medium. Current choice: anthropic/claude-opus-5-5 at medium (openai-codex quota '
+            'exhausted). Launch flags: --provider anthropic --model claude-opus-5-5 --thinking medium '
+            '--agent-config-phase plan']])
+        self.assertEqual(diag, [['toolResult',
+            'Phase diag has no quota route. Current choice: anthropic/claude-opus-5-5 at medium (Handoff models table). '
+            'Launch flags: --provider anthropic --model claude-opus-5-5 --thinking medium']])
+
+    def test_preview_needs_a_phase_and_reports_exhausted_quotas(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': ['exhausted']})
+        named, both = self.run_steps(
+            {**self.use_phase('plan', 'anthropic/claude-opus-5-5'), 'params': {'model': 'opus', 'preview': True}},
+            self.preview('plan'))
+        self.assertEqual(named, [['toolError', 'preview needs a phase']])
+        self.assertEqual(both, [['toolError', 'both openai-codex and anthropic quotas are exhausted for phase plan']])
+
+    def test_launch_phase_flag_routes_before_the_first_request_and_arms_the_failover(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['available', 'exhausted'], 'anthropic': ['available']})
+        start, prompt, _, settle = self.run_steps(
+            self.launch('plan', 'anthropic/claude-opus-5-5'),
+            self.prompt('openai-codex/gpt-6.2-astra'),
+            self.message_end('openai-codex', 'gpt-6.2-astra'),
+            self.settle('openai-codex/gpt-6.2-astra'))
+        self.assertEqual(start, [
+            ['setModel', 'openai-codex/gpt-6.2-astra'], ['setThinkingLevel', 'medium'],
+            ['stderr', '--agent-config-phase plan: Switched from anthropic/claude-opus-5-5 at medium to '
+                       'openai-codex/gpt-6.2-astra at medium (openai-codex preferred for plan).\n']])
+        self.assertEqual(prompt, [])
+        self.assertEqual(settle[-1][1]['continue'], True)
+
+    def test_launch_phase_that_cannot_be_routed_sends_nothing(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': ['exhausted']})
+        cases = {'plan': 'both openai-codex and anthropic quotas are exhausted for phase plan',
+                 'diag': 'phase diag has no quota route'}
+        for phase, reason in cases.items():
+            with self.subTest(phase):
+                message = f'--agent-config-phase {phase}: {reason}; nothing was sent'
+                start, prompt = self.run_steps(self.launch(phase, 'anthropic/claude-opus-5-5'),
+                                               self.prompt('anthropic/claude-opus-5-5'))
+                self.assertEqual(start, [])
+                self.assertEqual(prompt, [['stderr', message + '\n'], ['result', {'action': 'handled'}],
+                                          ['exitCode', 1]])
+
+    def test_blocked_launch_in_the_tui_waits_for_a_model_change(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': ['exhausted']})
+        _, blocked, _, after = self.run_steps(
+            self.launch('plan', 'anthropic/claude-opus-5-5', has_ui=True),
+            self.prompt('anthropic/claude-opus-5-5', has_ui=True),
+            self.session_step(event='model_select', payload={'source': 'set'}),
+            self.prompt('anthropic/claude-opus-5-5', has_ui=True))
+        self.assertEqual(blocked, [
+            ['notify', '--agent-config-phase plan: both openai-codex and anthropic quotas are exhausted for phase plan; '
+                       'nothing was sent', 'error'],
+            ['result', {'action': 'handled'}]])
+        self.assertEqual(after, [])
+
+    def test_usage_launch_or_launch_without_the_flag_never_routes(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['available'], 'anthropic': ['available']})
+        usage, plain, resumed = self.run_steps(
+            self.launch('plan', 'anthropic/claude-opus-5-5', argv=['--usage']),
+            {**self.launch('plan', 'anthropic/claude-opus-5-5'), 'flags': {}},
+            {**self.launch('plan', 'anthropic/claude-opus-5-5'), 'payload': {'reason': 'new'}})
+        self.assertEqual((usage, plain, resumed), ([], [], []))
+        self.assertFalse((self.root / 'probes.log').exists())
 
     def test_switch_to_another_directory_opens_the_session_there(self):
         start, settled, switch = self.handoff(self.launch_recap(self.other))

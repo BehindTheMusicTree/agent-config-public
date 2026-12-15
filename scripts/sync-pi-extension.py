@@ -167,6 +167,8 @@ const CLAUDE_TIERS = new Set(["opus", "sonnet", "haiku"]);
 const QUOTA_EXTENSION = "@hk_net/pi-usage-bars";
 const QUOTA_NAMES: Record<string, string> = { anthropic: "claude", "openai-codex": "codex" };
 const QUOTA_PROBE_MS = 5000;
+// The CLI flag that starts a session on a routed phase's cell, such as the separate deep reviewer.
+const PHASE_FLAG = "agent-config-phase";
 const TOOL = "agent_config_use_phase_model";
 const TYPE = "agent-config-handoff";
 const COMMAND = "agent-config-handoff";
@@ -494,6 +496,44 @@ export default function (pi: ExtensionAPI) {
     pi.appendEntry(TYPE, { state: "started", applied });
   };
 
+  // A launch with --agent-config-phase runs on the cell the phase's route chooses before the first request. A launch
+  // that cannot be routed sends nothing (print mode exits 1) until the model changes. Registered before the handoff's
+  // own input handler so a blocked launch starts no automatic handoff either.
+  pi.registerFlag(PHASE_FLAG, { type: "string", description: "Start on the quota route of this phase (e.g. review-deep)" });
+  let launch: Promise<void> | null = null;
+  let launchError: string | null = null;
+  const report = (ctx: ExtensionContext, message: string, level: "info" | "warning" | "error") => {
+    if (ctx.hasUI) ctx.ui.notify(message, level);
+    else process.stderr.write(`${message}\n`);
+  };
+  const routeLaunch = async (ctx: ExtensionContext, phase: string) => {
+    try {
+      const route = ROUTES?.[phase];
+      if (!route) throw new Error(`phase ${phase} has no quota route`);
+      report(ctx, `--${PHASE_FLAG} ${phase}: ${await routePhase(ctx, phase, route)}`, "info");
+    } catch (error) {
+      launchError = `--${PHASE_FLAG} ${phase}: ${errorMessage(error)}; nothing was sent`;
+    }
+  };
+  pi.on("session_start", async (event, ctx) => {
+    // The quota probe is itself a `pi --usage` launch: it never routes.
+    if (event.reason !== "startup" || process.argv.includes("--usage")) return;
+    const phase = pi.getFlag(PHASE_FLAG);
+    if (typeof phase !== "string" || phase === "") return;
+    launch = routeLaunch(ctx, phase);
+    await launch;
+  });
+  pi.on("input", async (_event, ctx) => {
+    if (launch) await launch;
+    if (!launchError) return;
+    report(ctx, launchError, "error");
+    if (!ctx.hasUI) process.exitCode = 1;
+    return { action: "handled" as const };
+  });
+  pi.on("model_select", () => {
+    launchError = null;
+  });
+
   pi.on("session_tree", (_event, ctx) => scan(ctx));
   pi.on("session_start", async (event, ctx) => {
     scan(ctx);
@@ -806,15 +846,18 @@ export default function (pi: ExtensionAPI) {
 
   // A phase with a quota route runs on its preferred cell unless that provider's quota is exhausted; then on the
   // fallback, which must not be exhausted too. The reason is reported with the change.
-  const routePhase = async (ctx: ExtensionContext, phase: string, [preferred, fallback]: [RouteCell, RouteCell]) => {
+  const chooseRoute = async (phase: string, [preferred, fallback]: [RouteCell, RouteCell]) => {
     const exhausted = (await quotaOf(preferred)) === "exhausted";
     if (exhausted && (await quotaOf(fallback)) === "exhausted") {
       throw new Error(`both ${preferred.provider} and ${fallback.provider} quotas are exhausted for phase ${phase}`);
     }
-    const cell = exhausted ? fallback : preferred;
-    const { before, after } = await applyModel(ctx, { provider: cell.provider, id: cell.id, effort: cell.effort });
-    activeRoute = { phase, cells: [preferred, fallback], index: exhausted ? 1 : 0, failedOver: false };
     const reason = exhausted ? `${preferred.provider} quota exhausted` : `${preferred.provider} preferred for ${phase}`;
+    return { index: (exhausted ? 1 : 0) as 0 | 1, cell: exhausted ? fallback : preferred, reason };
+  };
+  const routePhase = async (ctx: ExtensionContext, phase: string, route: [RouteCell, RouteCell]) => {
+    const { index, cell, reason } = await chooseRoute(phase, route);
+    const { before, after } = await applyModel(ctx, { provider: cell.provider, id: cell.id, effort: cell.effort });
+    activeRoute = { phase, cells: route, index, failedOver: false };
     return after === before ? `Unchanged: ${after} (${reason}).` : `Switched from ${before} to ${after} (${reason}).`;
   };
 
@@ -871,13 +914,8 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  // Switches this session to the model and effort the Handoff models table gives a phase, in the column of the
-
-  // Switches this session to the model and effort the Handoff models table gives a phase, in the column of the
-  // current model's family, so a session moves to its execution model without a handoff.
-  const usePhaseModel = async (ctx: ExtensionContext, phase: string): Promise<string> => {
-    const route = ROUTES?.[phase];
-    if (route) return routePhase(ctx, phase, route);
+  // The model and effort the Handoff models table gives a phase, in the column of the current model's family.
+  const tableCell = (ctx: ExtensionContext, phase: string) => {
     if (!PHASE_MODELS) throw new Error("no Handoff models table is installed");
     const current = ctx.model;
     const column = current ? COLUMNS[current.provider] : undefined;
@@ -885,9 +923,35 @@ export default function (pi: ExtensionAPI) {
     const cell = PHASE_MODELS[column]?.[phase];
     if (!cell) throw new Error(`the Handoff models table has no ${column} model for phase ${phase}`);
     const id = resolveModel(cell.model, current.provider, current, ctx.modelRegistry.getAvailable());
-    const { before, after } = await applyModel(ctx, { provider: current.provider, id, effort: (cell.effort as ThinkingLevel) || null });
+    return { provider: current.provider, id, effort: (cell.effort as ThinkingLevel) || null };
+  };
+
+  // Switches this session to its phase's model: the quota route's choice for a routed phase, otherwise the Handoff
+  // models table's cell, so a session moves to its execution model without a handoff.
+  const usePhaseModel = async (ctx: ExtensionContext, phase: string): Promise<string> => {
+    const route = ROUTES?.[phase];
+    if (route) return routePhase(ctx, phase, route);
+    const { before, after } = await applyModel(ctx, tableCell(ctx, phase));
     activeRoute = null;
     return after === before ? `Unchanged: ${after}.` : `Switched from ${before} to ${after}.`;
+  };
+
+  // What usePhaseModel would choose now, without switching: for a separate process (the deep reviewer) or the
+  // implementation approval question. A routed phase reads the quotas again and gives the launch flags with the phase.
+  const previewPhase = async (ctx: ExtensionContext, phase: string): Promise<string> => {
+    const named = (c: { provider: string; id: string; effort: string | null }) =>
+      `${c.provider}/${c.id}${c.effort ? ` at ${c.effort}` : ""}`;
+    const route = ROUTES?.[phase];
+    if (route) {
+      const { cell, reason } = await chooseRoute(phase, route);
+      return `Phase ${phase} is routed by quota: preferred ${named(route[0])}, fallback ${named(route[1])}. ` +
+        `Current choice: ${named(cell)} (${reason}). Launch flags: --provider ${cell.provider} --model ${cell.id} ` +
+        `--thinking ${cell.effort} --${PHASE_FLAG} ${phase}`;
+    }
+    const cell = tableCell(ctx, phase);
+    const thinking = cell.effort ? ` --thinking ${cell.effort}` : "";
+    return `Phase ${phase} has no quota route. Current choice: ${named(cell)} (Handoff models table). ` +
+      `Launch flags: --provider ${cell.provider} --model ${cell.id}${thinking}`;
   };
 
   // Switches to a model the user named, across providers: an exact ID, or a Claude tier with its provider. An exact
@@ -925,12 +989,14 @@ export default function (pi: ExtensionAPI) {
       "Switch this session to a model. Give a phase to use the model and effort that the global Handoff models table " +
       "gives it, in the column of the current model's family (for example implement or pr-bump-release). Or give a model, " +
       "an exact ID or a Claude tier with its provider, and an optional effort, to switch across providers. " +
-      "Give either a phase or a model, not both. Reports the change.",
+      "Give either a phase or a model, not both. Reports the change. With preview and a phase, switches nothing and " +
+      "reports the model the phase would use now, with the flags to launch a separate pi process on it.",
     parameters: Type.Object({
       phase: Type.Optional(Type.String({ description: "A phase of the Handoff models table" })),
       model: Type.Optional(Type.String({ description: "An exact model ID, or a Claude tier: opus, sonnet or haiku" })),
       provider: Type.Optional(Type.String({ description: "The provider of model; required for a Claude tier" })),
       effort: Type.Optional(Type.String({ description: "off, minimal, low, medium, high, xhigh or max" })),
+      preview: Type.Optional(Type.Boolean({ description: "With a phase: report its current choice without switching" })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const named = params.model !== undefined || params.provider !== undefined || params.effort !== undefined;
@@ -939,8 +1005,9 @@ export default function (pi: ExtensionAPI) {
       if (params.phase === undefined && !params.model) {
         throw new Error("give a phase, or a model with an optional provider and effort");
       }
+      if (params.preview && params.phase === undefined) throw new Error("preview needs a phase");
       const text = params.phase !== undefined
-        ? await usePhaseModel(ctx, params.phase)
+        ? await (params.preview ? previewPhase(ctx, params.phase) : usePhaseModel(ctx, params.phase))
         : await useNamedModel(ctx, { model: params.model as string, provider: params.provider, effort: params.effort });
       return { content: [{ type: "text", text }], details: undefined };
     },
