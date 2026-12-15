@@ -32,6 +32,8 @@ class WorktreeReaperJobTests(unittest.TestCase):
         self.agents = self.root / 'agents'
         self.git_root = self.root / 'git'
         self.git_root.mkdir()
+        self.profile = self.root / 'profile.json'
+        self.profile.write_text('{}')
         self.path = str(self.tools('tools', '5'))
 
     def tools(self, name, bash_version):
@@ -119,7 +121,7 @@ class WorktreeReaperJobTests(unittest.TestCase):
         with patch.object(reaper.sys, 'platform', 'darwin'), patch.object(reaper, 'bash_major', return_value=5), \
                 patch.object(reaper.subprocess, 'run') as run:
             run.return_value.returncode = 0
-            sync = auto.install(self.active, self.state, self.agents, 3600, '/bin:/usr/bin')
+            sync = auto.install(self.active, self.state, self.agents, 3600, '/bin:/usr/bin', self.profile)
             sweep = self.install()
             self.assertNotEqual(sync, sweep)
             self.assertEqual((self.state / 'launchd-installed.plist').read_bytes(), sync.read_bytes())

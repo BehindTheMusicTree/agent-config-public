@@ -16,7 +16,7 @@ spec.loader.exec_module(launchd_job)
 LABEL = 'org.behindthemusictree.agent-config.sync'
 
 
-def build_plist(active, state, interval, path, profile=None, kiro_home=None, pi_home=None):
+def build_plist(active, state, interval, path, profile, kiro_home=None, pi_home=None):
     if interval < 300:
         raise ValueError('Sync interval must be at least 300 seconds')
     runner = active / 'scripts/prepare-remote-release.py'
@@ -26,11 +26,12 @@ def build_plist(active, state, interval, path, profile=None, kiro_home=None, pi_
     if not python:
         raise ValueError('python3 is required')
     arguments = [str(Path(python).resolve()), str(runner), '--sync-local', '--releases', str(state / 'releases')]
-    if profile is not None:
-        profile = profile.expanduser().resolve()
-        if not profile.is_file():
-            raise ValueError(f'Profile not found: {profile}')
-        arguments.extend(['--profile', str(profile)])
+    if profile is None:
+        raise ValueError('A release profile is required: pass --profile <file>')
+    profile = profile.expanduser().resolve()
+    if not profile.is_file():
+        raise ValueError(f'Profile not found: {profile}')
+    arguments.extend(['--profile', str(profile)])
     for flag, name, home in (('--kiro-home', 'Kiro', kiro_home), ('--pi-home', 'Pi', pi_home)):
         if home is not None:
             if flag not in runner.read_text(encoding='utf-8'):
@@ -47,7 +48,7 @@ def build_plist(active, state, interval, path, profile=None, kiro_home=None, pi_
     }
 
 
-def install(active, state, agents, interval, path, profile=None, kiro_home=None, pi_home=None):
+def install(active, state, agents, interval, path, profile, kiro_home=None, pi_home=None):
     config = build_plist(active, state, interval, path, profile, kiro_home, pi_home)
     return launchd_job.install(config, agents, state / 'launchd-installed.plist')
 
@@ -62,13 +63,13 @@ def main():
     parser.add_argument('--state', type=Path, default=Path.home() / '.local/share/agent-config')
     parser.add_argument('--agents', type=Path, default=Path.home() / 'Library/LaunchAgents')
     parser.add_argument('--interval', type=int, default=3600)
-    parser.add_argument('--profile', type=Path, help='synchronize a public/private profile')
+    parser.add_argument('--profile', type=Path, help='public/private profile to synchronize (required to install)')
     parser.add_argument('--kiro-home', type=Path, help='also synchronize Kiro skills and steering there')
     parser.add_argument('--pi-home', type=Path, help='also synchronize Pi skills and AGENTS.md there')
     args = parser.parse_args()
     try:
         if args.action == 'install':
-            active = args.state / ('current-profile' if args.profile else 'current')
+            active = args.state / 'current-profile'
             target = install(active, args.state, args.agents, args.interval, os.environ.get('PATH', ''), args.profile,
                              args.kiro_home, args.pi_home)
             sys.stdout.write(f'Installed {target}\n')

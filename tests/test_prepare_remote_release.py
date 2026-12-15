@@ -41,13 +41,24 @@ class RemoteReleaseTests(unittest.TestCase):
     def test_pi_drift_fails_the_check_only_when_the_snapshot_can_report_it(self):
         class Fake: pass
         fake = Fake()
-        remote.target_drift(fake, 'source', None, Path('/pi'), False)
-        fake.pi_drift_source = lambda *args: []
-        remote.target_drift(fake, 'source', None, Path('/pi'), False)
-        fake.pi_drift_source = lambda *args: [Path('/pi/AGENTS.md')]
-        remote.target_drift(fake, 'source', None, None, False)
-        with self.assertRaisesRegex(ValueError, 'Pi skills or instructions differ from active release'):
-            remote.target_drift(fake, 'source', None, Path('/pi'), False)
+        remote.target_drift(fake, 'source', None, Path('/pi'))
+        fake.pi_drift = lambda *args: []
+        remote.target_drift(fake, 'source', None, Path('/pi'))
+        fake.pi_drift = lambda *args: [Path('/pi/AGENTS.md')]
+        remote.target_drift(fake, 'source', None, None)
+        with self.assertRaisesRegex(ValueError, 'Pi skills or instructions differ from active sources'):
+            remote.target_drift(fake, 'source', None, Path('/pi'))
+
+    def test_requires_a_profile_and_no_longer_installs_a_single_release(self):
+        self.assertFalse(hasattr(remote, 'synchronize_remote'))
+        self.assertFalse(hasattr(remote, 'check_remote'))
+        self.assertFalse(hasattr(remote, 'activate'))
+        with patch.object(sys, 'argv', ['prepare-remote-release.py', '--check']):
+            with patch('sys.stderr'), self.assertRaises(SystemExit):
+                remote.main()
+        with patch.object(sys, 'argv', ['prepare-remote-release.py', '--profile', '/x.json', '--version', 'v1.0.0']):
+            with patch('sys.stderr'), self.assertRaises(SystemExit):
+                remote.main()
 
     def test_profile_uses_dependency_pinned_by_private_release(self):
         with tempfile.TemporaryDirectory() as directory:
