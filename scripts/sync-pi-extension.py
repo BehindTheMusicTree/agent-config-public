@@ -888,17 +888,19 @@ export default function (pi: ExtensionAPI) {
             continue;
           }
           if (data?.extension !== QUOTA_EXTENSION || data.provider !== name) continue;
-          // A stale reading is the last one kept during a rate-limit cooldown, and a window whose reset has passed
-          // describes a quota that has since renewed: neither is current.
-          const passed = (resetsAt: unknown) => typeof resetsAt === "string" && Date.parse(resetsAt) <= Date.now();
+          // During a cooldown the last successful reading can still have status "ok". Even in the fresh cache,
+          // one window may have reset while the other is still exhausted.
+          if (data.status !== "ok" || data.stale === true) return settle("unknown");
+          const now = Date.now();
+          const current = (resetsAt: unknown) =>
+            resetsAt == null || (typeof resetsAt === "string" && Date.parse(resetsAt) > now);
           const windows = [
-            data.sessionHidden ? null : { used: data.session, resetsAt: data.sessionResetsAt },
-            data.weeklyHidden ? null : { used: data.weekly, resetsAt: data.weeklyResetsAt },
+            data.sessionHidden || !current(data.sessionResetsAt) ? null : data.session,
+            data.weeklyHidden || !current(data.weeklyResetsAt) ? null : data.weekly,
           ];
-          const visible = windows.filter((w): w is { used: number; resetsAt: unknown } => typeof w?.used === "number");
-          if (data.status !== "ok" || data.stale === true || visible.length === 0) return settle("unknown");
-          if (visible.some((w) => passed(w.resetsAt))) return settle("unknown");
-          return settle(visible.some((w) => w.used >= 100) ? "exhausted" : "available");
+          const visible = windows.filter((w): w is number => typeof w === "number" && Number.isFinite(w));
+          if (!visible.length) return settle("unknown");
+          return settle(visible.some((w) => w >= 100) ? "exhausted" : "available");
         }
         settle("unknown");
       });
@@ -952,17 +954,13 @@ export default function (pi: ExtensionAPI) {
       const otherIndex = route.index === 0 ? 1 : 0;
       const other = route.cells[otherIndex];
       if ((await quotaOf(other)) === "exhausted") {
-        if (ctx.hasUI) {
-          ctx.ui.notify(`both ${active.provider} and ${other.provider} quotas are exhausted for phase ${route.phase}`, "error");
-        }
+        report(ctx, `both ${active.provider} and ${other.provider} quotas are exhausted for phase ${route.phase}`, "error");
         return;
       }
       const { before, after } = await applyModel(ctx, { provider: other.provider, id: other.id, effort: other.effort });
       route.index = otherIndex;
       route.failedOver = true;
-      if (ctx.hasUI) {
-        ctx.ui.notify(`Switched from ${before} to ${after} (${active.provider} quota exhausted mid-run)`, "warning");
-      }
+      report(ctx, `Switched from ${before} to ${after} (${active.provider} quota exhausted mid-run)`, "warning");
       const data = { state: "quota-failover", from: `${active.provider}/${active.id}`, to: `${other.provider}/${other.id}` };
       return {
         entries: [
@@ -978,7 +976,7 @@ export default function (pi: ExtensionAPI) {
         continue: true,
       };
     } catch (error) {
-      reportError(ctx, error);
+      report(ctx, `Quota failover: ${errorMessage(error)}`, "error");
     }
   });
 
@@ -1016,6 +1014,7 @@ export default function (pi: ExtensionAPI) {
         `Current choice: ${named(cell)} (${reason}). Launch flags: --provider ${cell.provider} --model ${cell.id} ` +
         `--thinking ${cell.effort} --${PHASE_FLAG} ${phase}`;
     }
+    if (phase === "review-deep") return "Phase review-deep has no quota route. Use the Review models table.";
     const cell = tableCell(ctx, phase);
     const thinking = cell.effort ? ` --thinking ${cell.effort}` : "";
     return `Phase ${phase} has no quota route. Current choice: ${named(cell)} (Handoff models table). ` +

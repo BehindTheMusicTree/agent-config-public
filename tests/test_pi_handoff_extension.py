@@ -206,13 +206,10 @@ if answer == 'flood':
     answer = 'exhausted'
 if answer != 'unknown':
     name = {'anthropic': 'claude', 'openai-codex': 'codex'}[provider]
-    weekly = 70 if answer == 'available' else 100
+    weekly = 100 if answer == 'exhausted' else 70
     line = {'extension': '@hk_net/pi-usage-bars', 'provider': name, 'status': 'ok', 'session': 20, 'weekly': weekly}
-    # 'stale' is the last reading kept during a rate-limit cooldown; 'ended' is a weekly window whose reset has passed.
-    if answer == 'stale':
-        line.update(stale=True, warning='rate limited; retry in 4m')
-    if answer == 'ended':
-        line['weeklyResetsAt'] = '2000-01-01T00:00:00.000Z'
+    if isinstance(answer, dict):
+        line.update(answer)
     print(json.dumps(line))
 '''
 
@@ -616,32 +613,32 @@ class PiHandoffExtensionTests(unittest.TestCase):
             ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at medium to openai-codex/gpt-6.2-astra at medium '
                            '(openai-codex preferred for plan).']])
 
-    def test_stale_quota_reading_keeps_the_preferred_cell(self):
+    STALE = {'weekly': 100, 'stale': True, 'warning': 'rate limited; retry in 4m'}
+    PAST_RESET = '2000-01-01T00:00:00.000Z'
+
+    def test_only_a_current_visible_exhausted_window_triggers_fallback(self):
         self.use_routes(self.ROUTED)
-        self.with_quota_probe({'openai-codex': ['stale'], 'anthropic': ['available']})
-        preferred, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
-        self.assertEqual(preferred, [
-            ['setModel', 'openai-codex/gpt-6.2-astra'], ['setThinkingLevel', 'medium'],
-            ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at medium to openai-codex/gpt-6.2-astra at medium '
-                           '(openai-codex preferred for plan).']])
+        cases = [
+            (self.STALE, False),
+            ({'weekly': 100, 'weeklyResetsAt': self.PAST_RESET}, False),
+            ({'session': 100, 'sessionHidden': True, 'weekly': 99.9}, False),
+            ({'weekly': 100, 'status': 'error'}, False),
+            ({'weekly': 100, 'weeklyResetsAt': 'invalid'}, False),
+            ({'session': 100, 'weeklyResetsAt': self.PAST_RESET}, True),
+            ({'sessionResetsAt': self.PAST_RESET, 'weekly': 100}, True),
+        ]
+        for reading, exhausted in cases:
+            with self.subTest(reading=reading):
+                self.with_quota_probe({'openai-codex': [reading], 'anthropic': ['available']})
+                chosen, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
+                expected = 'anthropic/claude-opus-5-5' if exhausted else 'openai-codex/gpt-6.2-astra'
+                self.assertIn(['setModel', expected], chosen)
 
     def test_stale_fallback_reading_does_not_block_the_route(self):
         self.use_routes(self.ROUTED)
-        self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': ['stale']})
+        self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': [self.STALE]})
         fallback, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
-        self.assertEqual(fallback, [
-            ['setModel', 'anthropic/claude-opus-5-5'], ['setThinkingLevel', 'medium'],
-            ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at medium to anthropic/claude-opus-5-5 at medium '
-                           '(openai-codex quota exhausted).']])
-
-    def test_exhausted_window_past_its_reset_keeps_the_preferred_cell(self):
-        self.use_routes(self.ROUTED)
-        self.with_quota_probe({'openai-codex': ['ended'], 'anthropic': ['available']})
-        preferred, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
-        self.assertEqual(preferred, [
-            ['setModel', 'openai-codex/gpt-6.2-astra'], ['setThinkingLevel', 'medium'],
-            ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at medium to openai-codex/gpt-6.2-astra at medium '
-                           '(openai-codex preferred for plan).']])
+        self.assertIn(['setModel', 'anthropic/claude-opus-5-5'], fallback)
 
     def test_quota_error_on_the_routed_cell_fails_over_once_mid_run(self):
         self.use_routes(self.ROUTED)
@@ -667,6 +664,20 @@ class PiHandoffExtensionTests(unittest.TestCase):
                  'display': False}], 'continue': True}]])
         self.assertEqual(fallback_settle, [])
 
+    def test_only_selecting_the_phase_again_rearms_failover(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['available', 'exhausted', 'available', 'exhausted'],
+                               'anthropic': ['available']})
+        choose = self.use_phase('plan', 'anthropic/claude-haiku-5-5')
+        error = self.message_end('openai-codex', 'gpt-6.2-astra')
+        settle = self.settle('openai-codex/gpt-6.2-astra')
+        _, _, first, _, _, manual, _, _, rearmed = self.run_steps(
+            choose, error, settle, self.selected('openai-codex', 'gpt-6.2-astra'), error, settle,
+            choose, error, settle)
+        self.assertEqual(manual, [])
+        for switched in (first, rearmed):
+            self.assertIn(['setModel', 'anthropic/claude-opus-5-5'], switched)
+
     def test_quota_failover_stops_when_both_quotas_are_exhausted(self):
         self.use_routes(self.ROUTED)
         self.with_quota_probe({'openai-codex': ['available', 'exhausted'], 'anthropic': ['exhausted']})
@@ -675,6 +686,23 @@ class PiHandoffExtensionTests(unittest.TestCase):
             self.message_end('openai-codex', 'gpt-6.2-astra'),
             self.settle('openai-codex/gpt-6.2-astra'))
         self.assertEqual(settle, [['notify', 'both openai-codex and anthropic quotas are exhausted for phase plan', 'error']])
+
+    def test_print_reviewer_reports_mid_run_failover_or_failure_on_stderr(self):
+        self.use_routes({'review-deep': self.ROUTED['plan']})
+        model = 'openai-codex/gpt-6.2-astra'
+        cases = [
+            ('available', True, 'anthropic/claude-opus-5-5 at medium (openai-codex quota exhausted mid-run)'),
+            ('exhausted', True, 'both openai-codex and anthropic quotas are exhausted for phase review-deep'),
+            ('available', False, 'anthropic/claude-opus-5-5 has no configured authentication'),
+        ]
+        for quota, auth, message in cases:
+            with self.subTest(quota=quota, auth=auth):
+                self.with_quota_probe({'openai-codex': ['available', 'exhausted'], 'anthropic': [quota]})
+                _, _, settled = self.run_steps(
+                    self.launch('review-deep', model), self.message_end('openai-codex', 'gpt-6.2-astra'),
+                    {**self.settle(model), 'hasUI': False, 'setModelOk': auth})
+                self.assertIn(message, ''.join(text for kind, text in settled if kind == 'stderr'))
+                self.assertEqual(settled[-1][0] == 'result', auth and quota == 'available')
 
     def test_quota_failover_needs_a_confirmed_quota_error_on_the_routed_cell(self):
         self.use_routes(self.ROUTED)
@@ -767,9 +795,9 @@ class PiHandoffExtensionTests(unittest.TestCase):
     def preview(self, phase, model='anthropic/claude-opus-5-5'):
         return {**self.use_phase(phase, model), 'params': {'phase': phase, 'preview': True}}
 
-    def launch(self, phase, model, has_ui=False, **extra):
+    def launch(self, phase, model, has_ui=False, thinking='medium', **extra):
         return self.session_step(event='session_start', payload={'reason': 'startup'}, flags={'agent-config-phase': phase},
-                                 model=model, models=self.ROUTE_MODELS, thinking='medium', hasUI=has_ui, **extra)
+                                 model=model, models=self.ROUTE_MODELS, thinking=thinking, hasUI=has_ui, **extra)
 
     def prompt(self, model, has_ui=False):
         return self.session_step(event='input', payload={'text': 'review', 'source': 'interactive'}, model=model,
@@ -787,6 +815,48 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertEqual(diag, [['toolResult',
             'Phase diag has no quota route. Current choice: anthropic/claude-opus-5-5 at medium (Handoff models table). '
             'Launch flags: --provider anthropic --model claude-opus-5-5 --thinking medium']])
+
+    def test_unrouted_review_preview_defers_to_the_review_table_without_probing(self):
+        for routes in (None, self.ROUTED):
+            with self.subTest(routes=routes):
+                if routes:
+                    self.use_routes(routes)
+                review, typo = self.run_steps(self.preview('review-deep'), self.preview('review-typo'))
+                self.assertEqual(review, [['toolResult', 'Phase review-deep has no quota route. Use the Review models table.']])
+                self.assertEqual(typo[0][0], 'toolError')
+                self.assertFalse((self.root / 'probes.log').exists())
+
+    def test_phase_routes_from_each_provider_and_independent_review_launch(self):
+        routes = {**self.ROUTED, 'plan-complex': self.ROUTED['plan'], 'review-deep': self.ROUTED['plan']}
+        self.use_routes(routes)
+        for phase, cells in routes.items():
+            for initial in ('anthropic/claude-haiku-5-5', 'openai-codex/gpt-6.2-sol'):
+                for exhausted in (False, True):
+                    with self.subTest(phase=phase, initial=initial, exhausted=exhausted):
+                        preferred = cells[0].split('/')[0]
+                        fallback = cells[1].split('/')[0]
+                        self.with_quota_probe({preferred: ['exhausted' if exhausted else 'available'],
+                                               fallback: ['available']})
+                        model, effort = cells[int(exhausted)].split(':')
+                        if phase == 'review-deep':
+                            preview, = self.run_steps(self.preview(phase, initial))
+                            flags = shlex.split(preview[0][1].split('Launch flags: ')[1])
+                            provider, model_id = model.split('/')
+                            self.assertEqual(flags, ['--provider', provider, '--model', model_id, '--thinking', effort,
+                                                     '--agent-config-phase', phase])
+                            # A new process starts with the advertised flags and probes again before its first request.
+                            args = dict(zip(flags[::2], flags[1::2]))
+                            launch = self.launch(args['--agent-config-phase'], f"{args['--provider']}/{args['--model']}",
+                                                 thinking=args['--thinking'])
+                            chosen, = self.run_steps(launch)
+                            self.assertEqual(chosen[-1][0], 'stderr')
+                            self.assertEqual((self.root / 'probes.log').read_text().splitlines().count(preferred), 2)
+                        else:
+                            chosen, = self.run_steps(self.use_phase(phase, initial, thinking='low'))
+                            self.assertEqual(chosen[-1][0], 'toolResult')
+                        self.assertIn(['setThinkingLevel', effort], chosen)
+                        self.assertIn(f'{model} at {effort} (', chosen[-1][1])
+                        self.assertIn(f'{preferred} quota exhausted' if exhausted else f'{preferred} preferred', chosen[-1][1])
 
     def test_preview_needs_a_phase_and_reports_exhausted_quotas(self):
         self.use_routes(self.ROUTED)
