@@ -53,7 +53,7 @@ def cancels(path):
         return 0
     if not text:
         return 1
-    return int(text) if text.isdigit() else MAX_CANCELS
+    return int(text) if re.fullmatch(r'[0-9]+', text) else MAX_CANCELS
 
 
 def precompact(sid):
@@ -66,9 +66,13 @@ def precompact(sid):
     count = cancels(pending)
     if count >= MAX_CANCELS:
         return 0
-    temp = pending.with_name(pending.name + '.tmp')
-    temp.write_text(str(count + 1))
-    os.replace(temp, pending)
+    temp = pending.with_name(f'{pending.name}.{os.getpid()}.tmp')
+    try:
+        temp.write_text(str(count + 1))
+        os.replace(temp, pending)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
     print(CANCEL, file=sys.stderr)
     return 2
 

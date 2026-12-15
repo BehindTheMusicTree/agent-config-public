@@ -108,8 +108,9 @@ class KiroHandoffHookTests(unittest.TestCase):
 
     def test_an_unreadable_marker_stops_cancelling(self):
         handoff.STATE.mkdir()
-        (handoff.STATE / 'sess_1.pending').write_text('garbage')
-        self.assertEqual(self.run_hook('precompact', {'session_id': 'sess_1'}), (0, '', ''))
+        for content in ('garbage', '²'):
+            (handoff.STATE / 'sess_1.pending').write_text(content)
+            self.assertEqual(self.run_hook('precompact', {'session_id': 'sess_1'}), (0, '', ''))
 
     def test_invalid_input_and_internal_errors_never_block(self):
         for payload in ('not json', '[]', {'session_id': '../escape'}, {'session_id': 3}, {}):
