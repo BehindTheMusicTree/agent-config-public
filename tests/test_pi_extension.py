@@ -86,7 +86,7 @@ class PiExtensionTests(unittest.TestCase):
         shutil.copy(ROOT / pi_extension.NOTICE, self.source / pi_extension.NOTICE)
         stub = self.source / pi_extension.SCRIPT
         # Written under another name and renamed, so a poll never reads a partly written record.
-        stub.write_text(f'#!/bin/sh\ntmp="{self.root}/tmp.$$"\n{{ echo "$@"; cat; }} >"$tmp"\nmv "$tmp" "{self.root}/refresh.$$"\n')
+        stub.write_text(f'#!/bin/sh\nif [ "$1" = --check ]; then case "$2" in *stale*) echo graph_status=stale;; *) if [ -f "$2/graphify-out/graph.json" ]; then echo graph_status=ready; else echo graph_status=unavailable; fi;; esac; exit 0; fi\ntmp="{self.root}/tmp.$$"\n{{ echo "$@"; cat; }} >"$tmp"\nmv "$tmp" "{self.root}/refresh.$$"\n')
         stub.chmod(0o755)
         self.extension = self.root / 'extension.ts'
         self.extension.write_text(pi_extension.render(self.source))
@@ -113,6 +113,14 @@ class PiExtensionTests(unittest.TestCase):
         self.assertIn('reflects the local checkout', with_graph['graphify'])
         self.assertEqual(without_graph, {})
         self.assertEqual(stale, {'other': 'x'})
+
+    def test_stale_graph_is_not_announced(self):
+        stale = self.root / 'stale-repo'
+        (stale / '.git').mkdir(parents=True)
+        (stale / 'graphify-out').mkdir()
+        (stale / 'graphify-out/graph.json').write_text('{}')
+        (result,) = self.run_steps({'event': 'before_agent_start', 'cwd': str(stale)})
+        self.assertEqual(result, {})
 
     def test_search_results_are_not_annotated(self):
         results = self.run_steps(

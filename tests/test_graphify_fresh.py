@@ -45,9 +45,15 @@ class GraphifyFreshTests(unittest.TestCase):
             'if [ "$1" = hook-guard ]; then cat >/dev/null; printf NUDGE; fi\n')
         fake.chmod(0o755)
 
-    def graph(self, repo):
+    def graph(self, repo, fresh=True):
+        # A fresh graph: its key is recorded as a completed build of the current checkout.
         (repo / 'graphify-out').mkdir(exist_ok=True)
         (repo / 'graphify-out/graph.json').write_text('{}')
+        if not fresh:
+            return
+        key = subprocess.run(['bash', '-c', 'eval "$(sed -n "/^freshness_key()/,/^}/p" "$1")"; freshness_key "$2"',
+                              'x', str(SCRIPT), str(repo)], text=True, capture_output=True, check=True).stdout
+        (repo / 'graphify-out/.fresh-key').write_text(key.strip())
 
     def run_hook(self, cwd, tool='Grep', path=None, args=(), session='s1', tool_input=None):
         env = {**os.environ, 'PATH': f'{self.bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'}
@@ -106,6 +112,7 @@ class GraphifyFreshTests(unittest.TestCase):
 
     def test_stale_graph_refreshes_once_in_background(self):
         self.graph(self.main)
+        (self.main / 'a.py').write_text('x = 2\n')
         self.run_hook(self.main)
         self.wait_for_idle(self.main)
         self.run_hook(self.main)
@@ -127,6 +134,12 @@ class GraphifyFreshTests(unittest.TestCase):
         self.wait_for_idle(self.main)
         self.assertIn('graphify query', self.context(self.run_hook(self.main, session='s2')))
         self.assertEqual([c for c in self.calls_made() if 'hook-guard' in c], [])
+
+    def test_stale_graph_stays_silent_for_claude(self):
+        self.graph(self.main)
+        (self.main / 'a.py').write_text('x = 2\n')
+        self.assertEqual(self.run_hook(self.main, args=('--client', 'claude')), '')
+        self.wait_for_idle(self.main)
 
     def test_session_told_again_once_first_build_finishes(self):
         self.assertIn('built for the first time', self.context(self.run_hook(self.main)))
@@ -176,7 +189,7 @@ class GraphifyFreshTests(unittest.TestCase):
         self.assertEqual(self.calls_made(), [])
 
     def test_lock_prevents_duplicate_refresh_and_stale_lock_is_cleared(self):
-        self.graph(self.main)
+        self.graph(self.main, fresh=False)
         lock = self.main / 'graphify-out/.refresh.lock'
         lock.mkdir()
         self.run_hook(self.main)
@@ -189,7 +202,7 @@ class GraphifyFreshTests(unittest.TestCase):
         self.assertEqual(len([c for c in self.calls_made() if '|update .|' in c]), 1)
 
     def test_dirty_edit_and_untracked_file_change_the_key(self):
-        self.graph(self.main)
+        self.graph(self.main, fresh=False)
         self.run_hook(self.main)
         self.wait_for_idle(self.main)
         key = (self.main / 'graphify-out/.fresh-key').read_text()
@@ -204,7 +217,7 @@ class GraphifyFreshTests(unittest.TestCase):
         self.assertNotEqual(edited, (self.main / 'graphify-out/.fresh-key').read_text())
 
     def test_untracked_file_content_change_changes_the_key(self):
-        self.graph(self.main)
+        self.graph(self.main, fresh=False)
         (self.main / 'b.py').write_text('y = 1\n')
         self.run_hook(self.main)
         self.wait_for_idle(self.main)
@@ -215,7 +228,7 @@ class GraphifyFreshTests(unittest.TestCase):
         self.assertNotEqual(key, (self.main / 'graphify-out/.fresh-key').read_text())
 
     def test_failed_update_is_not_retried_for_the_same_key(self):
-        self.graph(self.main)
+        self.graph(self.main, fresh=False)
         fake = self.bin / 'graphify'
         fake.write_text(f'#!/usr/bin/env bash\necho "$*" >> "{self.calls}"\nexit 1\n')
         fake.chmod(0o755)
@@ -305,6 +318,73 @@ class GraphifyFreshTests(unittest.TestCase):
         self.assertFalse((worktree / 'graphify-out/graph.json').exists())
         self.wait_for_idle(worktree)
         self.assertTrue((worktree / 'graphify-out/graph.json').exists())
+
+
+class GraphStatusTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='graph status ')
+        self.addCleanup(self.temp.cleanup)
+        self.repo = Path(self.temp.name).resolve() / 'repo'
+        self.repo.mkdir()
+        git(self.repo, 'init', '-q', '-b', 'main')
+        (self.repo / 'a.py').write_text('x = 1\n')
+        (self.repo / '.gitignore').write_text('graphify-out/\n')
+        git(self.repo, 'add', '.')
+        git(self.repo, 'commit', '-q', '-m', 'init')
+        self.bin = Path(self.temp.name).resolve() / 'bin'
+        self.bin.mkdir()
+        fake = self.bin / 'graphify'
+        # `update` writes a graph, as the real CLI does; a fresh graph is only trusted once its key is recorded.
+        fake.write_text('#!/usr/bin/env bash\n'
+                        'if [ "$1" = update ]; then mkdir -p graphify-out; echo "{}" > graphify-out/graph.json; fi\n')
+        fake.chmod(0o755)
+        self.env = {**os.environ, 'PATH': f'{self.bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'}
+
+    def status(self, mode, path=None):
+        result = subprocess.run([str(SCRIPT), mode, str(path or self.repo)], text=True,
+                                capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def test_stale_until_ensured_then_ready_and_stale_again_after_edit(self):
+        self.assertEqual(self.status('--check'), 'graph_status=stale')
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        self.assertEqual(self.status('--check'), 'graph_status=ready')
+        (self.repo / 'a.py').write_text('x = 2\n')
+        self.assertEqual(self.status('--check'), 'graph_status=stale')
+
+    def test_untracked_file_makes_a_built_graph_stale(self):
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        (self.repo / 'new.py').write_text('y = 1\n')
+        self.assertEqual(self.status('--check'), 'graph_status=stale')
+
+    def test_disabled_when_graph_output_is_not_ignored(self):
+        (self.repo / '.gitignore').unlink()
+        git(self.repo, 'commit', '-q', '-am', 'unignore')
+        self.assertEqual(self.status('--check'), 'graph_status=disabled')
+        self.assertEqual(self.status('--ensure'), 'graph_status=disabled')
+
+    def test_unborn_head_with_graph_but_no_build_record_is_stale(self):
+        unborn = Path(self.temp.name).resolve() / 'unborn'
+        unborn.mkdir()
+        git(unborn, 'init', '-q', '-b', 'main')
+        (unborn / '.gitignore').write_text('graphify-out/\n')
+        (unborn / 'graphify-out').mkdir()
+        (unborn / 'graphify-out/graph.json').write_text('{}')
+        self.assertEqual(self.status('--check', unborn), 'graph_status=stale')
+
+    def test_ensure_reports_busy_for_a_fresh_lock_and_reclaims_a_stale_one(self):
+        lock = self.repo / 'graphify-out' / '.refresh.lock'
+        lock.mkdir(parents=True)
+        self.assertEqual(self.status('--ensure'), 'graph_status=busy')
+        old = time.time() - 15 * 60
+        os.utime(lock, (old, old))
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        self.assertFalse(lock.exists())
+
+    def test_unavailable_without_graphify_cli(self):
+        self.env['PATH'] = '/usr/bin:/bin'
+        self.assertEqual(self.status('--check'), 'graph_status=unavailable')
 
 
 if __name__ == '__main__':

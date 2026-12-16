@@ -30,6 +30,11 @@ fi
 cd "$repo_root" || exit 1
 echo "repo_root=$repo_root"
 
+# Fetch before choosing the base: a stale remote-tracking ref must not become the task's starting point.
+if git remote get-url origin >/dev/null 2>&1; then
+  git fetch --quiet origin >/dev/null 2>&1 || { echo "status=blocked reason=fetch-failed"; exit 0; }
+fi
+
 # --- flow/trunk detection (mirrors refresh-worktree-precheck.sh) ---
 if [[ -n "$base_ref" ]]; then
   trunk="$base_ref"
@@ -89,12 +94,14 @@ base_for_add="$trunk"
 if [[ "$flow" != "explicit" ]] && git rev-parse --verify --quiet "origin/$trunk^{commit}" >/dev/null; then
   base_for_add="origin/$trunk"
 fi
-if ! git worktree add -b "$branch" "$wt_rel" "$base_for_add" >/dev/null 2>&1; then
+base_sha=$(git rev-parse --verify --quiet "$base_for_add^{commit}") || { echo "status=blocked reason=base-ref-unresolved"; exit 0; }
+if ! git worktree add -b "$branch" "$wt_rel" "$base_sha" >/dev/null 2>&1; then
   rollback_new_worktree worktree-add-failed
 fi
 echo "worktree_path=$wt_abs"
 echo "branch=$branch"
 echo "base_ref=$base_for_add"
+echo "base_sha=$base_sha"
 
 # A repository-level core.excludesFile can override the managed global file.
 if ! git -C "$wt_abs" check-ignore -q .agent-tmp/probe; then
@@ -252,5 +259,8 @@ if [[ -f "$wt_abs/scripts/dev-up.sh" ]]; then
 else
   echo "dev_up_script=none"
 fi
+
+# Index the new worktree at its base: a stale or failed graph is reported, never announced as ready.
+echo "graph_status=$("$script_dir/graphify-fresh.sh" --ensure "$wt_abs" | sed -n 's/^graph_status=//p')"
 
 echo "status=ok"
