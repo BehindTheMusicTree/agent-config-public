@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from launchctl_fake import FakeLaunchctl
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -92,35 +94,45 @@ class WorktreeReaperJobTests(unittest.TestCase):
                 self.install()
         self.assertEqual(target.read_text(), 'personal')
 
+    def test_uninstall_refuses_reaper_loaded_from_another_file(self):
+        fake = FakeLaunchctl()
+        fake.loaded[reaper.LABEL] = '/elsewhere/reaper.plist'
+        with patch.object(reaper.subprocess, 'run', fake):
+            with self.assertRaisesRegex(ValueError, 'loaded from'):
+                reaper.uninstall(self.root / 'missing-state', self.root / 'missing-agents')
+        self.assertEqual(fake.commands('bootout'), [])
+        self.assertIn(reaper.LABEL, fake.loaded)
+
     def test_install_and_remove_managed_job(self):
+        fake = FakeLaunchctl()
         with patch.object(reaper.sys, 'platform', 'darwin'), patch.object(reaper, 'bash_major', return_value=5), \
-                patch.object(reaper.subprocess, 'run') as run:
-            run.return_value.returncode = 0
+                patch.object(reaper.subprocess, 'run', fake):
             target = self.install()
             self.assertTrue(target.exists())
             self.assertTrue((self.state / reaper.MARKER).exists())
+            self.assertEqual(fake.loaded[reaper.LABEL], str(target))
             reaper.uninstall(self.state, self.agents)
             self.assertFalse(target.exists())
             self.assertFalse((self.state / reaper.MARKER).exists())
+            self.assertNotIn(reaper.LABEL, fake.loaded)
 
     def test_failed_bootstrap_restores_old_configuration(self):
+        fake = FakeLaunchctl()
         with patch.object(reaper.sys, 'platform', 'darwin'), patch.object(reaper, 'bash_major', return_value=5), \
-                patch.object(reaper.subprocess, 'run') as run:
-            run.return_value.returncode = 0
+                patch.object(reaper.subprocess, 'run', fake):
             target = self.install()
             original = target.read_bytes()
-            failure = type('Result', (), {'returncode': 1, 'stderr': 'failure'})()
-            success = type('Result', (), {'returncode': 0, 'stderr': ''})()
-            run.side_effect = [success, failure, success, success]
+            fake.failing_bootstraps = 1
             with self.assertRaisesRegex(RuntimeError, 'Failed to start'):
                 self.install(interval=1800)
             self.assertEqual(target.read_bytes(), original)
             self.assertEqual((self.state / reaper.MARKER).read_bytes(), original)
+            self.assertEqual(fake.loaded[reaper.LABEL], str(target))
 
     def test_sync_and_reaper_jobs_coexist(self):
+        fake = FakeLaunchctl()
         with patch.object(reaper.sys, 'platform', 'darwin'), patch.object(reaper, 'bash_major', return_value=5), \
-                patch.object(reaper.subprocess, 'run') as run:
-            run.return_value.returncode = 0
+                patch.object(reaper.subprocess, 'run', fake):
             sync = auto.install(self.active, self.state, self.agents, 3600, '/bin:/usr/bin', self.profile)
             sweep = self.install()
             self.assertNotEqual(sync, sweep)
