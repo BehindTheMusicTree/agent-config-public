@@ -74,6 +74,15 @@ class WritePiHandoffTests(unittest.TestCase):
         self.assertEqual(argv, ['pi', '--provider', 'anthropic', '--model', 'claude-haiku-5-5', '--thinking', 'xhigh',
                                 '--agent-config-phase', 'plan-complex', '@' + str(path), INSTRUCTION])
 
+    def test_pr_bump_release_phase_is_accepted_by_the_writer(self):
+        result = self.write(self.recap(), extra=['--phase', 'pr-bump-release'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written, command = result.stdout.splitlines()
+        path = Path(written.removeprefix('written: '))
+        metadata = json.loads(path.read_text().splitlines()[1].removeprefix(META))
+        self.assertEqual(metadata['phase'], 'pr-bump-release')
+        self.assertIn('--agent-config-phase pr-bump-release', command)
+
     def test_placeholder_is_replaced_by_the_written_path(self):
         result = self.write(self.recap(body='Resume with `__RECAP_PATH__`.\n'))
         path = Path(result.stdout.splitlines()[0].removeprefix('written: '))
