@@ -17,6 +17,9 @@ is pending, it cancels threshold compactions (at most three per session before t
 the full context. On acceptance the handoff skill writes the recap, and the extension switches to a new Pi session in
 the recap's resume directory, with the model and effort the recap names. It also registers a tool that switches the
 session to the model the global Handoff models table gives a phase; that table comes from whichever source ships it.
+
+agent-config-sync-reload.ts reloads its session after a sync that changed Pi's files. The sync writes a new token
+to RELOAD_TOKEN in the Pi home; an idle session reloads when it changes, and a busy one once its run settles.
 """
 import argparse
 import importlib.util
@@ -24,6 +27,8 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
+import uuid
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,6 +38,9 @@ NAME = 'agent-config-graphify-fresh.ts'
 MARKER = '// Managed by agent-config: graphify freshness. Do not edit.'
 HANDOFF_NAME = 'agent-config-handoff.ts'
 HANDOFF_MARKER = '// Managed by agent-config: automatic handoff. Do not edit.'
+RELOAD_NAME = 'agent-config-sync-reload.ts'
+RELOAD_MARKER = '// Managed by agent-config: sync reload. Do not edit.'
+RELOAD_TOKEN = '.agent-config-reload'
 
 TEMPLATE = '''%(marker)s
 import { spawn } from "node:child_process";
@@ -1131,6 +1139,115 @@ def _routes_json(routes):
     return {phase: [cell(preferred), cell(fallback)] for phase, (preferred, fallback) in routes.items()}
 
 
+RELOAD_TEMPLATE = """%(marker)s
+import { readFileSync } from "node:fs";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+// Written by agent-config after a sync that changed this Pi home. A missing file means no sync has happened yet.
+const TOKEN_FILE = %(token)s;
+const COMMAND = "agent-config-sync-reload";
+// Busy sessions are also checked when their run settles; the poll covers an idle session that gets no event.
+const POLL_MS = 5_000;
+
+function readToken(): string {
+  try {
+    return readFileSync(TOKEN_FILE, "utf-8").trim();
+  } catch {
+    return "";
+  }
+}
+
+export default function (pi: ExtensionAPI) {
+  // The token this session started with, or the last one that failed to reload: a new token differs from it.
+  let baseline: string | undefined;
+  let current: ExtensionContext | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let dispatched = false;
+  // A dialogue waiting for the user (for example the handoff input) must not be cut off by a reload.
+  let promptOpen = false;
+
+  const canReload = (ctx: ExtensionContext) => ctx.isIdle() && !ctx.hasPendingMessages() && !promptOpen;
+
+  const check = (ctx: ExtensionContext) => {
+    if (baseline === undefined || dispatched || readToken() === baseline) return;
+    if (!canReload(ctx)) return;
+    dispatched = true;
+    // Sent as an extension command, so it runs without a model turn once the settled handlers finish.
+    pi.sendUserMessage(`/${COMMAND}`, { expandPromptTemplates: true });
+  };
+
+  pi.registerCommand(COMMAND, {
+    description: "Reload Pi after agent-config synchronized its configuration",
+    handler: async (_args: string, ctx: ExtensionCommandContext) => {
+      // A shut-down session (replaced by a handoff switch) has a stale context: it must not touch it.
+      if (baseline === undefined) return;
+      // The session may have become busy between the dispatch and this run: the next poll retries, the baseline stays.
+      if (!canReload(ctx)) {
+        dispatched = false;
+        return;
+      }
+      const token = readToken();
+      try {
+        await ctx.reload();
+      } catch (error) {
+        // Keep the failed token as the baseline: retrying on every poll would loop on the same error.
+        baseline = token;
+        dispatched = false;
+        ctx.ui.notify(`Reload after sync failed, run /reload: ${error}`, "error");
+      }
+    },
+  });
+
+  pi.on("session_start", (_event, ctx) => {
+    if (ctx.mode !== "tui") return;
+    baseline = readToken();
+    dispatched = false;
+    promptOpen = false;
+    current = ctx;
+    timer = setInterval(() => {
+      if (current) check(current);
+    }, POLL_MS);
+    timer.unref?.();
+  });
+
+  pi.on("agent_settled", (_event, ctx) => check(ctx));
+  pi.on("ui_prompt_start", () => {
+    promptOpen = true;
+  });
+  pi.on("ui_prompt_end", () => {
+    promptOpen = false;
+  });
+
+  pi.on("session_shutdown", () => {
+    if (timer) clearInterval(timer);
+    timer = undefined;
+    current = undefined;
+    baseline = undefined;
+    dispatched = false;
+    promptOpen = false;
+  });
+}
+"""
+
+
+def render_reload(pi_home):
+    return RELOAD_TEMPLATE % {'marker': RELOAD_MARKER, 'token': json.dumps(str((pi_home / RELOAD_TOKEN).resolve()))}
+
+
+def publish_reload(pi_home):
+    """Replace the reload token atomically so open sessions see a change; an unmanaged token path is refused."""
+    path = pi_home / RELOAD_TOKEN
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError(f'Refusing to replace unmanaged reload token: {path}')
+    fd, name = tempfile.mkstemp(prefix='.agent-config-reload-', dir=pi_home)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            stream.write(uuid.uuid4().hex + '\n')
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
 def render_handoff(root, table_roots=None):
     """Render the handoff extension from root's offer settings and the Handoff models table of table_roots."""
     threshold, auto_threshold, timeout = _load('context_size', 'context-size.py').load_pi_settings(root)
@@ -1181,6 +1298,7 @@ def prepare(pi_home, root=ROOT, table_roots=None):
     changes = [
         _change(pi_home, NAME, MARKER, render(root)),
         _change(pi_home, HANDOFF_NAME, HANDOFF_MARKER, render_handoff(root, table_roots)),
+        _change(pi_home, RELOAD_NAME, RELOAD_MARKER, render_reload(pi_home)),
     ]
     return [change for change in changes if change]
 
