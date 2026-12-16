@@ -16,7 +16,7 @@ MATRIX = {
     'maxEffort': 'medium',
     'models': {
         'anthropic': {'standard': 'claude-sonnet-5-5/medium', 'deep': 'claude-opus-5-5/medium'},
-        'openai-codex': {'standard': 'gpt-6.2-sol/medium', 'deep': 'gpt-6.2-astra/medium'},
+        'openai-codex': {'standard': 'gpt-6.2-sol/medium', 'deep': 'gpt-6.3-astra/medium'},
     },
 }
 
@@ -59,7 +59,7 @@ class ReviewModelsTests(unittest.TestCase):
             with self.subTest(agent=agent):
                 text = installer.render_sources(sources, agent)[entry]
                 self.assertIn('| anthropic | claude-sonnet-5-5/medium | claude-opus-5-5/medium |', text)
-                self.assertIn('| openai-codex | gpt-6.2-sol/medium | gpt-6.2-astra/medium |', text)
+                self.assertIn('| openai-codex | gpt-6.2-sol/medium | gpt-6.3-astra/medium |', text)
                 self.assertIn('standard `sonnet`, deep `opus`', text)
                 self.assertIn('Kiro model IDs for the anthropic row: standard `claude-sonnet-5.5`, '
                               'deep `claude-opus-5.5`.', text)
@@ -71,7 +71,7 @@ class ReviewModelsTests(unittest.TestCase):
         self.assertEqual(review_models.kiro_model('claude-haiku-5'), 'claude-haiku-5')
 
     def test_effort_above_cap_fails_rendering(self):
-        bad = self.variant(**{'openai-codex': {'standard': 'gpt-6.2-sol/medium', 'deep': 'gpt-6.2-astra/high'}})
+        bad = self.variant(**{'openai-codex': {'standard': 'gpt-6.2-sol/medium', 'deep': 'gpt-6.3-astra/high'}})
         sources = {'public': ROOT, 'private': self.source('private', bad)}
         with self.assertRaisesRegex(ValueError, 'exceeds maxEffort medium'):
             installer.render_sources(sources, 'pi')
@@ -81,7 +81,7 @@ class ReviewModelsTests(unittest.TestCase):
             'missing depth': self.variant(anthropic={'standard': 'claude-sonnet-5-5/medium'}),
             'unknown provider': self.variant(kiro={'standard': 'a/low', 'deep': 'b/low'}),
             'unknown effort': self.variant(anthropic={'standard': 'claude-sonnet-5-5/huge', 'deep': 'claude-opus-5-5/low'}),
-            'codex effort unknown to Codex': self.variant(**{'openai-codex': {'standard': 'gpt-6.2-sol/off', 'deep': 'gpt-6.2-astra/low'}}),
+            'codex effort unknown to Codex': self.variant(**{'openai-codex': {'standard': 'gpt-6.2-sol/off', 'deep': 'gpt-6.3-astra/low'}}),
             'missing effort': self.variant(anthropic={'standard': 'claude-sonnet-5-5', 'deep': 'claude-opus-5-5/low'}),
             'non-claude anthropic model': self.variant(anthropic={'standard': 'sonnet/low', 'deep': 'claude-opus-5-5/low'}),
             'unknown cap': dict(MATRIX, maxEffort='extreme'),

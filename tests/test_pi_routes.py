@@ -10,7 +10,7 @@ pi_routes = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pi_routes)
 
 VALID = {'routes': {
-    'plan': ['openai-codex/gpt-6.2-astra:medium', 'anthropic/claude-opus-5-5:medium'],
+    'plan': ['openai-codex/gpt-6.3-astra:medium', 'anthropic/claude-opus-5-5:medium'],
     'implement': ['anthropic/claude-haiku-5-5:high', 'openai-codex/gpt-6.2-sol:medium'],
 }}
 
@@ -48,9 +48,9 @@ class PiRoutesTests(unittest.TestCase):
             'unknown phase': {'routes': {'diag': VALID['routes']['plan']}},
             'one cell': {'routes': {'plan': [VALID['routes']['plan'][0]]}},
             'same provider fallback': {'routes': {'plan': [
-                'openai-codex/gpt-6.2-astra:medium', 'openai-codex/gpt-6.2-sol:medium']}},
+                'openai-codex/gpt-6.3-astra:medium', 'openai-codex/gpt-6.2-sol:medium']}},
             'unavailable codex effort': {'routes': {'plan': [
-                'openai-codex/gpt-6.2-astra:max', 'anthropic/claude-opus-5-5:medium']}},
+                'openai-codex/gpt-6.3-astra:max', 'anthropic/claude-opus-5-5:medium']}},
             'unknown provider': {'routes': {'plan': ['mistral/m1:low', 'anthropic/claude-opus-5-5:low']}},
             'extra key': {'routes': VALID['routes'], 'note': 'x'},
         }

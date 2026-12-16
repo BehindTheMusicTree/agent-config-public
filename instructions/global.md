@@ -3,6 +3,7 @@
 - Follow the user's task and the project's documented conventions.
 - Preserve unrelated changes and explain material risks and validation results.
 - Before blaming an external system (stuck sync, outage), check whether the object reached a terminal state: merged, closed, deleted, finished.
+- Use the opus and astra models (`claude-opus-*`, `gpt-*-astra`) only at effort `medium`, in handoff tables, review matrices, Pi routes and manual model switches. Never pair them with another effort.
 
 ## Task artifacts
 
