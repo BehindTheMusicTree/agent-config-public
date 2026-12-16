@@ -49,7 +49,7 @@ class PiRoutesTests(unittest.TestCase):
             'one cell': {'routes': {'plan': [VALID['routes']['plan'][0]]}},
             'same provider fallback': {'routes': {'plan': [
                 'openai-codex/gpt-6.3-astra:medium', 'openai-codex/gpt-6.2-sol:medium']}},
-            'unavailable codex effort': {'routes': {'plan': [
+            'codex effort max rejected': {'routes': {'plan': [
                 'openai-codex/gpt-6.3-astra:max', 'anthropic/claude-opus-5-5:medium']}},
             'unknown provider': {'routes': {'plan': ['mistral/m1:low', 'anthropic/claude-opus-5-5:low']}},
             'extra key': {'routes': VALID['routes'], 'note': 'x'},
