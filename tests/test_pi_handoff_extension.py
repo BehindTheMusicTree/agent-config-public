@@ -638,6 +638,16 @@ class PiHandoffExtensionTests(unittest.TestCase):
             ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at high to anthropic/claude-opus-5-5 at medium '
                            '(openai-codex quota exhausted).']])
 
+    def test_pi_route_pr_bump_release_falls_back_to_terra_when_anthropic_is_exhausted(self):
+        self.use_routes({**self.ROUTED, 'pr-bump-release': ['anthropic/claude-haiku-5-5:medium', 'openai-codex/gpt-6.1-terra:medium']})
+        self.with_quota_probe({'anthropic': ['exhausted'], 'openai-codex': ['available']})
+        fallback, = self.run_steps({**self.use_phase('pr-bump-release', 'anthropic/claude-opus-5-5'),
+                                    'models': self.ROUTE_MODELS + ['openai-codex/gpt-6.1-terra']})
+        self.assertEqual(fallback, [
+            ['setModel', 'openai-codex/gpt-6.1-terra'], ['setThinkingLevel', 'medium'],
+            ['toolResult', 'Switched from anthropic/claude-opus-5-5 at medium to openai-codex/gpt-6.1-terra at medium '
+                           '(anthropic quota exhausted).']])
+
     def test_pi_route_stops_when_both_quotas_are_exhausted(self):
         self.use_routes(self.ROUTED)
         self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': ['exhausted']})
