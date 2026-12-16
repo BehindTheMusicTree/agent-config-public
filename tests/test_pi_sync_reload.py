@@ -148,6 +148,10 @@ class PiSyncReloadTests(unittest.TestCase):
         self.assertEqual(result['steps'][4], {'sent': 0, 'reloads': 0, 'notices': 0})
         self.assertEqual(result['steps'][-1], {'sent': 1, 'reloads': 0, 'notices': 0})
 
+    def test_command_run_after_shutdown_does_not_reload_the_replaced_session(self):
+        result = self.run_steps({'op': 'start'}, self.write('a'), {'op': 'settle'}, {'op': 'shutdown'}, {'op': 'run'})
+        self.assertEqual(result['steps'][-1], {'sent': 0, 'reloads': 0, 'notices': 0})
+
     def test_idle_session_is_reloaded_by_the_poll_without_an_event(self):
         result = self.run_steps({'op': 'start'}, self.write('a'), {'op': 'wait', 'ms': 200}, poll_ms=20)
         self.assertEqual(result['steps'][-1]['sent'], 1)

@@ -1179,6 +1179,8 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand(COMMAND, {
     description: "Reload Pi after agent-config synchronized its configuration",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
+      // A shut-down session (replaced by a handoff switch) has a stale context: it must not touch it.
+      if (baseline === undefined) return;
       // The session may have become busy between the dispatch and this run: the next poll retries, the baseline stays.
       if (!canReload(ctx)) {
         dispatched = false;
