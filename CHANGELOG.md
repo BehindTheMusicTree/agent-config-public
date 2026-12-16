@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.26.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.25.2...v6.26.0) (2026-12-16)
+
+
+### Features
+
+* limit opus and astra models to medium effort ([#292](https://github.com/BehindTheMusicTree/agent-config-public/issues/292)) ([e4c179c](https://github.com/BehindTheMusicTree/agent-config-public/commit/e4c179c3c6137cb471951ed26a8c06a4673901e3))
+
 ## [6.25.2](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.25.1...v6.25.2) (2026-12-16)
 
 
