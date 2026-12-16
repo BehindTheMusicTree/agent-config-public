@@ -52,9 +52,9 @@ graph_ensure() {
     rmdir "$lock" 2>/dev/null || true
   fi
   mkdir "$lock" 2>/dev/null || { echo graph_status=busy; return; }
-  # Double quotes: the lock is a function local, so the trap must capture its value now.
-  trap "rmdir '$lock' 2>/dev/null; exit 1" INT TERM
-  trap "rmdir '$lock' 2>/dev/null" EXIT
+  # The lock is a function local, so the trap must capture its quoted value now.
+  trap "rmdir $(printf %q "$lock") 2>/dev/null; exit 1" INT TERM
+  trap "rmdir $(printf %q "$lock") 2>/dev/null" EXIT
   rm -f "$out/.fresh-key"
   if (cd "$top" && GRAPHIFY_NO_BACKUP=1 graphify update . >"$out/refresh.log" 2>&1) \
     && [ -f "$out/graph.json" ] && [ "$(freshness_key "$top")" = "$key" ]; then

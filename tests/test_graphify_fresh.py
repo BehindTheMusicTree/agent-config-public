@@ -360,6 +360,15 @@ class GraphStatusTests(unittest.TestCase):
         (unborn / 'graphify-out/graph.json').write_text('{}')
         self.assertEqual(self.status('--check', unborn), 'graph_status=stale')
 
+    def test_ensure_reports_busy_for_a_fresh_lock_and_reclaims_a_stale_one(self):
+        lock = self.repo / 'graphify-out' / '.refresh.lock'
+        lock.mkdir(parents=True)
+        self.assertEqual(self.status('--ensure'), 'graph_status=busy')
+        old = time.time() - 15 * 60
+        os.utime(lock, (old, old))
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        self.assertFalse(lock.exists())
+
     def test_unavailable_without_graphify_cli(self):
         self.env['PATH'] = '/usr/bin:/bin'
         self.assertEqual(self.status('--check'), 'graph_status=unavailable')
