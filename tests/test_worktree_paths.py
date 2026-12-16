@@ -181,6 +181,28 @@ class WorktreePathsTests(unittest.TestCase):
             self.assertIn('status=blocked reason=fetch-failed', output)
             self.assertFalse((local / '.codex/worktrees/fix-offline').exists())
 
+    def test_refresh_precheck_reports_the_fast_forwarded_trunk_as_base(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            remote = base / 'remote.git'
+            run('git', 'init', '-q', '--bare', '-b', 'main', str(remote), cwd=base)
+            local = base / 'local'
+            run('git', 'clone', '-q', str(remote), str(local), cwd=base)
+            ident = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com']
+            run('git', *ident, 'commit', '-q', '--allow-empty', '-m', 'first', cwd=local)
+            run('git', 'push', '-q', 'origin', 'HEAD:main', cwd=local)
+            run('git', 'switch', '-q', '-c', 'feature/done', cwd=local)
+            run('git', 'push', '-q', 'origin', 'feature/done', cwd=local)
+            writer = base / 'writer'
+            run('git', 'clone', '-q', str(remote), str(writer), cwd=base)
+            run('git', *ident, 'commit', '-q', '--allow-empty', '-m', 'second', cwd=writer)
+            run('git', 'push', '-q', 'origin', 'HEAD:main', cwd=writer)
+            advanced = run('git', 'rev-parse', 'HEAD', cwd=writer).strip()
+            output = run(str(SCRIPTS / 'refresh-worktree-precheck.sh'), 'precheck', cwd=local)
+            self.assertIn('trunk_updated=true\n', output)
+            self.assertIn(f'base_sha={advanced}\n', output)
+            self.assertTrue(output.endswith('status=ok\n'))
+
     def test_github_flow_documentation_does_not_imply_gitflow(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

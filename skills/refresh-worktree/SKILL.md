@@ -34,7 +34,7 @@ The shell's cwd is not guaranteed to be the intended worktree. Resolve it before
 "$SKILL_REPO_ROOT/scripts/refresh-worktree-precheck.sh" precheck
 ```
 
-Detects the flow, stops this worktree's dev server(s), checks branch / clean tree / merged into trunk, and fast-forwards trunk. Prints `flow=`, `trunk=`, `killed_pids=`, `old_branch=`, then either `merged=true trunk_updated=true status=ok` or `status=blocked reason=<reason>`. Trust the result; don't re-run the git checks by hand.
+Detects the flow, stops this worktree's dev server(s), checks branch / clean tree / merged into trunk, and fast-forwards trunk. Prints `flow=`, `trunk=`, `killed_pids=`, `old_branch=`, then either `merged=true trunk_updated=true base_sha=<sha> status=ok` or `status=blocked reason=<reason>`. Trust the result; don't re-run the git checks by hand.
 
 On `blocked`, stop and report — never work around it:
 - `detached-head` — user must check out a branch first.
@@ -63,7 +63,7 @@ Wait for explicit confirmation.
 
 ```bash
 git branch -d <old-branch>
-git switch -c <new-branch>
+git switch -c <new-branch> <base_sha>
 git branch --show-current && git status --short && git log -1 --oneline
 ```
 
@@ -116,7 +116,7 @@ Use the ports actually chosen in Step 10. A server that fails to start → show 
 
 1. Old dev server stopped (or none running)
 2. Trunk used, and flow detected (gitflow/github)
-3. Old branch deleted; new branch created from `<trunk>`
+3. Old branch deleted; new branch created from `<base_sha>` (`<trunk>`)
 4. Working tree status
 5. Worktree directory untouched (no `git worktree remove`/`add`)
 6. Serve command(s)

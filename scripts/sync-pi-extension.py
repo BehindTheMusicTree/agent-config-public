@@ -43,7 +43,7 @@ RELOAD_MARKER = '// Managed by agent-config: sync reload. Do not edit.'
 RELOAD_TOKEN = '.agent-config-reload'
 
 TEMPLATE = '''%(marker)s
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -95,10 +95,16 @@ function repoTop(path: string): string | null {
   }
 }
 
-// Top of the git repository containing path when it has a graphify graph, else null.
+// Read-only freshness check: the graph must describe the checkout as it is now, not merely exist.
+function graphReady(top: string): boolean {
+  const result = spawnSync(SCRIPT, ["--check", top], { encoding: "utf8", timeout: 10_000 });
+  return result.status === 0 && result.stdout.trim() === "graph_status=ready";
+}
+
+// Top of the git repository containing path when its graphify graph is ready, else null.
 function repoWithGraph(path: string): string | null {
   const top = repoTop(path);
-  return top && isPresent(join(top, "graphify-out", "graph.json")) ? top : null;
+  return top && graphReady(top) ? top : null;
 }
 
 export default function (pi: ExtensionAPI) {

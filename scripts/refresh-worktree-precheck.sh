@@ -89,7 +89,13 @@ case "$cmd" in
       echo "status=blocked reason=trunk-diverged"
       exit 0
     fi
+    base_sha=$(git rev-parse --verify --quiet "origin/$trunk^{commit}") || { echo "status=blocked reason=trunk-diverged"; exit 0; }
+    if [ "$(git rev-parse HEAD)" != "$base_sha" ]; then
+      echo "status=blocked reason=trunk-diverged"
+      exit 0
+    fi
     echo "trunk_updated=true"
+    echo "base_sha=$base_sha"
     echo "status=ok"
     ;;
 
