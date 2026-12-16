@@ -162,6 +162,24 @@ class LocalReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Codex and Pi skill directories must be distinct'):
             sync.ensure_distinct_skills(self.codex, None, self.codex)
 
+    def test_pi_sync_signals_open_sessions_only_when_pi_files_change(self):
+        pi = self.base / 'pi'
+        token = pi / sync.pi_extension.RELOAD_TOKEN
+        sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+        first = token.read_text()
+        sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+        self.assertEqual(token.read_text(), first)
+        (pi / 'extensions' / sync.pi_extension.NAME).unlink()
+        sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+        self.assertNotEqual(token.read_text(), first)
+
+    def test_failed_pi_sync_does_not_signal_open_sessions(self):
+        pi = self.base / 'pi'
+        self.plugin.side_effect = RuntimeError('plugin failed')
+        with self.assertRaisesRegex(RuntimeError, 'local skills and instructions restored'):
+            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+        self.assertFalse((pi / sync.pi_extension.RELOAD_TOKEN).exists())
+
     def test_unmanaged_pi_extension_is_never_overwritten(self):
         pi = self.base / 'pi'
         extension = pi / 'extensions' / sync.pi_extension.NAME

@@ -156,6 +156,16 @@ def hooks_root(sources):
     return roots[0]
 
 
+def publish_pi_reload(pi_home, drift):
+    """Tell open Pi sessions to reload after a sync that changed Pi's files; a sync without drift signals nothing."""
+    if not pi_home or not drift:
+        return
+    try:
+        pi_extension.publish_reload(pi_home)
+    except OSError as error:
+        raise RuntimeError(f'Pi configuration installed, but open sessions were not notified; run /reload in them: {error}') from error
+
+
 def synchronize_source(source, claude_home, codex_home, adopt_from=None, kiro_home=None, pi_home=None):
     ensure_distinct_skills(codex_home, kiro_home, pi_home)
     destination = codex_home / 'skills'
@@ -187,9 +197,11 @@ def synchronize_source(source, claude_home, codex_home, adopt_from=None, kiro_ho
     for _, home in extra_agents(kiro_home, pi_home):
         extra_desired, extra_changes = skills.plan(source, home / 'skills')
         extra.append((home / 'skills', extra_desired, extra_changes))
+    pi_drift_before = pi_drift_source(source, pi_home) if pi_home else []
     _apply_plan(destination, desired, link_changes, changes,
                 lambda: plugins.install(source, claude_home, source.parent.parent / 'marketplaces'),
                 (lambda: compact.compose_claude(policy, claude_home)) if policy else None, extra)
+    publish_pi_reload(pi_home, pi_drift_before)
     return source
 
 

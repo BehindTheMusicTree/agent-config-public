@@ -159,6 +159,9 @@ def synchronize_profile(profile, releases, claude_home, codex_home, adopt_from=N
                 pass
         sources = prepare_profile(profile, releases / 'sources')
         sync = load_snapshot_sync(sources['public'], 'sync_profile')
+        # Snapshots from before the reload signal cannot notify open Pi sessions, so they publish nothing.
+        notifies = hasattr(sync, 'publish_pi_reload')
+        pi_drift_before = sync.pi_drift(sources, pi_home) if pi_home and notifies else []
         sync.synchronize_sources(sources, claude_home, codex_home, releases.parent / 'marketplaces-v2', adopt_from,
                                  **target_arguments(sync.synchronize_sources, kiro_home=kiro_home, pi_home=pi_home))
         fd, filename = tempfile.mkstemp(prefix='.active-sources-', dir=releases.parent)
@@ -175,6 +178,8 @@ def synchronize_profile(profile, releases, claude_home, codex_home, adopt_from=N
             raise RuntimeError(f'Sources installed but active profile could not be recorded: {error}') from error
         finally:
             Path(filename).unlink(missing_ok=True)
+        if notifies:
+            sync.publish_pi_reload(pi_home, pi_drift_before)
         return sources
 
 

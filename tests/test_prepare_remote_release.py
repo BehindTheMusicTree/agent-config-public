@@ -83,6 +83,36 @@ class RemoteReleaseTests(unittest.TestCase):
                     remote.prepare_profile(profile, root / 'releases')
             self.assertEqual(prepare.call_count, 1)
 
+    def test_profile_sync_signals_pi_only_after_activation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            releases = root / 'releases'
+            sources = {}
+            for name, commit in [('public', 'a' * 40), ('private', 'b' * 40)]:
+                source = releases / 'sources' / name / commit
+                source.mkdir(parents=True)
+                (source / 'scripts').mkdir()
+                (source / 'scripts/sync-local-release.py').write_text('')
+                sources[name] = source
+            signals = []
+            fake = SimpleNamespace(
+                synchronize_sources=lambda *args: None,
+                pi_drift=lambda sources, pi_home: ['changed'],
+                publish_pi_reload=lambda pi_home, drift: signals.append((pi_home, drift)),
+                plan_sources=lambda *args: ({}, [], []),
+                plugins=SimpleNamespace(prepare_sources=lambda *args: {}, verify_sources=lambda *args: None),
+            )
+            fake_spec = SimpleNamespace(loader=SimpleNamespace(exec_module=lambda module: None))
+            with patch.object(remote, 'prepare_profile', return_value=sources), patch.object(
+                    remote.importlib.util, 'spec_from_file_location', return_value=fake_spec), patch.object(
+                    remote.importlib.util, 'module_from_spec', return_value=fake):
+                with patch.object(fake, 'synchronize_sources', side_effect=RuntimeError('install failed')):
+                    with self.assertRaisesRegex(RuntimeError, 'install failed'):
+                        remote.synchronize_profile({}, releases, root / 'claude', root / 'codex', pi_home=root / 'pi')
+                self.assertEqual(signals, [])
+                remote.synchronize_profile({}, releases, root / 'claude', root / 'codex', pi_home=root / 'pi')
+                self.assertEqual(signals, [(root / 'pi', ['changed'])])
+
     def test_profile_activation_and_check_use_same_snapshot_pair(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
