@@ -351,6 +351,15 @@ class GraphStatusTests(unittest.TestCase):
         self.assertEqual(self.status('--check'), 'graph_status=disabled')
         self.assertEqual(self.status('--ensure'), 'graph_status=disabled')
 
+    def test_unborn_head_with_graph_but_no_build_record_is_stale(self):
+        unborn = Path(self.temp.name).resolve() / 'unborn'
+        unborn.mkdir()
+        git(unborn, 'init', '-q', '-b', 'main')
+        (unborn / '.gitignore').write_text('graphify-out/\n')
+        (unborn / 'graphify-out').mkdir()
+        (unborn / 'graphify-out/graph.json').write_text('{}')
+        self.assertEqual(self.status('--check', unborn), 'graph_status=stale')
+
     def test_unavailable_without_graphify_cli(self):
         self.env['PATH'] = '/usr/bin:/bin'
         self.assertEqual(self.status('--check'), 'graph_status=unavailable')

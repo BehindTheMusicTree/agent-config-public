@@ -25,7 +25,8 @@ graph_check() {
   git -C "$top" check-ignore -q graphify-out/graph.json || { echo graph_status=disabled; return; }
   command -v graphify >/dev/null 2>&1 || { echo graph_status=unavailable; return; }
   out="$top/graphify-out"
-  if [ -f "$out/graph.json" ] && [ "$(cat "$out/.fresh-key" 2>/dev/null)" = "$(freshness_key "$top")" ]; then
+  key=$(freshness_key "$top") && [ -n "$key" ] || { echo graph_status=stale; return; }
+  if [ -f "$out/graph.json" ] && [ "$(cat "$out/.fresh-key" 2>/dev/null)" = "$key" ]; then
     echo graph_status=ready
   else
     echo graph_status=stale
@@ -46,7 +47,14 @@ graph_ensure() {
     return
   fi
   lock="$out/.refresh.lock"
+  # A lock left by a killed run is reclaimed after the hook's 10-minute rule; a live one reports busy.
+  if [ -d "$lock" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
+    rmdir "$lock" 2>/dev/null || true
+  fi
   mkdir "$lock" 2>/dev/null || { echo graph_status=busy; return; }
+  # Double quotes: the lock is a function local, so the trap must capture its value now.
+  trap "rmdir '$lock' 2>/dev/null; exit 1" INT TERM
+  trap "rmdir '$lock' 2>/dev/null" EXIT
   rm -f "$out/.fresh-key"
   if (cd "$top" && GRAPHIFY_NO_BACKUP=1 graphify update . >"$out/refresh.log" 2>&1) \
     && [ -f "$out/graph.json" ] && [ "$(freshness_key "$top")" = "$key" ]; then
