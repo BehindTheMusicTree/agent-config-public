@@ -45,9 +45,15 @@ class GraphifyFreshTests(unittest.TestCase):
             'if [ "$1" = hook-guard ]; then cat >/dev/null; printf NUDGE; fi\n')
         fake.chmod(0o755)
 
-    def graph(self, repo):
+    def graph(self, repo, fresh=True):
+        # A fresh graph: its key is recorded as a completed build of the current checkout.
         (repo / 'graphify-out').mkdir(exist_ok=True)
         (repo / 'graphify-out/graph.json').write_text('{}')
+        if not fresh:
+            return
+        key = subprocess.run(['bash', '-c', 'eval "$(sed -n "/^freshness_key()/,/^}/p" "$1")"; freshness_key "$2"',
+                              'x', str(SCRIPT), str(repo)], text=True, capture_output=True, check=True).stdout
+        (repo / 'graphify-out/.fresh-key').write_text(key.strip())
 
     def run_hook(self, cwd, tool='Grep', path=None, args=(), session='s1', tool_input=None):
         env = {**os.environ, 'PATH': f'{self.bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'}
@@ -106,6 +112,7 @@ class GraphifyFreshTests(unittest.TestCase):
 
     def test_stale_graph_refreshes_once_in_background(self):
         self.graph(self.main)
+        (self.main / 'a.py').write_text('x = 2\n')
         self.run_hook(self.main)
         self.wait_for_idle(self.main)
         self.run_hook(self.main)
@@ -127,6 +134,12 @@ class GraphifyFreshTests(unittest.TestCase):
         self.wait_for_idle(self.main)
         self.assertIn('graphify query', self.context(self.run_hook(self.main, session='s2')))
         self.assertEqual([c for c in self.calls_made() if 'hook-guard' in c], [])
+
+    def test_stale_graph_stays_silent_for_claude(self):
+        self.graph(self.main)
+        (self.main / 'a.py').write_text('x = 2\n')
+        self.assertEqual(self.run_hook(self.main, args=('--client', 'claude')), '')
+        self.wait_for_idle(self.main)
 
     def test_session_told_again_once_first_build_finishes(self):
         self.assertIn('built for the first time', self.context(self.run_hook(self.main)))
@@ -176,7 +189,7 @@ class GraphifyFreshTests(unittest.TestCase):
         self.assertEqual(self.calls_made(), [])
 
     def test_lock_prevents_duplicate_refresh_and_stale_lock_is_cleared(self):
-        self.graph(self.main)
+        self.graph(self.main, fresh=False)
         lock = self.main / 'graphify-out/.refresh.lock'
         lock.mkdir()
         self.run_hook(self.main)
@@ -189,7 +202,7 @@ class GraphifyFreshTests(unittest.TestCase):
         self.assertEqual(len([c for c in self.calls_made() if '|update .|' in c]), 1)
 
     def test_dirty_edit_and_untracked_file_change_the_key(self):
-        self.graph(self.main)
+        self.graph(self.main, fresh=False)
         self.run_hook(self.main)
         self.wait_for_idle(self.main)
         key = (self.main / 'graphify-out/.fresh-key').read_text()
@@ -204,7 +217,7 @@ class GraphifyFreshTests(unittest.TestCase):
         self.assertNotEqual(edited, (self.main / 'graphify-out/.fresh-key').read_text())
 
     def test_untracked_file_content_change_changes_the_key(self):
-        self.graph(self.main)
+        self.graph(self.main, fresh=False)
         (self.main / 'b.py').write_text('y = 1\n')
         self.run_hook(self.main)
         self.wait_for_idle(self.main)
@@ -215,7 +228,7 @@ class GraphifyFreshTests(unittest.TestCase):
         self.assertNotEqual(key, (self.main / 'graphify-out/.fresh-key').read_text())
 
     def test_failed_update_is_not_retried_for_the_same_key(self):
-        self.graph(self.main)
+        self.graph(self.main, fresh=False)
         fake = self.bin / 'graphify'
         fake.write_text(f'#!/usr/bin/env bash\necho "$*" >> "{self.calls}"\nexit 1\n')
         fake.chmod(0o755)

@@ -129,6 +129,11 @@ fi
 mkdir -p "$out"
 
 key=$(freshness_key "$top") || exit 0
+# Snapshot before a refresh starts, so the notice below reflects the graph the session will read.
+fresh=0
+has_graph=0
+[ -f "$out/graph.json" ] && has_graph=1
+[ "$has_graph" = 1 ] && [ "$(cat "$out/.fresh-key" 2>/dev/null)" = "$key" ] && fresh=1
 
 if [ -n "$seed_from" ] || [ "$(cat "$out/.fresh-key" 2>/dev/null)" != "$key" ]; then
   lock="$out/.refresh.lock"
@@ -161,8 +166,14 @@ fi
 
 # One notice per session and graph state: a session that starts during the first build is told
 # again once the graph exists.
-state=ready
-[ -f "$out/graph.json" ] || state=building
+# A stale graph stays silent: the refresh it triggers announces nothing, and the session keeps the earlier note.
+if [ "$fresh" = 1 ]; then
+  state=ready
+elif [ "$has_graph" = 0 ]; then
+  state=building
+else
+  exit 0
+fi
 marker="$session:$state"
 [ "$(cat "$out/.notified-session" 2>/dev/null)" = "$marker" ] && exit 0
 printf '%s' "$marker" >"$out/.notified-session"
