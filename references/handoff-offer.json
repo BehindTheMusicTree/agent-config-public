@@ -3,5 +3,5 @@
   "handoffAutoContextTokens": 130000,
   "handoffKiroContextTokens": 120000,
   "handoffOfferTimeoutSeconds": 60,
-  "heavyModels": ["opus", "gpt-6.2-astra"]
+  "heavyModels": ["opus", "astra"]
 }

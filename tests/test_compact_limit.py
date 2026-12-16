@@ -98,22 +98,22 @@ class CompactLimitTests(unittest.TestCase):
         self.write_handoff('## Handoff models\n\n'
                            '| phase | claude | codex | kiro |\n| --- | --- | --- | --- |\n'
                            '| plan | opus/medium | gpt-6.2-sol/medium | claude-opus-5.5 |\n'
-                           '| plan-complex | opus/medium | gpt-6.2-astra/medium | claude-opus-5.5 |\n'
+                           '| plan-complex | opus/medium | gpt-6.3-astra/medium | claude-opus-5.5 |\n'
                            '| implement | haiku/xhigh | gpt-6.2-sol/medium | auto |\n'
                            '| pr-bump-release | haiku/medium | gpt-6.1-terra/medium | auto |\n')
         (self.private / 'settings/review-models.json').write_text(json.dumps({
             'maxEffort': 'medium', 'models': {
                 'anthropic': {'standard': 'claude-sonnet-5-5/medium', 'deep': 'claude-opus-5-5/medium'},
-                'openai-codex': {'standard': 'gpt-6.2-sol/medium', 'deep': 'gpt-6.2-astra/medium'}}}))
+                'openai-codex': {'standard': 'gpt-6.2-sol/medium', 'deep': 'gpt-6.3-astra/medium'}}}))
         with self.assertRaises(ValueError) as caught:
             self.policy()
         self.assertEqual(str(caught.exception), f'{self.private / compact.POLICY_PATH}: piContextWindows misses models used in Pi: '
                          'anthropic/claude-haiku-* (Handoff models implement, pr-bump-release), '
-                         'openai-codex/gpt-6.2-astra (Handoff models plan-complex; review-models openai-codex.deep)')
+                         'openai-codex/gpt-6.3-astra (Handoff models plan-complex; review-models openai-codex.deep)')
         self.write_policy({**POLICY, 'piContextWindows': {
             **POLICY['piContextWindows'], 'anthropic/claude-sonnet-5-5': 1000000,
-            'anthropic/claude-haiku-5-5': 1000000, 'openai-codex/gpt-6.2-astra': 272000}})
-        self.assertEqual(self.policy()['pi_windows']['openai-codex/gpt-6.2-astra'], 272000)
+            'anthropic/claude-haiku-5-5': 1000000, 'openai-codex/gpt-6.3-astra': 272000}})
+        self.assertEqual(self.policy()['pi_windows']['openai-codex/gpt-6.3-astra'], 272000)
 
     def test_policy_coverage_rejects_malformed_handoff_tables(self):
         cases = {

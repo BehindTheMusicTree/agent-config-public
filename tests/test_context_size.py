@@ -27,7 +27,7 @@ def pi_entry(entry_id, parent_id, entry_type='message', **extra):
     return {'type': entry_type, 'id': entry_id, 'parentId': parent_id, **extra}
 
 
-def pi_assistant(entry_id, parent_id, inp, read=0, write_=0, *, model='gpt-6.2-astra', stop='toolUse'):
+def pi_assistant(entry_id, parent_id, inp, read=0, write_=0, *, model='gpt-6.3-astra', stop='toolUse'):
     return pi_entry(entry_id, parent_id, message={
         'role': 'assistant', 'provider': 'openai-codex', 'model': model, 'stopReason': stop,
         'usage': {'input': inp, 'cacheRead': read, 'cacheWrite': write_, 'cacheWrite1h': write_, 'output': 500,
@@ -45,7 +45,7 @@ class ContextSizeTests(unittest.TestCase):
         threshold, heavy = ctx.load_settings()
         self.assertEqual(threshold, 77000)
         self.assertIn('opus', heavy)
-        self.assertIn('gpt-6.2-astra', heavy)
+        self.assertIn('astra', heavy)
         self.assertEqual(ctx.load_pi_settings(), (77000, 130000, 60))
 
     def test_claude_uses_last_main_chain_usage(self):
@@ -63,24 +63,24 @@ class ContextSizeTests(unittest.TestCase):
         count = lambda n: {'type': 'event_msg', 'payload': {'type': 'token_count', 'info': {'last_token_usage': {'input_tokens': n}}}}
         write(self.home / '.codex/sessions/2026/12/04/rollout-x-tid.jsonl', [
             {'type': 'turn_context', 'payload': {'model': 'gpt-6.1-terra'}}, count(10),
-            {'type': 'turn_context', 'payload': {'model': 'gpt-6.2-astra'}}, count(33000),
+            {'type': 'turn_context', 'payload': {'model': 'gpt-6.3-astra'}}, count(33000),
             {'type': 'event_msg', 'payload': {'type': 'token_count', 'info': None}},
         ])
-        self.assertEqual(ctx.measure('codex', {'CODEX_THREAD_ID': 'tid'}, self.home), (33000, 'gpt-6.2-astra'))
+        self.assertEqual(ctx.measure('codex', {'CODEX_THREAD_ID': 'tid'}, self.home), (33000, 'gpt-6.3-astra'))
 
     def write_pi(self, rows):
         path = self.home / 'Pi session.jsonl'
         write(path, [{'type': 'session', 'version': 3, 'id': 'pi-sid'}, *rows])
         return {'PI_SESSION_FILE': str(path), 'PI_SESSION_ID': 'pi-sid',
-                'PI_PROVIDER': 'openai-codex', 'PI_MODEL': 'gpt-6.2-astra'}
+                'PI_PROVIDER': 'openai-codex', 'PI_MODEL': 'gpt-6.3-astra'}
 
     def run_pi(self, env):
         return subprocess.run([sys.executable, str(ROOT / 'scripts/context-size.py'), '--client', 'pi'],
                               env=env, text=True, capture_output=True)
 
     def test_pi_cli_measures_input_including_cache(self):
-        for model, cache, action in [('gpt-6.2-astra', 75000, 'offer_handoff'),
-                                     ('gpt-6.2-astra', 74999, 'offer_model_switch'),
+        for model, cache, action in [('gpt-6.3-astra', 75000, 'offer_handoff'),
+                                     ('gpt-6.3-astra', 74999, 'offer_model_switch'),
                                      ('gpt-6.2-sol', 74999, 'none')]:
             with self.subTest(model=model, cache=cache):
                 env = self.write_pi([pi_assistant('a', None, 1000, cache, 1000, model=model)])
@@ -104,7 +104,7 @@ class ContextSizeTests(unittest.TestCase):
         ])
         with Path(env['PI_SESSION_FILE']).open('a') as handle:
             handle.write('{"type":"message"')
-        self.assertEqual(ctx.measure('pi', env, self.home), (1500, 'gpt-6.2-astra'))
+        self.assertEqual(ctx.measure('pi', env, self.home), (1500, 'gpt-6.3-astra'))
 
     def test_pi_cli_rejects_missing_or_mismatched_session_and_model(self):
         env = self.write_pi([pi_assistant('a', None, 71000)])
@@ -137,11 +137,11 @@ class ContextSizeTests(unittest.TestCase):
             ctx.measure('codex', {'CODEX_THREAD_ID': 'nope'}, self.home)
 
     def test_decision(self):
-        heavy = ['opus', 'gpt-6.2-astra']
+        heavy = ['opus', 'gpt-6.3-astra']
         self.assertEqual(ctx.decide(71000, 'claude-sonnet-5-5', 71000, heavy), 'offer_handoff')
         self.assertEqual(ctx.decide(90000, 'claude-opus-5-5', 71000, heavy), 'offer_handoff')
         self.assertEqual(ctx.decide(30000, 'claude-opus-5-5', 71000, heavy), 'offer_model_switch')
-        self.assertEqual(ctx.decide(30000, 'gpt-6.2-astra', 71000, heavy), 'offer_model_switch')
+        self.assertEqual(ctx.decide(30000, 'gpt-6.3-astra', 71000, heavy), 'offer_model_switch')
         self.assertEqual(ctx.decide(30000, 'claude-sonnet-5-5', 71000, heavy), 'none')
 
     def test_invalid_settings_are_rejected(self):
