@@ -143,6 +143,44 @@ class WorktreePathsTests(unittest.TestCase):
             self.assertFalse((root / '.codex/worktrees/feature-existing').exists())
             self.assertEqual(run('git', 'rev-parse', 'feature/existing', cwd=root), before)
 
+    def test_new_worktree_branches_from_fetched_origin_not_stale_tracking_ref(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            remote = base / 'remote.git'
+            run('git', 'init', '-q', '--bare', '-b', 'main', str(remote), cwd=base)
+            local = base / 'local'
+            run('git', 'clone', '-q', str(remote), str(local), cwd=base)
+            ident = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com']
+            run('git', *ident, 'commit', '-q', '--allow-empty', '-m', 'first', cwd=local)
+            run('git', 'push', '-q', 'origin', 'HEAD:main', cwd=local)
+            writer = base / 'writer'
+            run('git', 'clone', '-q', str(remote), str(writer), cwd=base)
+            run('git', *ident, 'commit', '-q', '--allow-empty', '-m', 'second', cwd=writer)
+            run('git', 'push', '-q', 'origin', 'HEAD:main', cwd=writer)
+            advanced = run('git', 'rev-parse', 'HEAD', cwd=writer).strip()
+            stale = run('git', 'rev-parse', 'origin/main', cwd=local).strip()
+            self.assertNotEqual(stale, advanced)
+            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'fix/fresh', cwd=local)
+            self.assertIn(f'base_sha={advanced}\n', output)
+            self.assertIn('status=ok', output)
+            worktree = local / '.codex/worktrees/fix-fresh'
+            self.assertEqual(run('git', 'rev-parse', 'HEAD', cwd=worktree).strip(), advanced)
+
+    def test_new_worktree_blocks_when_origin_cannot_be_fetched(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            remote = base / 'remote.git'
+            run('git', 'init', '-q', '--bare', '-b', 'main', str(remote), cwd=base)
+            local = base / 'local'
+            run('git', 'clone', '-q', str(remote), str(local), cwd=base)
+            run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+                'commit', '-q', '--allow-empty', '-m', 'first', cwd=local)
+            run('git', 'push', '-q', 'origin', 'HEAD:main', cwd=local)
+            shutil.rmtree(remote)
+            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'fix/offline', cwd=local)
+            self.assertIn('status=blocked reason=fetch-failed', output)
+            self.assertFalse((local / '.codex/worktrees/fix-offline').exists())
+
     def test_github_flow_documentation_does_not_imply_gitflow(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

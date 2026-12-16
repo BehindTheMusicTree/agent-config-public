@@ -9,6 +9,60 @@
 set -u
 trap 'exit 0' ERR
 
+# Fingerprint of the checkout the graph must describe: HEAD, tracked edits and untracked files.
+freshness_key() {
+  local top=$1 head_sha diff_sum untracked_sum
+  head_sha=$(git -C "$top" rev-parse HEAD) || return 1
+  diff_sum=$(git -C "$top" diff HEAD --no-ext-diff -- . ':!graphify-out' | shasum -a 256 | cut -d' ' -f1)
+  untracked_sum=$(cd "$top" && git ls-files -o --exclude-standard | { grep -v '^graphify-out/' || true; } | tr '\n' '\0' | { xargs -0 shasum -a 256 2>/dev/null || true; } | shasum -a 256 | cut -d' ' -f1)
+  printf '%s:%s' "$head_sha" "$(printf '%s%s' "$diff_sum" "$untracked_sum" | shasum -a 256 | cut -d' ' -f1)"
+}
+
+# Read-only status for callers that must not announce a stale graph. Prints one graph_status=... line.
+graph_check() {
+  local top out
+  top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || { echo graph_status=unavailable; return; }
+  git -C "$top" check-ignore -q graphify-out/graph.json || { echo graph_status=disabled; return; }
+  command -v graphify >/dev/null 2>&1 || { echo graph_status=unavailable; return; }
+  out="$top/graphify-out"
+  if [ -f "$out/graph.json" ] && [ "$(cat "$out/.fresh-key" 2>/dev/null)" = "$(freshness_key "$top")" ]; then
+    echo graph_status=ready
+  else
+    echo graph_status=stale
+  fi
+}
+
+# Foreground rebuild for setup scripts: one attempt, exits with a graph_status line either way.
+graph_ensure() {
+  local top out key lock
+  top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || { echo graph_status=unavailable; return; }
+  git -C "$top" check-ignore -q graphify-out/graph.json || { echo graph_status=disabled; return; }
+  command -v graphify >/dev/null 2>&1 || { echo graph_status=unavailable; return; }
+  out="$top/graphify-out"
+  mkdir -p "$out"
+  key=$(freshness_key "$top") || { echo graph_status=failed; return; }
+  if [ -f "$out/graph.json" ] && [ "$(cat "$out/.fresh-key" 2>/dev/null)" = "$key" ]; then
+    echo graph_status=ready
+    return
+  fi
+  lock="$out/.refresh.lock"
+  mkdir "$lock" 2>/dev/null || { echo graph_status=busy; return; }
+  rm -f "$out/.fresh-key"
+  if (cd "$top" && GRAPHIFY_NO_BACKUP=1 graphify update . >"$out/refresh.log" 2>&1) \
+    && [ -f "$out/graph.json" ] && [ "$(freshness_key "$top")" = "$key" ]; then
+    printf '%s' "$key" >"$out/.fresh-key"
+    echo graph_status=ready
+  else
+    echo graph_status=failed
+  fi
+  rmdir "$lock" 2>/dev/null || true
+}
+
+case "${1:-}" in
+  --check) graph_check "${2:?usage: --check <path>}"; exit 0 ;;
+  --ensure) graph_ensure "${2:?usage: --ensure <path>}"; exit 0 ;;
+esac
+
 client=claude
 if [ $# -gt 0 ]; then
   [ "$1" = "--client" ] || exit 0
@@ -65,10 +119,7 @@ if [ "$top" != "$main" ] && [ ! -d "$out" ] && [ -f "$main/graphify-out/graph.js
 fi
 mkdir -p "$out"
 
-head_sha=$(git -C "$top" rev-parse HEAD)
-diff_sum=$(git -C "$top" diff HEAD --no-ext-diff -- . ':!graphify-out' | shasum -a 256 | cut -d' ' -f1)
-untracked_sum=$(cd "$top" && git ls-files -o --exclude-standard | { grep -v '^graphify-out/' || true; } | tr '\n' '\0' | { xargs -0 shasum -a 256 2>/dev/null || true; } | shasum -a 256 | cut -d' ' -f1)
-key="$head_sha:$(printf '%s%s' "$diff_sum" "$untracked_sum" | shasum -a 256 | cut -d' ' -f1)"
+key=$(freshness_key "$top") || exit 0
 
 if [ -n "$seed_from" ] || [ "$(cat "$out/.fresh-key" 2>/dev/null)" != "$key" ]; then
   lock="$out/.refresh.lock"

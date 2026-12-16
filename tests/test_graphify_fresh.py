@@ -307,5 +307,54 @@ class GraphifyFreshTests(unittest.TestCase):
         self.assertTrue((worktree / 'graphify-out/graph.json').exists())
 
 
+class GraphStatusTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='graph status ')
+        self.addCleanup(self.temp.cleanup)
+        self.repo = Path(self.temp.name).resolve() / 'repo'
+        self.repo.mkdir()
+        git(self.repo, 'init', '-q', '-b', 'main')
+        (self.repo / 'a.py').write_text('x = 1\n')
+        (self.repo / '.gitignore').write_text('graphify-out/\n')
+        git(self.repo, 'add', '.')
+        git(self.repo, 'commit', '-q', '-m', 'init')
+        self.bin = Path(self.temp.name).resolve() / 'bin'
+        self.bin.mkdir()
+        fake = self.bin / 'graphify'
+        # `update` writes a graph, as the real CLI does; a fresh graph is only trusted once its key is recorded.
+        fake.write_text('#!/usr/bin/env bash\n'
+                        'if [ "$1" = update ]; then mkdir -p graphify-out; echo "{}" > graphify-out/graph.json; fi\n')
+        fake.chmod(0o755)
+        self.env = {**os.environ, 'PATH': f'{self.bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'}
+
+    def status(self, mode, path=None):
+        result = subprocess.run([str(SCRIPT), mode, str(path or self.repo)], text=True,
+                                capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def test_stale_until_ensured_then_ready_and_stale_again_after_edit(self):
+        self.assertEqual(self.status('--check'), 'graph_status=stale')
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        self.assertEqual(self.status('--check'), 'graph_status=ready')
+        (self.repo / 'a.py').write_text('x = 2\n')
+        self.assertEqual(self.status('--check'), 'graph_status=stale')
+
+    def test_untracked_file_makes_a_built_graph_stale(self):
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        (self.repo / 'new.py').write_text('y = 1\n')
+        self.assertEqual(self.status('--check'), 'graph_status=stale')
+
+    def test_disabled_when_graph_output_is_not_ignored(self):
+        (self.repo / '.gitignore').unlink()
+        git(self.repo, 'commit', '-q', '-am', 'unignore')
+        self.assertEqual(self.status('--check'), 'graph_status=disabled')
+        self.assertEqual(self.status('--ensure'), 'graph_status=disabled')
+
+    def test_unavailable_without_graphify_cli(self):
+        self.env['PATH'] = '/usr/bin:/bin'
+        self.assertEqual(self.status('--check'), 'graph_status=unavailable')
+
+
 if __name__ == '__main__':
     unittest.main()
