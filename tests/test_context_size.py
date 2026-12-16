@@ -45,7 +45,7 @@ class ContextSizeTests(unittest.TestCase):
         threshold, heavy = ctx.load_settings()
         self.assertEqual(threshold, 77000)
         self.assertIn('opus', heavy)
-        self.assertIn('gpt-6.3-astra', heavy)
+        self.assertIn('astra', heavy)
         self.assertEqual(ctx.load_pi_settings(), (77000, 130000, 60))
 
     def test_claude_uses_last_main_chain_usage(self):
