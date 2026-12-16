@@ -12,6 +12,7 @@ _spec.loader.exec_module(pi_routes)
 VALID = {'routes': {
     'plan': ['openai-codex/gpt-6.3-astra:medium', 'anthropic/claude-opus-5-5:medium'],
     'implement': ['anthropic/claude-haiku-5-5:high', 'openai-codex/gpt-6.2-sol:medium'],
+    'pr-bump-release': ['anthropic/claude-haiku-5-5:medium', 'openai-codex/gpt-6.1-terra:medium'],
 }}
 
 
@@ -36,6 +37,7 @@ class PiRoutesTests(unittest.TestCase):
         routes = pi_routes.load([self.source('a', json.dumps(VALID))])
         self.assertEqual(routes['implement'][0], {'provider': 'anthropic', 'id': 'claude-haiku-5-5', 'effort': 'high'})
         self.assertEqual(routes['implement'][1]['provider'], 'openai-codex')
+        self.assertEqual(routes['pr-bump-release'][1], {'provider': 'openai-codex', 'id': 'gpt-6.1-terra', 'effort': 'medium'})
 
     def test_two_sources_cannot_both_ship_routes(self):
         first = self.source('a', json.dumps(VALID))
@@ -45,7 +47,7 @@ class PiRoutesTests(unittest.TestCase):
 
     def test_invalid_files_fail_fast(self):
         bad = {
-            'unknown phase': {'routes': {'pr-bump-release': VALID['routes']['plan']}},
+            'unknown phase': {'routes': {'ship': VALID['routes']['plan']}},
             'one cell': {'routes': {'plan': [VALID['routes']['plan'][0]]}},
             'same provider fallback': {'routes': {'plan': [
                 'openai-codex/gpt-6.3-astra:medium', 'openai-codex/gpt-6.2-sol:medium']}},

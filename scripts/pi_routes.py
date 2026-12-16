@@ -9,7 +9,7 @@ import json
 import re
 
 ROUTES_PATH = 'settings/pi-routes.json'
-PHASES = ('plan', 'plan-complex', 'diag', 'review-deep', 'implement')
+PHASES = ('plan', 'plan-complex', 'diag', 'review-deep', 'implement', 'pr-bump-release')
 PROVIDER_EFFORTS = {
     'anthropic': ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
     'openai-codex': ('minimal', 'low', 'medium', 'high', 'xhigh'),
