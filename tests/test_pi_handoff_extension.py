@@ -325,6 +325,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
         return self.session_step(event='input', payload=payload, tokens=tokens, branch=[user_entry(1)], **extra)
 
     ROUTED = {'plan': ['openai-codex/gpt-6.3-astra:medium', 'anthropic/claude-opus-5-5:medium'],
+              'diag': ['openai-codex/gpt-6.3-astra:medium', 'anthropic/claude-opus-5-5:medium'],
               'implement': ['anthropic/claude-haiku-5-5:high', 'openai-codex/gpt-6.2-sol:medium']}
     ROUTE_MODELS = ['openai-codex/gpt-6.3-astra', 'anthropic/claude-opus-5-5', 'anthropic/claude-haiku-5-5',
                     'openai-codex/gpt-6.2-sol']
@@ -852,8 +853,10 @@ class PiHandoffExtensionTests(unittest.TestCase):
             'exhausted). Launch flags: --provider anthropic --model claude-opus-5-5 --thinking medium '
             '--agent-config-phase plan']])
         self.assertEqual(diag, [['toolResult',
-            'Phase diag has no quota route. Current choice: anthropic/claude-opus-5-5 at medium (Handoff models table). '
-            'Launch flags: --provider anthropic --model claude-opus-5-5 --thinking medium']])
+            'Phase diag is routed by quota: preferred openai-codex/gpt-6.3-astra at medium, fallback '
+            'anthropic/claude-opus-5-5 at medium. Current choice: anthropic/claude-opus-5-5 at medium (openai-codex quota '
+            'exhausted). Launch flags: --provider anthropic --model claude-opus-5-5 --thinking medium '
+            '--agent-config-phase diag']])
 
     def test_unrouted_review_preview_defers_to_the_review_table_without_probing(self):
         for routes in (None, self.ROUTED):
@@ -925,7 +928,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.use_routes(self.ROUTED)
         self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': ['exhausted']})
         cases = {'plan': 'both openai-codex and anthropic quotas are exhausted for phase plan',
-                 'diag': 'phase diag has no quota route'}
+                 'pr-bump-release': 'phase pr-bump-release has no quota route'}
         for phase, reason in cases.items():
             with self.subTest(phase):
                 message = f'--agent-config-phase {phase}: {reason}; nothing was sent'
@@ -1097,9 +1100,9 @@ class PiHandoffExtensionTests(unittest.TestCase):
         target = next(call[1] for call in switch if call[0] == 'switchSession')
         data = json.loads(Path(target).read_text().splitlines()[1])['data']
         self.assertEqual((data['state'], data['phase']), ('target', 'implement'))
-        *_, unrouted = self.handoff(self.launch_recap(self.other, flags=f'{flags} diag'))
-        self.assertEqual(unrouted[-1][0:2], ['notify', 'Handoff not switched (unrouted-phase): phase diag has no quota '
-                                                       f'route; resume by hand with: {self.launch_recap(self.other, flags=f"{flags} diag").splitlines()[2]}'])
+        *_, unrouted = self.handoff(self.launch_recap(self.other, flags=f'{flags} pr-bump-release'))
+        self.assertEqual(unrouted[-1][0:2], ['notify', 'Handoff not switched (unrouted-phase): phase pr-bump-release has no quota '
+                                                       f'route; resume by hand with: {self.launch_recap(self.other, flags=f"{flags} pr-bump-release").splitlines()[2]}'])
 
     def test_switch_on_a_route_that_cannot_run_stays_in_the_source_session(self):
         self.use_routes(self.ROUTED)

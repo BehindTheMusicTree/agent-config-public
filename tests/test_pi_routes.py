@@ -45,7 +45,7 @@ class PiRoutesTests(unittest.TestCase):
 
     def test_invalid_files_fail_fast(self):
         bad = {
-            'unknown phase': {'routes': {'diag': VALID['routes']['plan']}},
+            'unknown phase': {'routes': {'pr-bump-release': VALID['routes']['plan']}},
             'one cell': {'routes': {'plan': [VALID['routes']['plan'][0]]}},
             'same provider fallback': {'routes': {'plan': [
                 'openai-codex/gpt-6.3-astra:medium', 'openai-codex/gpt-6.2-sol:medium']}},
