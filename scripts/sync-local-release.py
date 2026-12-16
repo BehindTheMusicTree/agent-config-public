@@ -162,7 +162,7 @@ def publish_pi_reload(pi_home, drift):
         return
     try:
         pi_extension.publish_reload(pi_home)
-    except OSError as error:
+    except (OSError, ValueError) as error:
         raise RuntimeError(f'Pi configuration installed, but open sessions were not notified; run /reload in them: {error}') from error
 
 

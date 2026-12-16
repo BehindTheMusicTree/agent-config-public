@@ -607,6 +607,13 @@ class LocalReleaseTests(unittest.TestCase):
             self.assertEqual((pi / 'settings.json').read_text(), settings)
         self.plugin.assert_not_called()
 
+    def test_pi_reload_refusal_is_reported_as_installed_but_not_notified(self):
+        pi_home = self.base / 'pi'
+        pi_home.mkdir()
+        (pi_home / sync.pi_extension.RELOAD_TOKEN).mkdir()
+        with self.assertRaisesRegex(RuntimeError, 'installed, but open sessions were not notified'):
+            sync.publish_pi_reload(pi_home, ['extensions/agent-config-reload.ts'])
+
 
 if __name__ == '__main__':
     unittest.main()

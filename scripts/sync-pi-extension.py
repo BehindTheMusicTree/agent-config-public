@@ -1163,10 +1163,14 @@ export default function (pi: ExtensionAPI) {
   let current: ExtensionContext | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let dispatched = false;
+  // A dialogue waiting for the user (for example the handoff input) must not be cut off by a reload.
+  let promptOpen = false;
+
+  const canReload = (ctx: ExtensionContext) => ctx.isIdle() && !ctx.hasPendingMessages() && !promptOpen;
 
   const check = (ctx: ExtensionContext) => {
     if (baseline === undefined || dispatched || readToken() === baseline) return;
-    if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
+    if (!canReload(ctx)) return;
     dispatched = true;
     // Sent as an extension command, so it runs without a model turn once the settled handlers finish.
     pi.sendUserMessage(`/${COMMAND}`, { expandPromptTemplates: true });
@@ -1175,6 +1179,11 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand(COMMAND, {
     description: "Reload Pi after agent-config synchronized its configuration",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
+      // The session may have become busy between the dispatch and this run: the next poll retries, the baseline stays.
+      if (!canReload(ctx)) {
+        dispatched = false;
+        return;
+      }
       const token = readToken();
       try {
         await ctx.reload();
@@ -1191,6 +1200,7 @@ export default function (pi: ExtensionAPI) {
     if (ctx.mode !== "tui") return;
     baseline = readToken();
     dispatched = false;
+    promptOpen = false;
     current = ctx;
     timer = setInterval(() => {
       if (current) check(current);
@@ -1199,6 +1209,12 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("agent_settled", (_event, ctx) => check(ctx));
+  pi.on("ui_prompt_start", () => {
+    promptOpen = true;
+  });
+  pi.on("ui_prompt_end", () => {
+    promptOpen = false;
+  });
 
   pi.on("session_shutdown", () => {
     if (timer) clearInterval(timer);
@@ -1206,6 +1222,7 @@ export default function (pi: ExtensionAPI) {
     current = undefined;
     baseline = undefined;
     dispatched = false;
+    promptOpen = false;
   });
 }
 """

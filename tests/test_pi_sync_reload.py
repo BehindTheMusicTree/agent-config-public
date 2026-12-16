@@ -48,6 +48,8 @@ for (const step of steps) {
   else if (step.op === "start") await emit("session_start", {});
   else if (step.op === "settle") await emit("agent_settled", {});
   else if (step.op === "shutdown") await emit("session_shutdown", {});
+  else if (step.op === "prompt_start") await emit("ui_prompt_start", { reason: "ui_prompt", kind: "input" });
+  else if (step.op === "prompt_end") await emit("ui_prompt_end", {});
   else if (step.op === "wait") await new Promise((resolve) => setTimeout(resolve, step.ms));
   else if (step.op === "run") {
     // Pi dispatches a sent extension command as a command, with the command context.
@@ -131,6 +133,20 @@ class PiSyncReloadTests(unittest.TestCase):
         result = self.run_steps({'op': 'start'}, {'op': 'set', 'state': {'pending': True}}, self.write('a'),
                                 {'op': 'settle'}, {'op': 'set', 'state': {'pending': False}}, {'op': 'settle'})
         self.assertEqual([step['sent'] for step in result['steps']], [0, 0, 0, 0, 0, 1])
+
+    def test_open_prompt_defers_the_reload_until_it_ends(self):
+        result = self.run_steps({'op': 'start'}, {'op': 'prompt_start'}, self.write('a'), {'op': 'settle'},
+                                {'op': 'run'}, {'op': 'wait', 'ms': 100}, {'op': 'prompt_end'}, {'op': 'settle'})
+        self.assertEqual([step['sent'] for step in result['steps']], [0, 0, 0, 0, 0, 0, 0, 1])
+        self.assertEqual(result['steps'][-2]['reloads'], 0)
+
+    def test_command_that_finds_the_session_busy_defers_without_consuming_the_token(self):
+        result = self.run_steps({'op': 'start'}, self.write('a'), {'op': 'settle'},
+                                {'op': 'set', 'state': {'idle': False}}, {'op': 'run'},
+                                {'op': 'set', 'state': {'idle': True}}, {'op': 'settle'})
+        self.assertEqual(result['steps'][2], {'sent': 1, 'reloads': 0, 'notices': 0})
+        self.assertEqual(result['steps'][4], {'sent': 0, 'reloads': 0, 'notices': 0})
+        self.assertEqual(result['steps'][-1], {'sent': 1, 'reloads': 0, 'notices': 0})
 
     def test_idle_session_is_reloaded_by_the_poll_without_an_event(self):
         result = self.run_steps({'op': 'start'}, self.write('a'), {'op': 'wait', 'ms': 200}, poll_ms=20)
