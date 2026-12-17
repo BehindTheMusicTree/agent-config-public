@@ -188,6 +188,22 @@ class LocalReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Locally modified or unmanaged Kiro steering'):
                 sync.external_changes(self.claude, self.codex, kiro, None)
 
+    def test_kiro_steering_text_change_is_rewritten_when_recorded_digest_matches(self):
+        kiro = self.base / 'kiro'
+        steering = kiro / 'steering/graphify.md'
+        with patch.dict(sync.external_skills.PROVIDERS['graphify'], {'command': str(self.fake_graphify())}):
+            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
+            previous = sync.external_skills.digest(steering.read_text())
+            steering.write_text('older managed text\n')
+            manifest_path = kiro / 'skills/.agent-config-external.json'
+            manifest = json.loads(manifest_path.read_text())
+            manifest['skills']['graphify']['kiro_steering_sha256'] = sync.external_skills.digest('older managed text\n')
+            manifest_path.write_text(json.dumps(manifest))
+            self.assertNotEqual(previous, sync.external_skills.digest('older managed text\n'))
+            self.assertIn(steering, sync.external_paths(kiro, 'kiro'))
+            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
+            self.assertEqual(steering.read_text(), sync.external_skills.KIRO_STEERING_TEXT)
+
     def test_missing_cli_writes_no_kiro_steering(self):
         kiro = self.base / 'kiro'
         sync.external_skills.prepare({'kiro': kiro}, warn=lambda message: None)
