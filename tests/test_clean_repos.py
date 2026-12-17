@@ -265,6 +265,47 @@ class CleanReposTests(unittest.TestCase):
         proc = self.start_agent('claude', self.root, '--run', 'bash', '-c', 'sleep 300; true', 'child', str(path))
         self.assert_session_kept(path, 'feature/a', proc)
 
+    def start_exec(self, argv, cwd):
+        # exec -a sets the argv that ps reports, e.g. `node <cli.js>`, without needing that runtime installed.
+        proc = subprocess.Popen(['bash', '-c', f'exec -a "{argv}" sleep 300', 'agent'], cwd=cwd, start_new_session=True)
+        self.procs.append(proc)
+        time.sleep(0.3)
+        return proc
+
+    def assert_leftover_killed(self, path, proc):
+        output = self.run_script('apply')
+        self.assertIn(f'killed-processes={path}', output)
+        self.assertNotIn('agent-session', output)
+        self.assertIsNotNone(proc.wait(timeout=10))
+        self.assertFalse(path.exists())
+
+    def test_keeps_worktree_of_pi_started_from_its_cwd(self):
+        path = self.add_worktree('feature/a', merged=True)
+        self.assert_session_kept(path, 'feature/a', self.start_agent('pi', path))
+
+    def test_keeps_worktree_of_pi_run_by_node(self):
+        path = self.add_worktree('feature/a', merged=True)
+        cli = self.root / 'node_modules' / '@earendil-works' / 'pi-coding-agent' / 'dist' / 'bundle' / 'cli.js'
+        self.assert_session_kept(path, 'feature/a', self.start_exec(f'node {cli}', path))
+
+    def test_keeps_worktree_of_kiro_cli_with_path_in_argv(self):
+        path = self.add_worktree('feature/a', merged=True)
+        self.assert_session_kept(path, 'feature/a', self.start_agent('kiro-cli', self.root, '--cd', str(path)))
+
+    def test_keeps_worktree_of_kiro_cli_chat_started_from_its_cwd(self):
+        path = self.add_worktree('feature/a', merged=True)
+        self.assert_session_kept(path, 'feature/a', self.start_agent('kiro-cli-chat', path))
+
+    def test_kills_leftover_named_like_an_agent_but_not_one(self):
+        path = self.add_worktree('feature/a', merged=True)
+        proc = self.start_agent('pi-worker', self.root, '--cd', str(path))
+        self.assert_leftover_killed(path, proc)
+
+    def test_kills_node_script_that_is_not_pi(self):
+        path = self.add_worktree('feature/a', merged=True)
+        proc = self.start_exec(f'node /app/cli.js {path}', self.root)
+        self.assert_leftover_killed(path, proc)
+
     def test_cwd_only_caller_can_opt_in_to_removal(self):
         path = self.add_worktree('feature/a', merged=True)
         stub = self.agent_stub('claude')

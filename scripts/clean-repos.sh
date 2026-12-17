@@ -10,7 +10,7 @@
 # deployment or release branches (staging, production, prod, gh-pages,
 # release/*, hotfix/*, support/*) are never deleted.
 #
-# A worktree where a claude or codex session runs (the agent, or an ancestor of a
+# A worktree where a claude, codex, pi or kiro session runs (the agent, or an ancestor of a
 # process using the worktree, by argv path or cwd) is kept whole with its
 # branches and processes (agent-session). Only without an agent are the other
 # processes treated as leftovers and killed. The calling process chain is
@@ -344,8 +344,10 @@ classify_process_snapshot() {
       n = split(cmd, a, /[ \t]+/)
       for (i = 1; i <= 2 && i <= n; i++) {
         b = a[i]; sub(/.*\//, "", b)
-        if (b == "claude" || b == "codex") return b
+        if (b == "claude" || b == "codex" || b == "pi" || b == "kiro" || b == "kiro-cli" || b == "kiro-cli-chat") return b
       }
+      # Pi installed as an npm package can show its script path instead of its name.
+      if (n >= 2 && a[1] ~ /(^|\/)(node|bun)$/ && a[2] ~ /\/@earendil-works\/pi-coding-agent\/dist\/bundle\/cli\.js$/) return "pi"
       return ""
     }
     BEGIN {
