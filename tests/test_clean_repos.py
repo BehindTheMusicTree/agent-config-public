@@ -290,7 +290,8 @@ class CleanReposTests(unittest.TestCase):
         stub = self.agent_stub(name)
         proc = subprocess.Popen([str(stub), *args], cwd=cwd, start_new_session=True)
         self.procs.append(proc)
-        self.wait_until(lambda: str(stub) in self.ps_command(proc.pid), f'{name} stub argv')
+        # The shebang runs `env bash <stub>`; wait until env has exec'd bash.
+        self.wait_until(lambda: self.ps_command(proc.pid).startswith(f'bash {stub}'), f'{name} stub argv')
         if '--run' in args:
             self.wait_until(lambda: self.has_child(proc.pid), f'child of {name} stub')
         return proc
