@@ -9,7 +9,7 @@ was never recorded, is kept and reported as a conflict instead of being overwrit
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
@@ -89,8 +89,15 @@ def load_manifest(skills_dir):
     if current is None:
         return None, {'version': 1, 'skills': {}}
     data = json.loads(current['text'])
-    if data.get('version') != 1 or not isinstance(data.get('skills'), dict):
+    if not isinstance(data, dict) or data.get('version') != 1 or not isinstance(data.get('skills'), dict):
         raise ValueError(f'Unsupported external skill manifest: {path}')
+    for name, entry in data['skills'].items():
+        files = entry.get('files') if isinstance(entry, dict) else None
+        if not isinstance(files, dict) or not all(isinstance(value, str) for value in files.values()):
+            raise ValueError(f'Unsupported external skill manifest entry {name}: {path}')
+        for relative in files:
+            if PurePosixPath(relative).is_absolute() or '..' in PurePosixPath(relative).parts:
+                raise ValueError(f'Unsafe path in external skill manifest {path}: {relative}')
     return current, data
 
 
@@ -99,8 +106,6 @@ def prepare_home(provider, agent, home, warn):
     if not home:
         return []
     skills_dir = home / 'skills'
-    if skills_dir.is_symlink():
-        raise ValueError(f'Refusing symlinked skills directory: {skills_dir}')
     manifest_path = skills_dir / MANIFEST
     manifest_before, manifest = load_manifest(skills_dir)
     recorded = manifest['skills'].get(provider, {}).get('files', {})
@@ -112,6 +117,8 @@ def prepare_home(provider, agent, home, warn):
     changes = []
     new_files = {}
     base = skills_dir / provider
+    if base.is_symlink():
+        raise ValueError(f'Refusing symlinked external skill directory: {base}')
     for relative in sorted(set(recorded) | set(files)):
         path = base / relative
         before = snapshot(path)
@@ -133,6 +140,8 @@ def prepare_home(provider, agent, home, warn):
         manifest['skills'].pop(provider, None)
     before = manifest_before
     after = {'text': json.dumps(manifest, indent=2, sort_keys=True) + '\n', 'mode': 0o644} if manifest['skills'] else None
+    if after and manifest_before:
+        after['mode'] = manifest_before['mode']
     if before != after:
         changes.append((manifest_path, before, after))
     return changes
