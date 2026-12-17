@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import time
@@ -13,6 +14,20 @@ def git(cwd, *args):
     subprocess.run(['git', '-C', str(cwd), *args], check=True, capture_output=True,
                    env={**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t',
                         'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'})
+
+
+def freshness_key(repo):
+    # Sources the script's own freshness_key, so the tests cannot drift from the fingerprint the hook uses.
+    return subprocess.run(['bash', '-c', 'eval "$(sed -n "/^freshness_key()/,/^}/p" "$1")"; freshness_key "$2"',
+                           'x', str(SCRIPT), str(repo)], text=True, capture_output=True, check=True).stdout.strip()
+
+
+def live_owner(test):
+    # A process that stays alive for the test; cleanups run kill first, then reap it.
+    proc = subprocess.Popen(['sleep', '30'])
+    test.addCleanup(proc.wait)
+    test.addCleanup(proc.kill)
+    return proc.pid
 
 
 class GraphifyFreshTests(unittest.TestCase):
@@ -51,9 +66,7 @@ class GraphifyFreshTests(unittest.TestCase):
         (repo / 'graphify-out/graph.json').write_text('{}')
         if not fresh:
             return
-        key = subprocess.run(['bash', '-c', 'eval "$(sed -n "/^freshness_key()/,/^}/p" "$1")"; freshness_key "$2"',
-                              'x', str(SCRIPT), str(repo)], text=True, capture_output=True, check=True).stdout
-        (repo / 'graphify-out/.fresh-key').write_text(key.strip())
+        (repo / 'graphify-out/.fresh-key').write_text(freshness_key(repo))
 
     def run_hook(self, cwd, tool='Grep', path=None, args=(), session='s1', tool_input=None):
         env = {**os.environ, 'PATH': f'{self.bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'}
@@ -201,6 +214,34 @@ class GraphifyFreshTests(unittest.TestCase):
         self.wait_for_idle(self.main)
         self.assertEqual(len([c for c in self.calls_made() if '|update .|' in c]), 1)
 
+    def test_hook_reclaims_a_lock_whose_owner_is_dead(self):
+        self.graph(self.main, fresh=False)
+        lock = self.main / 'graphify-out/.refresh.lock'
+        lock.mkdir()
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        (lock / 'pid').write_text(str(dead.pid))
+        self.run_hook(self.main)
+        self.wait_for_idle(self.main)
+        self.assertEqual(len([c for c in self.calls_made() if '|update .|' in c]), 1)
+
+    def test_hook_release_keeps_a_lock_taken_over_by_another_owner(self):
+        self.graph(self.main, fresh=False)
+        lock = self.main / 'graphify-out/.refresh.lock'
+        self.addCleanup(shutil.rmtree, lock, True)
+        (self.bin / 'graphify').write_text('#!/usr/bin/env bash\nsleep 1\n')
+        self.run_hook(self.main)
+        pid_file = lock / 'pid'
+        for _ in range(100):
+            if pid_file.exists() and pid_file.read_text().strip():
+                break
+            time.sleep(0.05)
+        self.assertTrue(pid_file.exists())
+        owner = live_owner(self)
+        pid_file.write_text(str(owner))
+        time.sleep(2)
+        self.assertEqual(pid_file.read_text(), str(owner))
+
     def test_dirty_edit_and_untracked_file_change_the_key(self):
         self.graph(self.main, fresh=False)
         self.run_hook(self.main)
@@ -333,12 +374,20 @@ class GraphStatusTests(unittest.TestCase):
         git(self.repo, 'commit', '-q', '-m', 'init')
         self.bin = Path(self.temp.name).resolve() / 'bin'
         self.bin.mkdir()
+        self.calls = Path(self.temp.name).resolve() / 'calls.log'
         fake = self.bin / 'graphify'
         # `update` writes a graph, as the real CLI does; a fresh graph is only trusted once its key is recorded.
         fake.write_text('#!/usr/bin/env bash\n'
+                        f'echo "$*" >> "{self.calls}"\n'
                         'if [ "$1" = update ]; then mkdir -p graphify-out; echo "{}" > graphify-out/graph.json; fi\n')
         fake.chmod(0o755)
         self.env = {**os.environ, 'PATH': f'{self.bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'}
+
+    def lock(self):
+        return self.repo / 'graphify-out' / '.refresh.lock'
+
+    def calls_made(self):
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
 
     def status(self, mode, path=None):
         result = subprocess.run([str(SCRIPT), mode, str(path or self.repo)], text=True,
@@ -374,6 +423,7 @@ class GraphStatusTests(unittest.TestCase):
         self.assertEqual(self.status('--check', unborn), 'graph_status=stale')
 
     def test_ensure_reports_busy_for_a_fresh_lock_and_reclaims_a_stale_one(self):
+        self.env['GRAPHIFY_ENSURE_WAIT'] = '1'
         lock = self.repo / 'graphify-out' / '.refresh.lock'
         lock.mkdir(parents=True)
         self.assertEqual(self.status('--ensure'), 'graph_status=busy')
@@ -381,6 +431,81 @@ class GraphStatusTests(unittest.TestCase):
         os.utime(lock, (old, old))
         self.assertEqual(self.status('--ensure'), 'graph_status=ready')
         self.assertFalse(lock.exists())
+
+    def test_ensure_waits_for_a_live_build_and_reuses_its_result(self):
+        self.lock().mkdir(parents=True)
+        (self.lock() / 'pid').write_text(str(live_owner(self)))
+        self.env['GRAPHIFY_ENSURE_WAIT'] = '20'
+        proc = subprocess.Popen([str(SCRIPT), '--ensure', str(self.repo)], text=True,
+                                stdout=subprocess.PIPE, env=self.env)
+        time.sleep(1)
+        (self.repo / 'graphify-out/graph.json').write_text('{}')
+        (self.repo / 'graphify-out/.fresh-key').write_text(freshness_key(self.repo))
+        shutil.rmtree(self.lock())
+        out, _ = proc.communicate(timeout=30)
+        self.assertEqual(out.strip(), 'graph_status=ready')
+        self.assertEqual(self.calls_made(), [])
+
+    def test_ensure_reports_busy_after_the_wait(self):
+        self.lock().mkdir(parents=True)
+        pid = str(live_owner(self))
+        (self.lock() / 'pid').write_text(pid)
+        self.env['GRAPHIFY_ENSURE_WAIT'] = '1'
+        self.assertEqual(self.status('--ensure'), 'graph_status=busy')
+        self.assertEqual((self.lock() / 'pid').read_text(), pid)
+        self.assertEqual(self.calls_made(), [])
+
+    def test_ensure_reclaims_a_dead_owner_immediately(self):
+        self.lock().mkdir(parents=True)
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        (self.lock() / 'pid').write_text(str(dead.pid))
+        self.env['GRAPHIFY_ENSURE_WAIT'] = '5'
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        self.assertFalse(self.lock().exists())
+
+    def test_ensure_retries_a_recorded_failure(self):
+        (self.repo / 'graphify-out').mkdir()
+        (self.repo / 'graphify-out/.failed-key').write_text(freshness_key(self.repo))
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        self.assertEqual(self.calls_made(), ['update .'])
+
+    def test_ensure_rechecks_a_graph_finished_while_acquiring_the_lock(self):
+        # The previous holder finishes between the first check and the lock's mkdir.
+        out = self.repo / 'graphify-out'
+        racer = Path(self.temp.name).resolve() / 'racemkdir'
+        racer.mkdir()
+        (racer / 'mkdir').write_text(
+            '#!/bin/sh\n'
+            f'case "$1" in *.refresh.lock) printf %s "{freshness_key(self.repo)}" > "{out}/.fresh-key"; echo {{}} > "{out}/graph.json" ;; esac\n'
+            'exec /bin/mkdir "$@"\n')
+        (racer / 'mkdir').chmod(0o755)
+        self.env['PATH'] = f'{racer}:{self.env["PATH"]}'
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        self.assertEqual(self.calls_made(), [])
+        self.assertFalse(self.lock().exists())
+
+    def test_reclaim_restores_a_lock_taken_over_during_the_move(self):
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        live = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(live.wait)
+        self.addCleanup(live.kill)
+        # Another owner takes the lock between the dead-PID check and the move, once.
+        racer = Path(self.temp.name).resolve() / 'racemv'
+        racer.mkdir()
+        mark = racer / 'done'
+        (racer / 'mv').write_text(
+            '#!/bin/sh\n'
+            f'case "$1" in *.refresh.lock) if [ ! -e "{mark}" ]; then touch "{mark}"; echo {live.pid} > "$1/pid"; fi ;; esac\n'
+            'exec /bin/mv "$@"\n')
+        (racer / 'mv').chmod(0o755)
+        self.lock().mkdir(parents=True)
+        (self.lock() / 'pid').write_text(str(dead.pid))
+        self.env['PATH'] = f'{racer}:{self.env["PATH"]}'
+        self.env['GRAPHIFY_ENSURE_WAIT'] = '1'
+        self.assertEqual(self.status('--ensure'), 'graph_status=busy')
+        self.assertEqual((self.lock() / 'pid').read_text().strip(), str(live.pid))
 
     def test_unavailable_without_graphify_cli(self):
         self.env['PATH'] = '/usr/bin:/bin'

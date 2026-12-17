@@ -24,6 +24,21 @@ class RenderTests(unittest.TestCase):
                 self.assertIn('Report the absolute path after writing', content)
                 self.assertNotIn('.github/pr-descriptions/', content)
 
+    def test_refresh_worktree_indexes_the_new_branch_in_both_clients(self):
+        expected = {
+            'commands/refresh-worktree.md': '"${CLAUDE_PLUGIN_ROOT}/scripts/graphify-fresh.sh"',
+            'skills/refresh-worktree/SKILL.md': '"$SKILL_REPO_ROOT/scripts/graphify-fresh.sh"',
+        }
+        for path, script in expected.items():
+            with self.subTest(path=path):
+                content = (ROOT / path).read_text()
+                step8 = content.partition('## Step 8 — Switch branches')[2].partition('## Step 9')[0]
+                switch = step8.index('git switch -c <new-branch> <base_sha>')
+                ensure = step8.index(f'{script} --ensure "$(git rev-parse --show-toplevel)"')
+                self.assertGreater(ensure, switch)
+                output = content.partition('## Output format')[2]
+                self.assertIn('graph_status=', output)
+
     def test_write_failure_restores_previous_outputs(self):
         spec = importlib.util.spec_from_file_location('render_workflows', SCRIPT)
         module = importlib.util.module_from_spec(spec)
