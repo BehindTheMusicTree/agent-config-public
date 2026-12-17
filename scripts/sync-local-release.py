@@ -28,6 +28,16 @@ codex_hooks = load('codex_hooks', 'sync-codex-hooks.py')
 codex_permissions = load('codex_permissions', 'sync-codex-permissions.py')
 pi_extension = load('pi_extension', 'sync-pi-extension.py')
 kiro_hooks = load('kiro_hooks', 'sync-kiro-hooks.py')
+external_skills = load('external_skills', 'sync-external-skills.py')
+
+
+def external_changes(claude_home, codex_home, kiro_home, pi_home):
+    # Third-party skills (graphify) for every synchronized home; a failed generation raises and blocks the sync.
+    return external_skills.prepare({'claude': claude_home, 'codex': codex_home, 'kiro': kiro_home, 'pi': pi_home})
+
+
+def external_paths(home, agent):
+    return [path for path, _, _ in external_skills.prepare({agent: home})] if home else []
 
 
 def plan_sources(sources, claude_home, codex_home, adopt_from=None, remove_sources=(), include_permissions=True,
@@ -58,6 +68,7 @@ def plan_sources(sources, claude_home, codex_home, adopt_from=None, remove_sourc
         changes.extend(pi_extension.prepare(pi_home, hooks_root(sources), list(sources.values())))
     if kiro_home:
         changes.extend(kiro_hooks.prepare(kiro_home, hooks_root(sources)))
+    changes.extend(external_changes(claude_home, codex_home, kiro_home, pi_home))
     changes.extend(instructions.prepare_git_ignore())
     if len({path for path, _, _ in changes}) != len(changes):
         raise ValueError('Agent home directories must be distinct')
@@ -112,12 +123,12 @@ def kiro_hook_paths(source, kiro_home):
 
 def kiro_drift(sources, kiro_home):
     return (target_drift(sources, 'kiro', kiro_home) + kiro_compaction_paths(sources.values(), kiro_home)
-            + kiro_hook_paths(hooks_root(sources), kiro_home))
+            + kiro_hook_paths(hooks_root(sources), kiro_home) + external_paths(kiro_home, 'kiro'))
 
 
 def kiro_drift_source(source, kiro_home):
     return (target_drift_source(source, 'kiro', kiro_home) + kiro_compaction_paths([source], kiro_home)
-            + kiro_hook_paths(source, kiro_home))
+            + kiro_hook_paths(source, kiro_home) + external_paths(kiro_home, 'kiro'))
 
 
 def pi_settings_paths(roots, pi_home):
@@ -132,12 +143,12 @@ def pi_extension_paths(source, pi_home, table_roots=None):
 
 def pi_drift(sources, pi_home):
     return (target_drift(sources, 'pi', pi_home) + pi_settings_paths(sources.values(), pi_home)
-            + pi_extension_paths(hooks_root(sources), pi_home, list(sources.values())))
+            + pi_extension_paths(hooks_root(sources), pi_home, list(sources.values())) + external_paths(pi_home, 'pi'))
 
 
 def pi_drift_source(source, pi_home):
     return (target_drift_source(source, 'pi', pi_home) + pi_settings_paths([source], pi_home)
-            + pi_extension_paths(source, pi_home))
+            + pi_extension_paths(source, pi_home) + external_paths(pi_home, 'pi'))
 
 
 def compaction_changes_source(source, claude_home, codex_home):
@@ -190,6 +201,7 @@ def synchronize_source(source, claude_home, codex_home, adopt_from=None, kiro_ho
         changes.extend(pi_extension.prepare(pi_home, source, [source]))
     if kiro_home:
         changes.extend(kiro_hooks.prepare(kiro_home, source))
+    changes.extend(external_changes(claude_home, codex_home, kiro_home, pi_home))
     changes.extend(instructions.prepare_git_ignore())
     if len({path for path, _, _ in changes}) != len(changes):
         raise ValueError('Agent home directories must be distinct')
