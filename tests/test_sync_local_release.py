@@ -51,6 +51,10 @@ class LocalReleaseTests(unittest.TestCase):
         plugin = patch.object(sync.plugins, 'install')
         self.plugin = plugin.start()
         self.addCleanup(plugin.stop)
+        # The real graphify CLI is not required by these tests; fake-CLI tests set their own command.
+        external = patch.dict(sync.external_skills.PROVIDERS['graphify'], {'command': 'missing-graphify-for-tests'})
+        external.start()
+        self.addCleanup(external.stop)
 
     def git(self, *args):
         subprocess.run(['git', '-C', str(self.repo), *args], check=True, capture_output=True)
@@ -133,6 +137,49 @@ class LocalReleaseTests(unittest.TestCase):
         (pi / 'AGENTS.md').write_text('local edit')
         with self.assertRaises(ValueError):
             sync.pi_drift_source(source, pi)
+
+    def fake_graphify(self, status=0):
+        script = self.base / 'fake-graphify'
+        script.write_text(
+            '#!/bin/sh\n'
+            f'[ {status} -eq 0 ] || {{ echo boom >&2; exit {status}; }}\n'
+            'case "$3" in\n'
+            '  claude) dir=.claude/skills/graphify ;;\n'
+            '  codex) dir=.codex/skills/graphify ;;\n'
+            '  kiro) dir=.kiro/skills/graphify ;;\n'
+            '  pi) dir=.pi/agent/skills/graphify ;;\n'
+            'esac\n'
+            'mkdir -p "$HOME/$dir/references"\n'
+            'printf "# graphify %s\\n" "$3" > "$HOME/$dir/SKILL.md"\n'
+            'printf "ref %s\\n" "$3" > "$HOME/$dir/references/ref.md"\n')
+        script.chmod(0o755)
+        return script
+
+    def test_external_skill_is_installed_for_each_agent_and_repeats(self):
+        kiro, pi = self.base / 'kiro', self.base / 'pi'
+        with patch.dict(sync.external_skills.PROVIDERS['graphify'], {'command': str(self.fake_graphify())}):
+            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro, pi_home=pi)
+            self.assertEqual((kiro / 'skills/graphify/SKILL.md').read_text(), '# graphify kiro\n')
+            self.assertEqual((pi / 'skills/graphify/references/ref.md').read_text(), 'ref pi\n')
+            self.assertEqual((self.codex / 'skills/graphify/SKILL.md').read_text(), '# graphify codex\n')
+            self.assertEqual(sync.external_paths(kiro, 'kiro'), [])
+            manifest = json.loads((kiro / 'skills/.agent-config-external.json').read_text())
+            self.assertIn('SKILL.md', manifest['skills']['graphify']['files'])
+            (kiro / 'skills/graphify/SKILL.md').write_text('local edit')
+            with self.assertRaises(ValueError):
+                sync.external_changes(self.claude, self.codex, kiro, pi)
+
+    def test_external_skill_failure_blocks_the_sync(self):
+        with patch.dict(sync.external_skills.PROVIDERS['graphify'], {'command': str(self.fake_graphify(7))}):
+            with self.assertRaisesRegex(ValueError, 'install exited 7'):
+                sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=self.base / 'kiro')
+        self.assertFalse((self.base / 'kiro/skills/graphify').exists())
+
+    def test_missing_external_cli_warns_and_skips(self):
+        messages = []
+        changes = sync.external_skills.prepare({'kiro': self.base / 'kiro'}, warn=messages.append)
+        self.assertEqual(changes, [])
+        self.assertIn('skill=graphify agent=kiro', messages[0])
 
     def test_pi_required_packages_without_compaction(self):
         pi = self.base / 'pi'
