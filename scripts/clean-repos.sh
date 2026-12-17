@@ -347,7 +347,13 @@ classify_process_snapshot() {
         if (b == "claude" || b == "codex" || b == "pi" || b == "kiro" || b == "kiro-cli" || b == "kiro-cli-chat") return b
       }
       # Pi installed as an npm package can show its script path instead of its name.
-      if (n >= 2 && a[1] ~ /(^|\/)(node|bun)$/ && a[2] ~ /\/@earendil-works\/pi-coding-agent\/dist\/bundle\/cli\.js$/) return "pi"
+      if (a[1] ~ /(^|\/)(node|bun)$/) {
+        for (i = 2; i <= n; i++) {
+          if (a[i] ~ /^-/) continue
+          if (a[i] ~ /\/@earendil-works\/pi-coding-agent\/dist\/bundle\/cli\.js$/) return "pi"
+          break
+        }
+      }
       return ""
     }
     BEGIN {

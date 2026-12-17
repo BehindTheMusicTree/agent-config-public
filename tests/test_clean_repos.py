@@ -288,6 +288,11 @@ class CleanReposTests(unittest.TestCase):
         cli = self.root / 'node_modules' / '@earendil-works' / 'pi-coding-agent' / 'dist' / 'bundle' / 'cli.js'
         self.assert_session_kept(path, 'feature/a', self.start_exec(f'node {cli}', path))
 
+    def test_keeps_worktree_of_pi_run_by_node_with_flags(self):
+        path = self.add_worktree('feature/a', merged=True)
+        cli = self.root / 'node_modules' / '@earendil-works' / 'pi-coding-agent' / 'dist' / 'bundle' / 'cli.js'
+        self.assert_session_kept(path, 'feature/a', self.start_exec(f'node --no-warnings {cli}', path))
+
     def test_keeps_worktree_of_kiro_cli_with_path_in_argv(self):
         path = self.add_worktree('feature/a', merged=True)
         self.assert_session_kept(path, 'feature/a', self.start_agent('kiro-cli', self.root, '--cd', str(path)))
