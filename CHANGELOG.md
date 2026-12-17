@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.30.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.29.0...v6.30.0) (2026-12-17)
+
+
+### Features
+
+* **sync:** manage the graphify Kiro steering file with the skill ([#320](https://github.com/BehindTheMusicTree/agent-config-public/issues/320)) ([2934602](https://github.com/BehindTheMusicTree/agent-config-public/commit/29346028d585f8788d7856328d49996b605ca6cd))
+
 ## [6.29.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.28.5...v6.29.0) (2026-12-17)
 
 
