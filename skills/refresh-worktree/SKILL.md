@@ -69,6 +69,14 @@ git branch --show-current && git status --short && git log -1 --oneline
 
 Always `-d`, never `-D`. If `-d` refuses, stop and re-run the precheck.
 
+Then index the new branch, so the session's graph matches the checkout:
+
+```bash
+"$SKILL_REPO_ROOT/scripts/graphify-fresh.sh" --ensure "$(git rev-parse --show-toplevel)"
+```
+
+It prints one `graph_status=` line and never fails the refresh; it can wait up to 300 s for a live build, then builds, so give the command a timeout above 300 s plus the build time; a build cut short leaves the graph stale until the next refresh: `ready` (the graph matches the new branch), `disabled` or `unavailable` (the repository does not use Graphify, or the CLI is missing; say nothing more), `busy` (a build outlasted the wait and continues in the background), `failed` (point to `graphify-out/refresh.log`). Do not delete `graphify-out/`.
+
 ## Step 9 — Detect how the project is served
 
 First match wins:
@@ -119,5 +127,6 @@ Use the ports actually chosen in Step 10. A server that fails to start → show 
 3. Old branch deleted; new branch created from `<base_sha>` (`<trunk>`)
 4. Working tree status
 5. Worktree directory untouched (no `git worktree remove`/`add`)
-6. Serve command(s)
-7. Live URL(s), one per line, flagging any non-default port
+6. Graph status (`graph_status=`), unless `disabled` or `unavailable`
+7. Serve command(s)
+8. Live URL(s), one per line, flagging any non-default port

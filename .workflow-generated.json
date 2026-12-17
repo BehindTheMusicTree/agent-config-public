@@ -5,7 +5,7 @@
   "commands/handoff.md": "242f2913c8088fc4afdca3a2c528709d7c821f0221c9c806a237eda8000a8698",
   "commands/new-worktree-and-serve.md": "2cfa303b46ede701c6aec77d60d4f698b3699931b5b54474892d600f41cfef75",
   "commands/new-worktree.md": "7f6a3be1a291fd718d59dc232e4374c65d0c78e6a3bc7444e64d00ae25271f68",
-  "commands/refresh-worktree.md": "c2330519b07b104d695ce2294f1c35fcd4da8d22eb1a7a77762e9204597e5c08",
+  "commands/refresh-worktree.md": "ec5655c1eed171a0407cc741dea79b496f8ffc4727e32cf292275cfd3b165ec5",
   "commands/release.md": "052b74b850a6c59edb42acc2954280f199bf6ea3b49205001755012d9259b8a4",
   "commands/review.md": "f9f5fe0baf40be321a4503cfdb190c7f134658d96a8d4b35670884e0913d0515",
   "commands/update-skill.md": "078e5221be6664110a1aab9b434ef597925cf50f66bdc3333d646f95b523fe11",
@@ -15,7 +15,7 @@
   "skills/handoff/SKILL.md": "99039e45e901b4db217c6f0f72bbfff2d93467a6726a45d0651a7b42b293b707",
   "skills/new-worktree-and-serve/SKILL.md": "3788ed55bd46ea393ff3febc5a920435ec6379511679ce99a255d393b8cdb330",
   "skills/new-worktree/SKILL.md": "4137a6ff9cb3fbca92e44211552d16769731aab0a8072129724cdde1fd35b7ba",
-  "skills/refresh-worktree/SKILL.md": "cfd6e538fe04c0c5b8d372576a0809cd53dc668e457e3f43b09921765ac86932",
+  "skills/refresh-worktree/SKILL.md": "b539b15cf4dd4b0abc0781d1c5ebd72d8dbfd33a16e7f2935d65e092ad396b15",
   "skills/release/SKILL.md": "3f24dba849f44fcea8da7df1f6ffbe0a99dde0f4a66b57afc9b32392c208d07f",
   "skills/review/SKILL.md": "97bb4af80cdaefc02577eef6d87c8f9bf9c0696de58a3a95f3d5460c1e173030",
   "skills/update-skill/SKILL.md": "cb6c0fcb8ad6200ae8d2af9017cd51af7b0f0bcbb8b9cba97c68b856d8df7262"

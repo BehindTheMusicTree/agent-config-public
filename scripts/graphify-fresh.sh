@@ -18,6 +18,57 @@ freshness_key() {
   printf '%s:%s' "$head_sha" "$(printf '%s%s' "$diff_sum" "$untracked_sum" | shasum -a 256 | cut -d' ' -f1)"
 }
 
+# The lock is a directory holding its owner's PID in "pid". The owner is alive while that PID is; a lock
+# without a PID (a run killed before writing it, or made by an older script) is alive for 10 minutes.
+lock_owner_alive() {
+  if [ -n "$2" ]; then
+    kill -0 "$2" 2>/dev/null
+  else
+    [ -z "$(find "$1" -maxdepth 0 -mmin +10 2>/dev/null)" ]
+  fi
+}
+
+# Compare and delete: moving a directory is atomic, so one reclaimer wins. $2 is the owner PID that was
+# judged dead ("" for a lock without one), read once by the caller. The moved lock is removed only if it still
+# names that owner; otherwise another owner took it in between and it goes back.
+lock_reclaim() {
+  local lock=$1 dead=$2 moved
+  moved="$lock.reclaim.$$"
+  [ -e "$moved" ] && return 0
+  mv "$lock" "$moved" 2>/dev/null || return 0
+  if [ "$(cat "$moved/pid" 2>/dev/null)" = "$dead" ] \
+    && { [ -n "$dead" ] || [ -n "$(find "$moved" -maxdepth 0 -mmin +10 2>/dev/null)" ]; }; then
+    rm -f "$moved/pid"
+    rmdir "$moved" 2>/dev/null || true
+  elif [ -e "$lock" ] || ! mv "$moved" "$lock" 2>/dev/null; then
+    rm -f "$moved/pid"
+    rmdir "$moved" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# Returns 0 when the caller holds the lock; the caller then writes its own PID to "$lock/pid".
+lock_acquire() {
+  local pid
+  mkdir "$1" 2>/dev/null && return 0
+  pid=$(cat "$1/pid" 2>/dev/null)
+  lock_owner_alive "$1" "$pid" && return 1
+  lock_reclaim "$1" "$pid"
+  mkdir "$1" 2>/dev/null
+}
+
+# Whether the graph describes the checkout behind freshness key $2.
+graph_fresh() {
+  [ -f "$1/graph.json" ] && [ "$(cat "$1/.fresh-key" 2>/dev/null)" = "$2" ]
+}
+
+# Removes the lock only while it still names the caller, so a lock taken over by another owner survives.
+lock_release() {
+  [ "$(cat "$1/pid" 2>/dev/null)" = "$2" ] || return 0
+  rm -f "$1/pid"
+  rmdir "$1" 2>/dev/null || true
+}
+
 # Read-only status for callers that must not announce a stale graph. Prints one graph_status=... line.
 graph_check() {
   local top out
@@ -33,29 +84,41 @@ graph_check() {
   fi
 }
 
-# Foreground rebuild for setup scripts: one attempt, exits with a graph_status line either way.
+# Foreground rebuild for setup scripts. Waits up to GRAPHIFY_ENSURE_WAIT seconds for a live build,
+# then exits with one graph_status line either way.
 graph_ensure() {
-  local top out key lock
+  local top out key lock deadline
   top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || { echo graph_status=unavailable; return; }
   git -C "$top" check-ignore -q graphify-out/graph.json || { echo graph_status=disabled; return; }
   command -v graphify >/dev/null 2>&1 || { echo graph_status=unavailable; return; }
   out="$top/graphify-out"
   mkdir -p "$out"
   key=$(freshness_key "$top") || { echo graph_status=failed; return; }
-  if [ -f "$out/graph.json" ] && [ "$(cat "$out/.fresh-key" 2>/dev/null)" = "$key" ]; then
+  lock="$out/.refresh.lock"
+  deadline=$(($(date +%s) + ${GRAPHIFY_ENSURE_WAIT:-300}))
+  while :; do
+    if graph_fresh "$out" "$key"; then
+      echo graph_status=ready
+      return
+    fi
+    lock_acquire "$lock" && break
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo graph_status=busy
+      return
+    fi
+    sleep 1
+  done
+  # Single-quoted traps read globals, so no path is spliced into the trap command.
+  _graphify_lock="$lock"
+  _graphify_owner=$$
+  trap 'lock_release "$_graphify_lock" "$_graphify_owner"; exit 1' INT TERM
+  trap 'lock_release "$_graphify_lock" "$_graphify_owner"' EXIT
+  printf '%s' "$$" >"$lock/pid"
+  # The previous holder may have finished between the check and the acquisition: reuse its build.
+  if graph_fresh "$out" "$key"; then
     echo graph_status=ready
     return
   fi
-  lock="$out/.refresh.lock"
-  # A lock left by a killed run is reclaimed after the hook's 10-minute rule; a live one reports busy.
-  if [ -d "$lock" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
-    rmdir "$lock" 2>/dev/null || true
-  fi
-  mkdir "$lock" 2>/dev/null || { echo graph_status=busy; return; }
-  # A single-quoted trap reads a global, so no path is spliced into the trap command.
-  _graphify_lock="$lock"
-  trap 'rmdir "$_graphify_lock" 2>/dev/null; exit 1' INT TERM
-  trap 'rmdir "$_graphify_lock" 2>/dev/null' EXIT
   rm -f "$out/.fresh-key"
   if (cd "$top" && GRAPHIFY_NO_BACKUP=1 graphify update . >"$out/refresh.log" 2>&1) \
     && [ -f "$out/graph.json" ] && [ "$(freshness_key "$top")" = "$key" ]; then
@@ -64,7 +127,7 @@ graph_ensure() {
   else
     echo graph_status=failed
   fi
-  rmdir "$lock" 2>/dev/null || true
+  lock_release "$lock" "$$"
 }
 
 case "${1:-}" in
@@ -137,12 +200,12 @@ has_graph=0
 
 if [ -n "$seed_from" ] || [ "$(cat "$out/.fresh-key" 2>/dev/null)" != "$key" ]; then
   lock="$out/.refresh.lock"
-  if [ -d "$lock" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
-    rmdir "$lock" 2>/dev/null || true
-  fi
-  if { [ -n "$seed_from" ] || [ "$(cat "$out/.failed-key" 2>/dev/null)" != "$key" ]; } && mkdir "$lock" 2>/dev/null; then
+  if { [ -n "$seed_from" ] || [ "$(cat "$out/.failed-key" 2>/dev/null)" != "$key" ]; } && lock_acquire "$lock"; then
     (
       trap '' HUP
+      # The subshell's own PID: $BASHPID needs bash 4, and macOS /bin/bash is 3.2.
+      owner=$(exec sh -c 'echo "$PPID"')
+      printf '%s' "$owner" >"$lock/pid"
       cd "$top" || exit 0
       if [ -n "$seed_from" ]; then
         for f in graph.json manifest.json GRAPH_REPORT.md .graphify_*; do
@@ -155,7 +218,7 @@ if [ -n "$seed_from" ] || [ "$(cat "$out/.fresh-key" 2>/dev/null)" != "$key" ]; 
       else
         printf '%s' "$key" >"$out/.failed-key"
       fi
-      rmdir "$lock" 2>/dev/null || true
+      lock_release "$lock" "$owner"
     ) </dev/null >/dev/null 2>&1 &
     disown 2>/dev/null || true
   fi
