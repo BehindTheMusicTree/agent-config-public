@@ -18,6 +18,17 @@ import tempfile
 
 sys.dont_write_bytecode = True
 MANIFEST = '.agent-config-external.json'
+KIRO_STEERING = 'graphify.md'
+# Always-on Kiro steering: it applies only when the graph and the CLI are both present, and never builds or installs anything.
+KIRO_STEERING_TEXT = (
+    '---\n'
+    'inclusion: always\n'
+    '---\n\n'
+    'graphify: for structure or dependency questions in this repository, when the graphify skill is available, '
+    '`graphify-out/graph.json` exists and the `graphify` command is on PATH, start from the repository root with '
+    '`graphify query`, `graphify explain` or `graphify path`, then verify call sites with `rg` or file reads. '
+    'Otherwise use `rg` and file reads. This instruction never builds the graph or installs graphify.\n'
+)
 TIMEOUT = 300
 # Pinned generator release: a different graphify version would produce different skill files.
 GRAPHIFY_VERSION = '0.9.129'
@@ -162,10 +173,29 @@ def load_manifest(skills_dir):
         files = entry.get('files') if isinstance(entry, dict) else None
         if not isinstance(files, dict) or not all(isinstance(value, str) for value in files.values()):
             raise ValueError(f'Unsupported external skill manifest entry {name}: {path}')
+        steering = entry.get('kiro_steering_sha256')
+        if steering is not None and (not isinstance(steering, str) or len(steering) != 64
+                                     or set(steering) - set('0123456789abcdef')):
+            raise ValueError(f'Unsupported Kiro steering digest in external skill manifest entry {name}: {path}')
         for relative in files:
             if PurePosixPath(relative).is_absolute() or '..' in PurePosixPath(relative).parts:
                 raise ValueError(f'Unsafe path in external skill manifest {path}: {relative}')
     return current, data
+
+
+def kiro_steering(home, recorded):
+    """Return (change, digest) for the managed Kiro steering file, given the digest recorded in the manifest."""
+    steering_dir = home / 'steering'
+    if steering_dir.is_symlink():
+        raise ValueError(f'Refusing symlinked Kiro steering directory: {steering_dir}')
+    path = steering_dir / KIRO_STEERING
+    before = snapshot(path)
+    if before is not None and before['text'] != KIRO_STEERING_TEXT and recorded != digest(before['text']):
+        raise ValueError(f'Locally modified or unmanaged Kiro steering file, move it away first: {path}')
+    change = None
+    if before is None or before['text'] != KIRO_STEERING_TEXT:
+        change = (path, before, {'text': KIRO_STEERING_TEXT, 'mode': before['mode'] if before else 0o644})
+    return change, digest(KIRO_STEERING_TEXT)
 
 
 def prepare_home(provider, agent, home, warn):
@@ -175,10 +205,14 @@ def prepare_home(provider, agent, home, warn):
     skills_dir = home / 'skills'
     manifest_path = skills_dir / MANIFEST
     manifest_before, manifest = load_manifest(skills_dir)
-    recorded = manifest['skills'].get(provider, {}).get('files', {})
+    entry = manifest['skills'].get(provider, {})
+    recorded = entry.get('files', {})
     files = generate(provider, agent, warn)
     if files is None:
         return []
+    steering_change, steering_digest = None, None
+    if provider == 'graphify' and agent == 'kiro':
+        steering_change, steering_digest = kiro_steering(home, entry.get('kiro_steering_sha256'))
     if manifest_path.name in files:
         raise ValueError(f'skill={provider}: reserved manifest name in generated files')
     changes = []
@@ -201,8 +235,13 @@ def prepare_home(provider, agent, home, warn):
             if recorded.get(relative) != digest(before['text']):
                 raise ValueError(f'Locally modified external skill file, preserved: {path}')
             changes.append((path, before, None))
+    if steering_change:
+        changes.append(steering_change)
     if new_files:
-        manifest['skills'][provider] = {'files': new_files}
+        new_entry = {'files': new_files}
+        if steering_digest:
+            new_entry['kiro_steering_sha256'] = steering_digest
+        manifest['skills'][provider] = new_entry
     else:
         manifest['skills'].pop(provider, None)
     before = manifest_before
