@@ -20,11 +20,15 @@ class AutoSyncTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         self.active = self.root / 'current-profile'
         (self.active / 'scripts').mkdir(parents=True)
-        (self.active / 'scripts/prepare-remote-release.py').write_text('# updater\n')
+        (self.active / 'scripts/prepare-remote-release.py').write_text('# updater --alert\n')
         self.profile = self.root / 'profile.json'
         self.profile.write_text('{}')
         self.state = self.root / 'state'
         self.agents = self.root / 'agents'
+        # The default is Linux, so assertions on the job arguments do not depend on the host; macOS tests opt in.
+        platform = patch.object(auto.sys, 'platform', 'linux')
+        platform.start()
+        self.addCleanup(platform.stop)
 
     def test_plist_points_to_active_profile_and_is_valid(self):
         config = auto.build_plist(self.active, self.state, 3600, '/bin:/usr/bin', self.profile)
@@ -50,6 +54,16 @@ class AutoSyncTests(unittest.TestCase):
         (self.active / 'scripts/prepare-remote-release.py').unlink()
         with self.assertRaisesRegex(ValueError, 'profile is required'):
             auto.build_plist(self.active, self.state, 3600, '/bin', None)
+
+    def test_alert_is_appended_on_macos_and_requires_a_supporting_release(self):
+        runner = self.active / 'scripts/prepare-remote-release.py'
+        runner.write_text('# updater\n')
+        with patch.object(auto.sys, 'platform', 'darwin'):
+            with self.assertRaisesRegex(ValueError, 'predates alert'):
+                auto.build_plist(self.active, self.state, 3600, '/bin:/usr/bin', self.profile)
+            runner.write_text('# updater --alert\n')
+            config = auto.build_plist(self.active, self.state, 3600, '/bin:/usr/bin', self.profile)
+        self.assertEqual(config['ProgramArguments'][-2:], ['--alert', 'macos'])
 
     def test_kiro_is_opt_in_and_requires_a_supporting_release(self):
         config = auto.build_plist(self.active, self.state, 3600, '/bin', self.profile)

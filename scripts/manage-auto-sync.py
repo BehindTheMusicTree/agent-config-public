@@ -37,6 +37,10 @@ def build_plist(active, state, interval, path, profile, kiro_home=None, pi_home=
             if flag not in runner.read_text(encoding='utf-8'):
                 raise ValueError(f'The active release predates {name} support; synchronize a newer release first')
             arguments.extend([flag, str(home.expanduser().resolve())])
+    if sys.platform == 'darwin':
+        if '--alert' not in runner.read_text(encoding='utf-8'):
+            raise ValueError('The active release predates alert support; synchronize a newer release first')
+        arguments.extend(['--alert', 'macos'])
     return {
         'Label': LABEL,
         'ProgramArguments': arguments,

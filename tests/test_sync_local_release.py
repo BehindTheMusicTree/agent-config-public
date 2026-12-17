@@ -138,10 +138,11 @@ class LocalReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sync.pi_drift_source(source, pi)
 
-    def fake_graphify(self, status=0):
+    def fake_graphify(self, status=0, version='0.9.129'):
         script = self.base / 'fake-graphify'
         script.write_text(
             '#!/bin/sh\n'
+            f'[ "$1" = "--version" ] && {{ echo "graphify {version}"; exit 0; }}\n'
             f'[ {status} -eq 0 ] || {{ echo boom >&2; exit {status}; }}\n'
             'case "$3" in\n'
             '  claude) dir=.claude/skills/graphify ;;\n'
@@ -180,6 +181,57 @@ class LocalReleaseTests(unittest.TestCase):
         changes = sync.external_skills.prepare({'kiro': self.base / 'kiro'}, warn=messages.append)
         self.assertEqual(changes, [])
         self.assertIn('skill=graphify agent=kiro', messages[0])
+
+    def test_unpinned_cli_produces_no_skill_and_is_reported(self):
+        kiro = self.base / 'kiro'
+        messages = []
+        with patch.dict(sync.external_skills.PROVIDERS['graphify'], {'command': str(self.fake_graphify(version='0.9.100'))}):
+            self.assertEqual(sync.external_skills.prepare({'kiro': kiro}, warn=messages.append), [])
+            self.assertEqual(sync.external_skills.cli_gaps({'kiro': kiro}), [
+                'graphify skill not synchronized for kiro: graphify CLI reports 0.9.100, pinned 0.9.129'])
+        self.assertIn('pinned 0.9.129; skipped', messages[0])
+        self.assertFalse((kiro / 'skills/graphify').exists())
+
+    def test_missing_cli_is_reported_for_each_agent_with_a_home(self):
+        self.assertEqual(sync.external_skills.cli_gaps({'claude': self.claude, 'kiro': None, 'pi': self.base / 'pi'}), [
+            'graphify skill not synchronized for claude, pi: graphify CLI not found'])
+        self.assertEqual(sync.external_skills.cli_gaps({'kiro': None}), [])
+
+    def test_install_cli_installs_the_pin_and_checks_it(self):
+        fake = self.fake_graphify()
+        calls = []
+        real_run = subprocess.run
+
+        def run(args, **kwargs):
+            calls.append(args)
+            if args[1:3] == ['tool', 'install']:
+                return subprocess.CompletedProcess(args, 0, '', '')
+            if args[1:3] == ['tool', 'dir']:
+                return subprocess.CompletedProcess(args, 0, f'{self.base}\n', '')
+            return real_run(args, **kwargs)
+
+        def which(name):
+            return '/usr/bin/uv' if name == 'uv' else str(fake)
+
+        with patch.dict(sync.external_skills.PROVIDERS['graphify'], {'command': 'graphify'}), \
+                patch.dict(os.environ, {'PATH': '/usr/bin:/bin'}), \
+                patch.object(sync.external_skills.shutil, 'which', side_effect=which), \
+                patch.object(sync.external_skills.subprocess, 'run', side_effect=run):
+            sync.external_skills.install_cli()
+            self.assertTrue(os.environ['PATH'].startswith(f'{self.base}{os.pathsep}'))
+        self.assertEqual(calls[0], ['/usr/bin/uv', 'tool', 'install', '--force', 'graphifyy==0.9.129'])
+
+    def test_install_cli_needs_uv(self):
+        with patch.object(sync.external_skills.shutil, 'which', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'uv is required to install graphifyy==0.9.129'):
+                sync.external_skills.install_cli()
+
+    def test_generator_disables_graphify_auto_refresh_and_home_redirects(self):
+        with patch.dict(os.environ, {'CODEX_HOME': '/real/codex'}):
+            environment = sync.external_skills.cli_environment({'HOME': '/scratch'})
+        self.assertEqual(environment['GRAPHIFY_NO_AUTO_REFRESH'], '1')
+        self.assertEqual(environment['HOME'], '/scratch')
+        self.assertNotIn('CODEX_HOME', environment)
 
     def test_pi_required_packages_without_compaction(self):
         pi = self.base / 'pi'

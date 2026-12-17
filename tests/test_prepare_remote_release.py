@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import shutil
 import sys
@@ -219,6 +221,38 @@ class RemoteReleaseTests(unittest.TestCase):
                         pass
             with remote.synchronization_lock(releases):
                 pass
+
+    def test_alert_is_sent_once_per_distinct_problem_and_restored_once(self):
+        with tempfile.TemporaryDirectory(prefix='alert-') as directory:
+            releases = Path(directory) / 'releases'
+            sent = []
+            with patch.object(remote, 'notify', side_effect=lambda message: sent.append(message) or True):
+                remote.update_alert(releases, 'failed: boom')
+                remote.update_alert(releases, 'failed: boom')
+                remote.update_alert(releases, 'failed: other')
+                remote.update_alert(releases, None)
+                remote.update_alert(releases, None)
+            self.assertEqual(sent, ['failed: boom', 'failed: other', 'Skill synchronization restored'])
+            self.assertFalse((Path(directory) / 'auto-sync-alert.json').exists())
+
+    def test_undelivered_alert_is_reported_and_not_recorded(self):
+        with tempfile.TemporaryDirectory(prefix='alert-') as directory:
+            releases = Path(directory) / 'releases'
+            stderr = io.StringIO()
+            failed = subprocess.CompletedProcess([], 1, '', 'not allowed')
+            with patch.object(remote.subprocess, 'run', return_value=failed), contextlib.redirect_stderr(stderr):
+                remote.record_outcome(releases, 'failed: boom')
+            self.assertIn('alert not delivered: not allowed', stderr.getvalue())
+            self.assertFalse((Path(directory) / 'auto-sync-alert.json').exists())
+
+    def test_notification_text_is_one_line_argument_never_script_source(self):
+        ok = subprocess.CompletedProcess([], 0, '', '')
+        with patch.object(remote.subprocess, 'run', return_value=ok) as run:
+            self.assertTrue(remote.notify('line one\n"quoted" $x ' + 'a' * 300))
+        arguments = run.call_args.args[0]
+        self.assertEqual(arguments[-1], 'agent-config')
+        self.assertEqual(arguments[-2], ('line one "quoted" $x ' + 'a' * 300)[:200])
+        self.assertNotIn('quoted', ' '.join(arguments[:-2]))
 
     def test_rejects_invalid_input_before_running_commands(self):
         with patch.object(remote.subprocess, 'run') as run:

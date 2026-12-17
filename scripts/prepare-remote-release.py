@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import importlib.util
 import inspect
 import json
@@ -138,7 +139,75 @@ def target_drift(sync, sources, kiro_home, pi_home):
             raise ValueError(f'{agent.capitalize()} skills or instructions differ from active sources')
 
 
-def synchronize_profile(profile, releases, claude_home, codex_home, adopt_from=None, kiro_home=None, pi_home=None):
+ALERT_STATE = 'auto-sync-alert.json'
+ALERT_TITLE = 'agent-config'
+
+
+def notify(message):
+    """Show a macOS notification; the text is an argv item, never interpolated into the script."""
+    text = ' '.join(message.split())[:200]
+    try:
+        result = subprocess.run(['osascript', '-e', 'on run argv', '-e',
+                                 'display notification (item 1 of argv) with title (item 2 of argv)', '-e', 'end run',
+                                 '--', text, ALERT_TITLE], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        sys.stderr.write(f'alert not delivered: {error}\n')
+        return False
+    if result.returncode != 0:
+        sys.stderr.write(f'alert not delivered: {result.stderr.strip()[-200:]}\n')
+        return False
+    return True
+
+
+def update_alert(releases, message):
+    """Alert once per distinct problem, and once more when a run succeeds after an alerted one.
+
+    message is None for a healthy run. The state lives next to active-sources.json, outside every repository.
+    """
+    state = releases.parent / ALERT_STATE
+    if state.is_symlink() or (state.exists() and not state.is_file()):
+        raise ValueError(f'Refusing unmanaged alert state: {state}')
+    stored = None
+    if state.exists():
+        data = json.loads(state.read_text())
+        if not isinstance(data, dict) or data.get('version') != 1 or not isinstance(data.get('key'), str):
+            raise ValueError(f'Invalid alert state: {state}')
+        stored = data['key']
+    if message is None:
+        if stored is not None and notify('Skill synchronization restored'):
+            state.unlink()
+        return
+    key = hashlib.sha256(message.encode('utf-8')).hexdigest()
+    if key == stored or not notify(message):
+        return
+    fd, filename = tempfile.mkstemp(prefix='.auto-sync-alert-', dir=releases.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump({'version': 1, 'key': key}, stream)
+        os.replace(filename, state)
+    finally:
+        Path(filename).unlink(missing_ok=True)
+
+
+def record_outcome(releases, message):
+    try:
+        update_alert(releases, message)
+    except (OSError, ValueError) as error:
+        sys.stderr.write(f'alert state not updated: {error}\n')
+
+
+def cli_gaps(sync, homes):
+    """Return the graphify CLI gaps; snapshots from before external skills declare none."""
+    external = getattr(sync, 'external_skills', None)
+    return external.cli_gaps(homes) if external else []
+
+
+def external_gaps(sources, homes):
+    return cli_gaps(load_snapshot_sync(sources['public'], 'external_gaps'), homes)
+
+
+def synchronize_profile(profile, releases, claude_home, codex_home, adopt_from=None, kiro_home=None, pi_home=None,
+                        install_cli=False):
     with synchronization_lock(releases):
         state = releases.parent / 'active-sources.json'
         if state.is_symlink() or (state.exists() and not state.is_file()):
@@ -159,6 +228,11 @@ def synchronize_profile(profile, releases, claude_home, codex_home, adopt_from=N
                 pass
         sources = prepare_profile(profile, releases / 'sources')
         sync = load_snapshot_sync(sources['public'], 'sync_profile')
+        if install_cli:
+            if not hasattr(sync, 'external_skills'):
+                raise ValueError('The release predates graphify CLI installation; synchronize a newer release first')
+            if sync.external_skills.cli_gaps({'claude': claude_home, 'codex': codex_home, 'kiro': kiro_home, 'pi': pi_home}):
+                sync.external_skills.install_cli()
         # Snapshots from before the reload signal cannot notify open Pi sessions, so they publish nothing.
         notifies = hasattr(sync, 'publish_pi_reload')
         pi_drift_before = sync.pi_drift(sources, pi_home) if pi_home and notifies else []
@@ -212,6 +286,9 @@ def check_profile(profile, releases, claude_home, codex_home, kiro_home=None, pi
     if links or changes:
         raise ValueError('Skills, instructions, global Git ignores, the compaction settings, the Codex permissions or the Codex hooks differ from active sources')
     target_drift(sync, sources, kiro_home, pi_home)
+    gaps = cli_gaps(sync, {'claude': claude_home, 'codex': codex_home, 'kiro': kiro_home, 'pi': pi_home})
+    if gaps:
+        raise ValueError('; '.join(gaps))
     return sources
 
 
@@ -227,23 +304,40 @@ def main():
     parser.add_argument('--pi-home', type=Path, default=Path(os.environ.get('PI_CODING_AGENT_DIR', Path.home() / '.pi/agent')), help='Pi home for skills, AGENTS.md and extensions')
     parser.add_argument('--adopt-from', type=Path, default=ROOT if (ROOT / '.git').exists() else None)
     parser.add_argument('--releases', type=Path, default=Path.home() / '.local/share/agent-config/releases')
+    parser.add_argument('--alert', choices=('none', 'macos'), default='none', help='with --sync-local or --check: notify failures, incomplete skill synchronization and the recovery through macOS notifications')
+    parser.add_argument('--install-missing-cli', action='store_true', help='interactive only, with --sync-local: install the pinned graphify CLI with uv when it is missing or not pinned')
     args = parser.parse_args()
+    if args.alert == 'macos' and sys.platform != 'darwin':
+        parser.error('--alert macos requires macOS')
+    if args.alert == 'macos' and not (args.check or args.sync_local):
+        parser.error('--alert macos requires --sync-local or --check')
+    if args.install_missing_cli and not (args.sync_local and sys.stdin.isatty()):
+        parser.error('--install-missing-cli requires --sync-local in an interactive terminal')
+    releases = args.releases.expanduser().resolve()
+    claude_home = args.claude_home.expanduser().resolve()
+    codex_home = args.codex_home.expanduser().resolve()
+    kiro_home = args.kiro_home.expanduser().resolve() if args.kiro_home else None
+    pi_home = args.pi_home.expanduser().resolve() if args.pi_home else None
+    homes = {'claude': claude_home, 'codex': codex_home, 'kiro': kiro_home, 'pi': pi_home}
+    incomplete = []
     try:
-        releases = args.releases.expanduser().resolve()
-        kiro_home = args.kiro_home.expanduser().resolve() if args.kiro_home else None
-        pi_home = args.pi_home.expanduser().resolve() if args.pi_home else None
         profile = json.loads(args.profile.expanduser().read_text())
         if args.check:
-            path = check_profile(profile, releases, args.claude_home.expanduser().resolve(),
-                                 args.codex_home.expanduser().resolve(), kiro_home, pi_home)
+            path = check_profile(profile, releases, claude_home, codex_home, kiro_home, pi_home)
         elif args.sync_local:
-            path = synchronize_profile(profile, releases, args.claude_home.expanduser().resolve(),
-                                       args.codex_home.expanduser().resolve(), args.adopt_from, kiro_home, pi_home)
+            path = synchronize_profile(profile, releases, claude_home, codex_home, args.adopt_from, kiro_home, pi_home,
+                                       install_cli=args.install_missing_cli)
+            if args.alert == 'macos':
+                incomplete = external_gaps(path, homes)
         else:
             path = prepare_profile(profile, releases / 'sources')
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         sys.stderr.write(f'Failed to prepare published release: {error}\n')
+        if args.alert == 'macos':
+            record_outcome(releases, f'Skill synchronization failed: {error}')
         return 1
+    if args.alert == 'macos':
+        record_outcome(releases, f'Skill synchronization incomplete: {"; ".join(incomplete)}' if incomplete else None)
     sys.stdout.write(f'{path}\n')
     return 0
 
