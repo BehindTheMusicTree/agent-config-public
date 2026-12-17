@@ -282,8 +282,8 @@ def main():
     parser.add_argument('--releases', type=Path, default=Path.home() / '.local/share/agent-config/releases')
     parser.add_argument('--claude-home', type=Path, default=Path(os.environ.get('CLAUDE_CONFIG_DIR', Path.home() / '.claude')))
     parser.add_argument('--codex-home', type=Path, default=Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')))
-    parser.add_argument('--kiro-home', type=Path, help='also install Kiro skills and steering files there')
-    parser.add_argument('--pi-home', type=Path, help='also install Pi skills and AGENTS.md there')
+    parser.add_argument('--kiro-home', type=Path, default=Path.home() / '.kiro', help='Kiro home for skills and steering files')
+    parser.add_argument('--pi-home', type=Path, default=Path(os.environ.get('PI_CODING_AGENT_DIR', Path.home() / '.pi/agent')), help='Pi home for skills, AGENTS.md and extensions')
     parser.add_argument('--adopt-from', type=Path)
     args = parser.parse_args()
     try:
