@@ -4,7 +4,8 @@
 A skill is declared here, never discovered in an agent home. Its files are produced by running the CLI in a throwaway
 HOME, so the global home of the user is never written by the generator. The installed files are tracked in
 <home>/skills/.agent-config-external.json with their digests: a file that differs from its recorded digest, or that
-was never recorded, is kept and reported as a conflict instead of being overwritten.
+was never recorded, is kept and reported as a conflict instead of being overwritten. A CLI that is missing or does not
+report the pinned version produces no skill; the gap is reported, and nothing is installed or removed for it.
 """
 import hashlib
 import json
@@ -18,10 +19,14 @@ import tempfile
 sys.dont_write_bytecode = True
 MANIFEST = '.agent-config-external.json'
 TIMEOUT = 300
+# Pinned generator release: a different graphify version would produce different skill files.
+GRAPHIFY_VERSION = '0.9.129'
 # Agent name -> (graphify platform, skill directory relative to the generator's HOME).
 PROVIDERS = {
     'graphify': {
         'command': 'graphify',
+        'package': 'graphifyy',
+        'version': GRAPHIFY_VERSION,
         'skill': 'graphify',
         'agents': {
             'claude': ('claude', '.claude/skills/graphify'),
@@ -49,20 +54,82 @@ def snapshot(path):
     return {'text': path.read_text(encoding='utf-8'), 'mode': path.stat().st_mode & 0o777}
 
 
-def generate(provider, agent, warn):
-    """Return {relative path: text} for one provider and agent, or None when the CLI is not installed."""
+def cli_environment(extra=None):
+    """Environment for the CLI: agent-home variables are removed and its own skill refresh is disabled."""
+    environment = {key: value for key, value in os.environ.items() if key not in HOME_VARIABLES}
+    environment['GRAPHIFY_NO_AUTO_REFRESH'] = '1'
+    environment.update(extra or {})
+    return environment
+
+
+def cli_version(executable):
+    """Return the version the CLI reports (its last word, e.g. 0.9.129), or None when it reports none."""
+    try:
+        result = subprocess.run([executable, '--version'], env=cli_environment(), capture_output=True, text=True,
+                                timeout=TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    words = result.stdout.split()
+    return words[-1] if result.returncode == 0 and words else None
+
+
+def cli_problem(provider):
+    """Return why the provider's CLI cannot produce the pinned skill, or None when it can."""
     spec = PROVIDERS[provider]
     executable = shutil.which(spec['command'])
     if executable is None:
-        warn(f'Warning: skill={provider} agent={agent}: {spec["command"]} not found; skipped')
+        return f'{provider} CLI not found'
+    version = cli_version(executable)
+    if version != spec['version']:
+        return f'{provider} CLI reports {version or "no version"}, pinned {spec["version"]}'
+    return None
+
+
+def cli_gaps(homes):
+    """Describe each provider whose CLI is missing or not pinned, for the agents that have a home."""
+    gaps = []
+    for provider, spec in PROVIDERS.items():
+        agents = [agent for agent in spec['agents'] if homes.get(agent)]
+        problem = cli_problem(provider) if agents else None
+        if problem:
+            gaps.append(f'{provider} skill not synchronized for {", ".join(agents)}: {problem}')
+    return gaps
+
+
+def install_cli(provider='graphify'):
+    """Install the pinned CLI with uv. Only an interactive synchronization may call this, never a scheduled one."""
+    spec = PROVIDERS[provider]
+    requirement = f'{spec["package"]}=={spec["version"]}'
+    uv = shutil.which('uv')
+    if uv is None:
+        raise ValueError(f'uv is required to install {requirement}')
+    result = subprocess.run([uv, 'tool', 'install', '--force', requirement], capture_output=True, text=True,
+                            timeout=TIMEOUT)
+    if result.returncode != 0:
+        raise ValueError(f'uv tool install {requirement} exited {result.returncode}: {result.stderr.strip()[-300:]}')
+    # uv places the executable in its bin directory, which this process may not have on PATH yet.
+    bin_dir = subprocess.run([uv, 'tool', 'dir', '--bin'], capture_output=True, text=True, timeout=TIMEOUT,
+                             check=True).stdout.strip()
+    os.environ['PATH'] = os.pathsep.join(part for part in (bin_dir, os.environ.get('PATH', '')) if part)
+    problem = cli_problem(provider)
+    if problem:
+        raise ValueError(f'Installed {requirement} still fails: {problem}')
+
+
+def generate(provider, agent, warn):
+    """Return {relative path: text} for one provider and agent, or None when the CLI cannot produce the pinned skill."""
+    spec = PROVIDERS[provider]
+    problem = cli_problem(provider)
+    if problem:
+        warn(f'Warning: skill={provider} agent={agent}: {problem}; skipped')
         return None
+    executable = shutil.which(spec['command'])
     platform, skill_dir = spec['agents'][agent]
     with tempfile.TemporaryDirectory(prefix='agent-config-skill-') as scratch:
         scratch_path = Path(scratch)
         home = scratch_path / 'home'
         home.mkdir()
-        environment = {key: value for key, value in os.environ.items() if key not in HOME_VARIABLES}
-        environment.update({'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config')})
+        environment = cli_environment({'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config')})
         try:
             result = subprocess.run([executable, 'install', '--platform', platform], cwd=scratch_path, env=environment,
                                     capture_output=True, text=True, timeout=TIMEOUT)
@@ -151,7 +218,7 @@ def prepare(homes, warn=None):
     """Return (path, before, after) snapshots for every declared provider and agent home.
 
     homes maps an agent name (claude, codex, kiro, pi) to its home directory, or None when that agent is not synchronized.
-    A missing CLI is reported through warn and skipped; any other failure raises.
+    A missing or unpinned CLI is reported through warn and skipped; any other failure raises.
     """
     warn = warn or (lambda message: print(message, file=sys.stderr))
     changes = []

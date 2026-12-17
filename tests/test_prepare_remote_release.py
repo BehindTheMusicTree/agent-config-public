@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import shutil
 import sys
@@ -150,6 +152,17 @@ class RemoteReleaseTests(unittest.TestCase):
                 fake.synchronize_sources = lambda *args, kiro_home=None: calls.append(kiro_home)
                 remote.synchronize_profile({}, releases, root / 'claude', root / 'codex', kiro_home=root / 'kiro')
                 self.assertEqual(calls, [root / 'kiro'])
+                # A missing CLI fails the check, but a scheduled run keeps its fast path; only --install-missing-cli reinstalls.
+                installs = []
+                fake.external_skills = SimpleNamespace(cli_gaps=lambda homes: ['graphify CLI is missing'],
+                                                       install_cli=lambda: installs.append(1))
+                with self.assertRaisesRegex(ValueError, 'graphify CLI is missing'):
+                    remote.check_profile({}, releases, root / 'claude', root / 'codex')
+                with patch.object(fake, 'synchronize_sources', side_effect=AssertionError('unnecessary reinstall')):
+                    self.assertEqual(remote.synchronize_profile({}, releases, root / 'claude', root / 'codex'), sources)
+                self.assertEqual(installs, [])
+                remote.synchronize_profile({}, releases, root / 'claude', root / 'codex', install_cli=True)
+                self.assertEqual(installs, [1])
 
     def test_installer_is_loaded_from_the_snapshot_not_the_checkout(self):
         with tempfile.TemporaryDirectory(prefix='snapshot-test-') as directory:
@@ -219,6 +232,38 @@ class RemoteReleaseTests(unittest.TestCase):
                         pass
             with remote.synchronization_lock(releases):
                 pass
+
+    def test_alert_is_sent_once_per_distinct_problem_and_restored_once(self):
+        with tempfile.TemporaryDirectory(prefix='alert-') as directory:
+            releases = Path(directory) / 'releases'
+            sent = []
+            with patch.object(remote, 'notify', side_effect=lambda message: sent.append(message) or True):
+                remote.update_alert(releases, 'failed: boom')
+                remote.update_alert(releases, 'failed: boom')
+                remote.update_alert(releases, 'failed: other')
+                remote.update_alert(releases, None)
+                remote.update_alert(releases, None)
+            self.assertEqual(sent, ['failed: boom', 'failed: other', 'Skill synchronization restored'])
+            self.assertFalse((Path(directory) / 'auto-sync-alert.json').exists())
+
+    def test_undelivered_alert_is_reported_and_not_recorded(self):
+        with tempfile.TemporaryDirectory(prefix='alert-') as directory:
+            releases = Path(directory) / 'releases'
+            stderr = io.StringIO()
+            failed = subprocess.CompletedProcess([], 1, '', 'not allowed')
+            with patch.object(remote.subprocess, 'run', return_value=failed), contextlib.redirect_stderr(stderr):
+                remote.record_outcome(releases, 'failed: boom')
+            self.assertIn('alert not delivered: not allowed', stderr.getvalue())
+            self.assertFalse((Path(directory) / 'auto-sync-alert.json').exists())
+
+    def test_notification_text_is_one_line_argument_never_script_source(self):
+        ok = subprocess.CompletedProcess([], 0, '', '')
+        with patch.object(remote.subprocess, 'run', return_value=ok) as run:
+            self.assertTrue(remote.notify('line one\n"quoted" $x ' + 'a' * 300))
+        arguments = run.call_args.args[0]
+        self.assertEqual(arguments[-1], 'agent-config')
+        self.assertEqual(arguments[-2], ('line one "quoted" $x ' + 'a' * 300)[:200])
+        self.assertNotIn('quoted', ' '.join(arguments[:-2]))
 
     def test_rejects_invalid_input_before_running_commands(self):
         with patch.object(remote.subprocess, 'run') as run:
