@@ -222,8 +222,9 @@ def synchronize_profile(profile, releases, claude_home, codex_home, adopt_from=N
                 and active.resolve().parent != (releases / 'sources/public').resolve()):
             raise ValueError(f'Refusing unmanaged active profile link: {active}')
         if state.exists() and active.is_symlink():
+            # A scheduled run never installs the CLI, so a CLI gap must not force a full re-synchronization on every run.
             try:
-                return check_profile(profile, releases, claude_home, codex_home, kiro_home, pi_home)
+                return check_profile(profile, releases, claude_home, codex_home, kiro_home, pi_home, require_cli=install_cli)
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
                 pass
         sources = prepare_profile(profile, releases / 'sources')
@@ -257,7 +258,7 @@ def synchronize_profile(profile, releases, claude_home, codex_home, adopt_from=N
         return sources
 
 
-def check_profile(profile, releases, claude_home, codex_home, kiro_home=None, pi_home=None):
+def check_profile(profile, releases, claude_home, codex_home, kiro_home=None, pi_home=None, require_cli=True):
     state_path = releases.parent / 'active-sources.json'
     if state_path.is_symlink():
         raise ValueError(f'Refusing symlinked profile state: {state_path}')
@@ -286,9 +287,10 @@ def check_profile(profile, releases, claude_home, codex_home, kiro_home=None, pi
     if links or changes:
         raise ValueError('Skills, instructions, global Git ignores, the compaction settings, the Codex permissions or the Codex hooks differ from active sources')
     target_drift(sync, sources, kiro_home, pi_home)
-    gaps = cli_gaps(sync, {'claude': claude_home, 'codex': codex_home, 'kiro': kiro_home, 'pi': pi_home})
-    if gaps:
-        raise ValueError('; '.join(gaps))
+    if require_cli:
+        gaps = cli_gaps(sync, {'claude': claude_home, 'codex': codex_home, 'kiro': kiro_home, 'pi': pi_home})
+        if gaps:
+            raise ValueError('; '.join(gaps))
     return sources
 
 

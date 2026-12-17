@@ -152,6 +152,17 @@ class RemoteReleaseTests(unittest.TestCase):
                 fake.synchronize_sources = lambda *args, kiro_home=None: calls.append(kiro_home)
                 remote.synchronize_profile({}, releases, root / 'claude', root / 'codex', kiro_home=root / 'kiro')
                 self.assertEqual(calls, [root / 'kiro'])
+                # A missing CLI fails the check, but a scheduled run keeps its fast path; only --install-missing-cli reinstalls.
+                installs = []
+                fake.external_skills = SimpleNamespace(cli_gaps=lambda homes: ['graphify CLI is missing'],
+                                                       install_cli=lambda: installs.append(1))
+                with self.assertRaisesRegex(ValueError, 'graphify CLI is missing'):
+                    remote.check_profile({}, releases, root / 'claude', root / 'codex')
+                with patch.object(fake, 'synchronize_sources', side_effect=AssertionError('unnecessary reinstall')):
+                    self.assertEqual(remote.synchronize_profile({}, releases, root / 'claude', root / 'codex'), sources)
+                self.assertEqual(installs, [])
+                remote.synchronize_profile({}, releases, root / 'claude', root / 'codex', install_cli=True)
+                self.assertEqual(installs, [1])
 
     def test_installer_is_loaded_from_the_snapshot_not_the_checkout(self):
         with tempfile.TemporaryDirectory(prefix='snapshot-test-') as directory:
