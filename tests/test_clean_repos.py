@@ -29,6 +29,32 @@ exit 0
 """
 
 
+# Keeps the `ps -axo` rows of this test run: its own processes, their ancestors and
+# anything whose command mentions its temporary directory. Other sessions on the host
+# (agents, sibling test runs) are dropped so their churn cannot change the fixture.
+PS_FILTER_AWK = """
+{
+  n++; line[n] = $0; pid[n] = $1; parent[$1] = $2
+  if (index($0, base) > 0) seed[$1] = 1
+}
+function under(p,    hops) {
+  for (hops = 0; (p in parent) && hops <= n; hops++) {
+    if (p in seed) return 1
+    p = parent[p]
+  }
+  return 0
+}
+END {
+  seed[fixture] = 1
+  for (i = 1; i <= n; i++) {
+    if (!under(pid[i])) continue
+    for (p = pid[i]; (p in parent) && !(p in keep); p = parent[p]) keep[p] = 1
+  }
+  for (i = 1; i <= n; i++) if (pid[i] in keep) print line[i]
+}
+"""
+
+
 def bash_major():
     bash = shutil.which('bash')
     if not bash:
@@ -67,6 +93,9 @@ class CleanReposTests(unittest.TestCase):
         gh = self.bin / 'gh'
         gh.write_text(FAKE_GH)
         gh.chmod(0o755)
+        self.real_ps = shutil.which('ps')
+        self.assertIsNotNone(self.real_ps)
+        self.write_hermetic_ps(base)
         git(base, 'init', '-q', '--bare', '-b', 'main', str(self.origin))
         git(base, 'clone', '-q', str(self.origin), str(self.repo))
         git(self.repo, 'checkout', '-q', '-b', 'main')
@@ -80,6 +109,32 @@ class CleanReposTests(unittest.TestCase):
         git(self.repo, 'push', '-q', '-u', 'origin', 'main')
         self.procs = []
         self.addCleanup(self.stop_processes)
+
+    def write_hermetic_ps(self, base):
+        awk_file = self.bin / 'ps-filter.awk'
+        awk_file.write_text(PS_FILTER_AWK)
+        shim = self.bin / 'ps'
+        shim.write_text(
+            f'#!/usr/bin/env bash\n'
+            f'if [[ "$*" != *"-axo"* ]]; then exec "{self.real_ps}" "$@"; fi\n'
+            f'set -o pipefail\n'
+            f'"{self.real_ps}" "$@" | awk -v fixture={os.getpid()} -v base="{base}" -f "{awk_file}"\n'
+        )
+        shim.chmod(0o755)
+
+    def wait_until(self, predicate, what, timeout=10):
+        deadline = time.monotonic() + timeout
+        while not predicate():
+            if time.monotonic() > deadline:
+                self.fail(f'timed out waiting for {what}')
+            time.sleep(0.05)
+
+    def ps_command(self, pid):
+        return subprocess.run([self.real_ps, '-o', 'command=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+
+    def has_child(self, pid):
+        rows = subprocess.run([self.real_ps, '-axo', 'pid=,ppid='], capture_output=True, text=True).stdout.split()
+        return str(pid) in rows[1::2]
 
     def stop_processes(self):
         for proc in self.procs:
@@ -205,7 +260,7 @@ class CleanReposTests(unittest.TestCase):
             ['bash', '-c', 'sleep 300; true', 'worktree-process', str(path)],
             start_new_session=True)
         self.procs.append(proc)
-        time.sleep(0.3)
+        self.wait_until(lambda: 'worktree-process' in self.ps_command(proc.pid), 'worktree-process argv')
         return proc
 
     def test_kills_only_processes_of_the_exact_worktree(self):
@@ -232,9 +287,13 @@ class CleanReposTests(unittest.TestCase):
         return stub
 
     def start_agent(self, name, cwd, *args):
-        proc = subprocess.Popen([str(self.agent_stub(name)), *args], cwd=cwd, start_new_session=True)
+        stub = self.agent_stub(name)
+        proc = subprocess.Popen([str(stub), *args], cwd=cwd, start_new_session=True)
         self.procs.append(proc)
-        time.sleep(0.3)
+        # The shebang runs `env bash <stub>`; wait until env has exec'd bash.
+        self.wait_until(lambda: self.ps_command(proc.pid).startswith(f'bash {stub}'), f'{name} stub argv')
+        if '--run' in args:
+            self.wait_until(lambda: self.has_child(proc.pid), f'child of {name} stub')
         return proc
 
     def assert_session_kept(self, path, branch, proc):
@@ -269,7 +328,8 @@ class CleanReposTests(unittest.TestCase):
         # exec -a sets the argv that ps reports, e.g. `node <cli.js>`, without needing that runtime installed.
         proc = subprocess.Popen(['bash', '-c', f'exec -a "{argv}" sleep 300', 'agent'], cwd=cwd, start_new_session=True)
         self.procs.append(proc)
-        time.sleep(0.3)
+        # exec -a keeps the trailing `300` of `sleep 300` as an argument.
+        self.wait_until(lambda: self.ps_command(proc.pid) == f'{argv} 300', f'exec of {argv!r}')
         return proc
 
     def assert_leftover_killed(self, path, proc):
