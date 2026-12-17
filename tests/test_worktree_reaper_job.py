@@ -28,8 +28,9 @@ class WorktreeReaperJobTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         self.active = self.root / 'current'
         (self.active / 'scripts').mkdir(parents=True)
+        # The macOS sync job passes --alert, so the active runner must advertise it.
         for script in ('worktree-sweep.sh', 'prepare-remote-release.py'):
-            (self.active / 'scripts' / script).write_text('# script\n')
+            (self.active / 'scripts' / script).write_text('# script --alert\n')
         self.state = self.root / 'state'
         self.agents = self.root / 'agents'
         self.git_root = self.root / 'git'
