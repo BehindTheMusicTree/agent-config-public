@@ -38,6 +38,15 @@ class PlanStepsCarriedPastMergeTests(unittest.TestCase):
                 self.assertIn('propose a follow-up issue, created only with approval', push)
                 self.assertIn('gh pr edit --body-file', push)
 
+    def test_created_follow_up_gets_the_type_the_issue_rule_prescribes_and_is_read_back(self):
+        for adapter in CREATE_PR_ADAPTERS:
+            with self.subTest(adapter=adapter):
+                text = (ROOT / adapter).read_text()
+                push = section(text, '## Step 10 — Push and open', '## Step 11 — Auto-merge')
+                self.assertIn('gh issue create --type', push)
+                self.assertIn('the type the issue rule prescribes', push)
+                self.assertIn('Read it back and confirm its type', push)
+
     def test_auto_merge_waits_for_carried_plan_steps_and_output_reports_them(self):
         for adapter in CREATE_PR_ADAPTERS:
             with self.subTest(adapter=adapter):
