@@ -364,8 +364,6 @@ function launchLine(launch: Omit<Launch, "line">): string {
   return parts.join(" ");
 }
 
-// Pi persists a session only once it holds a message, so the target file is written here, in the header and
-// entry format Pi itself writes. Pi's SessionManager.open reads it like any other session.
 // The root of the linked worktree that cwd sits in, or null for a main checkout or a path outside git. A submodule's
 // .git file is not a worktree, so the walk goes on to its superproject.
 export function worktreeRoot(cwd: string): string | null {
@@ -396,6 +394,8 @@ export function holdSessionRoot(cwd: string): void {
   if (previous) closeSync(previous.fd);
 }
 
+// Pi persists a session only once it holds a message, so the target file is written here, in the header and
+// entry format Pi itself writes. Pi's SessionManager.open reads it like any other session.
 export function createTargetSession(ctx: ExtensionCommandContext, target: Target): string {
   if (!isDirectory(target.dir)) throw new Error(`resume directory is not a directory: ${target.dir}`);
   const sessionDir = ctx.sessionManager.getSessionDir();
