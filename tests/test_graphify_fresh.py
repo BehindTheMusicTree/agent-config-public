@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -391,7 +392,7 @@ class GraphStatusTests(unittest.TestCase):
 
     def status(self, mode, path=None):
         result = subprocess.run([str(SCRIPT), mode, str(path or self.repo)], text=True,
-                                capture_output=True, env=self.env)
+                                capture_output=True, env=self.env, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.strip()
 
@@ -485,27 +486,161 @@ class GraphStatusTests(unittest.TestCase):
         self.assertEqual(self.calls_made(), [])
         self.assertFalse(self.lock().exists())
 
-    def test_reclaim_restores_a_lock_taken_over_during_the_move(self):
+    def test_ensure_builds_nothing_when_its_lock_is_removed_before_publication(self):
+        # A stalled acquirer's lock is reclaimed before it writes its PID: it must not build under a lock it lost.
+        racer = Path(self.temp.name).resolve() / 'racepublish'
+        racer.mkdir()
+        (racer / 'mkdir').write_text(
+            '#!/bin/sh\n'
+            'case "$1" in *.refresh.lock) /bin/mkdir "$1" && rm -rf "$1"; exit $? ;; esac\n'
+            'exec /bin/mkdir "$@"\n')
+        (racer / 'mkdir').chmod(0o755)
+        self.env['PATH'] = f'{racer}:{self.env["PATH"]}'
+        self.env['GRAPHIFY_ENSURE_WAIT'] = '0'
+        self.assertEqual(self.status('--ensure'), 'graph_status=busy')
+        self.assertEqual(self.calls_made(), [])
+
+    def stale_pid_recovers(self, pid):
+        self.lock().mkdir(parents=True)
+        (self.lock() / 'pid').write_text(pid)
+        self.env['GRAPHIFY_ENSURE_WAIT'] = '0'
+        self.assertEqual(self.status('--ensure'), 'graph_status=busy')
+        old = time.time() - 15 * 60
+        os.utime(self.lock(), (old, old))
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        self.assertEqual(self.calls_made(), ['update .'])
+
+    def test_ensure_recovers_a_stale_lock_whose_pid_overflows_os_kill(self):
+        self.stale_pid_recovers('9999999999')
+
+    def test_ensure_recovers_a_stale_lock_whose_pid_exceeds_the_int_digit_limit(self):
+        self.stale_pid_recovers('9' * 5000)
+
+    def test_ensure_recovers_a_stale_lock_whose_pid_file_is_not_text(self):
+        # Bytes that are not UTF-8 or a NUL must not stop the reclaim from matching the shell's read of the PID.
+        for content in (b'\xff\n', b'\x00'):
+            with self.subTest(content=content):
+                self.setUp()
+                self.lock().mkdir(parents=True)
+                (self.lock() / 'pid').write_bytes(content)
+                self.env['GRAPHIFY_ENSURE_WAIT'] = '0'
+                self.assertEqual(self.status('--ensure'), 'graph_status=busy')
+                old = time.time() - 15 * 60
+                os.utime(self.lock(), (old, old))
+                self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+                self.assertEqual(self.calls_made(), ['update .'])
+
+    def test_ensure_recovers_a_stale_lock_whose_pid_is_zero_or_negative(self):
+        # kill -0 0 and kill -0 -1 signal a process group or every process: these PIDs are judged by age.
+        for pid in ('0', '000', '-1'):
+            with self.subTest(pid=pid):
+                self.setUp()
+                self.stale_pid_recovers(pid)
+
+    def test_orphaned_build_keeps_the_lock_until_it_exits(self):
+        # The ensure shell dies while its graphify build runs: another caller must not start a second build.
+        started, release = (Path(self.temp.name).resolve() / n for n in ('started', 'release'))
+        (self.bin / 'graphify').write_text(
+            '#!/bin/bash\n'
+            f'echo "$*" >> "{self.calls}"\n'
+            'if [ "$1" = update ]; then\n'
+            f'  touch "{started}"\n'
+            f'  for i in $(seq 1 100); do [ -e "{release}" ] && break; sleep 0.1; done\n'
+            '  mkdir -p graphify-out; echo "{}" > graphify-out/graph.json\n'
+            'fi\n')
+        owner = subprocess.Popen([str(SCRIPT), '--ensure', str(self.repo)], env=self.env,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(owner.wait)
+        self.addCleanup(lambda: release.touch())
+        for _ in range(100):
+            if started.exists():
+                break
+            time.sleep(0.05)
+        self.assertTrue(started.exists())
+        owner.kill()
+        owner.wait()
+        self.env['GRAPHIFY_ENSURE_WAIT'] = '0'
+        self.assertEqual(self.status('--ensure'), 'graph_status=busy')
+        self.assertEqual(self.calls_made(), ['update .'])
+        release.touch()
+        for _ in range(100):
+            if (self.repo / 'graphify-out/graph.json').exists():
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        self.assertEqual(self.calls_made(), ['update .', 'update .'])
+
+    def hold_guard(self):
+        # Holds the reclaim guard until the returned process's stdin is closed.
+        (self.repo / 'graphify-out').mkdir(exist_ok=True)
+        holder = subprocess.Popen(
+            [sys.executable, '-c', 'import fcntl, os, sys\n'
+             'fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o644)\n'
+             'fcntl.flock(fd, fcntl.LOCK_EX)\nprint("held", flush=True)\nsys.stdin.read()\n',
+             str(self.repo / 'graphify-out' / '.refresh.reclaim.guard')],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), 'held')
+        return holder
+
+    def test_ensure_gives_up_publishing_when_the_guard_stays_busy(self):
+        holder = self.hold_guard()
+        self.env['GRAPHIFY_ENSURE_WAIT'] = '0'
+        self.assertEqual(self.status('--ensure'), 'graph_status=busy')
+        self.assertFalse((self.lock() / 'pid').exists())
+        self.assertEqual(self.calls_made(), [])
+        holder.stdin.close()
+        holder.wait()
+        old = time.time() - 15 * 60
+        os.utime(self.lock(), (old, old))
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        self.assertEqual(self.calls_made(), ['update .'])
+
+    def test_reclaim_never_moves_a_lock_taken_over_after_the_dead_pid_read(self):
+        # Another owner takes the lock after the reclaimer read the dead PID. The live lock must stay in place:
+        # moving it aside opens a window in which a third process can acquire the lock.
         dead = subprocess.Popen(['true'])
         dead.wait()
         live = subprocess.Popen(['sleep', '60'])
         self.addCleanup(live.wait)
         self.addCleanup(live.kill)
-        # Another owner takes the lock between the dead-PID check and the move, once.
-        racer = Path(self.temp.name).resolve() / 'racemv'
+        racer = Path(self.temp.name).resolve() / 'racereclaim'
         racer.mkdir()
         mark = racer / 'done'
+        moves = racer / 'moves.log'
+        (racer / 'cat').write_text(
+            '#!/bin/sh\n'
+            f'case "$1" in */.refresh.lock/pid) if [ ! -e "{mark}" ]; then touch "{mark}"; /bin/cat "$1"; echo {live.pid} > "$1"; exit 0; fi ;; esac\n'
+            'exec /bin/cat "$@"\n')
         (racer / 'mv').write_text(
             '#!/bin/sh\n'
-            f'case "$1" in *.refresh.lock) if [ ! -e "{mark}" ]; then touch "{mark}"; echo {live.pid} > "$1/pid"; fi ;; esac\n'
+            f'case "$1" in *.refresh.lock) echo "$1" >> "{moves}" ;; esac\n'
             'exec /bin/mv "$@"\n')
-        (racer / 'mv').chmod(0o755)
+        for shim in ('cat', 'mv'):
+            (racer / shim).chmod(0o755)
         self.lock().mkdir(parents=True)
         (self.lock() / 'pid').write_text(str(dead.pid))
         self.env['PATH'] = f'{racer}:{self.env["PATH"]}'
-        self.env['GRAPHIFY_ENSURE_WAIT'] = '1'
+        self.env['GRAPHIFY_ENSURE_WAIT'] = '0'
         self.assertEqual(self.status('--ensure'), 'graph_status=busy')
         self.assertEqual((self.lock() / 'pid').read_text().strip(), str(live.pid))
+        self.assertFalse(moves.exists())
+        self.assertEqual(self.calls_made(), [])
+
+    def test_reclaim_defers_to_a_reclaimer_holding_the_guard(self):
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        self.lock().mkdir(parents=True)
+        (self.lock() / 'pid').write_text(str(dead.pid))
+        holder = self.hold_guard()
+        self.env['GRAPHIFY_ENSURE_WAIT'] = '0'
+        self.assertEqual(self.status('--ensure'), 'graph_status=busy')
+        self.assertEqual((self.lock() / 'pid').read_text().strip(), str(dead.pid))
+        holder.stdin.close()
+        holder.wait()
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        self.assertEqual(self.calls_made(), ['update .'])
 
     def test_unavailable_without_graphify_cli(self):
         self.env['PATH'] = '/usr/bin:/bin'

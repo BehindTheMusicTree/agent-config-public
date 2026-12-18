@@ -20,34 +20,121 @@ freshness_key() {
 
 # The lock is a directory holding its owner's PID in "pid". The owner is alive while that PID is; a lock
 # without a PID (a run killed before writing it, or made by an older script) is alive for 10 minutes.
+# Only a canonical PID below 2**31 reaches kill: kill -0 0 and kill -0 -1 signal a process group or every process,
+# so other values are judged by the lock's age, as the reclaim parser does.
 lock_owner_alive() {
-  if [ -n "$2" ]; then
-    kill -0 "$2" 2>/dev/null
-  else
-    [ -z "$(find "$1" -maxdepth 0 -mmin +10 2>/dev/null)" ]
-  fi
+  case $2 in
+    ''|0*|*[!0-9]*) ;;
+    *) if [ "${#2}" -le 10 ] && [ "$2" -lt 2147483648 ]; then kill -0 "$2" 2>/dev/null; return; fi ;;
+  esac
+  [ -z "$(find "$1" -maxdepth 0 -mmin +10 2>/dev/null)" ]
 }
 
-# Compare and delete: moving a directory is atomic, so one reclaimer wins. $2 is the owner PID that was
-# judged dead ("" for a lock without one), read once by the caller. The moved lock is removed only if it still
-# names that owner; otherwise another owner took it in between and it goes back.
+# Runs graphify update in the current directory under the build guard. The process that takes the guard is
+# graphify itself, so the guard stays held for the build's whole life, even if the shell that started it is killed.
+run_build() {
+  GRAPHIFY_NO_BACKUP=1 python3 - "$1" "${@:2}" <<'PY'
+import fcntl, os, sys
+
+guard, cmd = sys.argv[1], sys.argv[2:]
+fd = os.open(guard, os.O_RDWR | os.O_CREAT, 0o644)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(1)  # another build holds the guard
+os.set_inheritable(fd, True)
+os.execvp(cmd[0], cmd)
+PY
+}
+
+# Deletes a stale lock only while it still names the owner judged dead ($2: its PID, or "" for a lock without
+# one), read once by the caller. Reclaimers serialize on a guard file that is never removed, and the lock is never
+# renamed: a live owner's lock must stay in place, or a third process could enter while it is moved aside.
+# Python does the checks because macOS has no flock CLI; the hook already requires python3.
 lock_reclaim() {
-  local lock=$1 dead=$2 moved
-  moved="$lock.reclaim.$$"
-  [ -e "$moved" ] && return 0
-  mv "$lock" "$moved" 2>/dev/null || return 0
-  if [ "$(cat "$moved/pid" 2>/dev/null)" = "$dead" ] \
-    && { [ -n "$dead" ] || [ -n "$(find "$moved" -maxdepth 0 -mmin +10 2>/dev/null)" ]; }; then
-    rm -f "$moved/pid"
-    rmdir "$moved" 2>/dev/null || true
-  elif [ -e "$lock" ] || ! mv "$moved" "$lock" 2>/dev/null; then
-    rm -f "$moved/pid"
-    rmdir "$moved" 2>/dev/null || true
-  fi
+  python3 - "$1" "$2" "$(dirname "$1")/.refresh.reclaim.guard" "$(dirname "$1")/.refresh.build.guard" <<'PY' 2>/dev/null || true
+import fcntl, os, re, sys, time
+
+lock, dead, guard, build = sys.argv[1:5]
+try:
+    fd = os.open(guard, os.O_RDWR | os.O_CREAT, 0o644)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(0)  # another reclaimer is working, or the guard is unavailable: leave the lock alone
+pid_file = os.path.join(lock, 'pid')
+try:
+    # Compared as bytes, normalized as the shell's $(cat) reads it: NUL bytes dropped, trailing newlines stripped.
+    with open(pid_file, 'rb') as f:
+        current = f.read().replace(b'\x00', b'').rstrip(b'\n')
+except FileNotFoundError:
+    current = b''
+except OSError:
+    sys.exit(0)
+if current != os.fsencode(dead):
+    sys.exit(0)  # the lock changed hands since the caller judged its owner dead
+pid = int(dead) if re.fullmatch('[1-9][0-9]{0,9}', dead) else 0
+if 0 < pid < 2**31:  # a PID os.kill cannot take is malformed, judged by age
+    try:
+        os.kill(pid, 0)
+        sys.exit(0)  # owner alive
+    except ProcessLookupError:
+        pass  # no such process: the owner is gone
+    except OSError:
+        sys.exit(0)  # e.g. EPERM: the process exists
+else:
+    try:
+        if os.stat(lock).st_mtime > time.time() - 600:
+            sys.exit(0)  # a lock without a live PID is trusted for 10 minutes
+    except OSError:
+        sys.exit(0)
+# A build holding the guard is still writing into this lock's directory, even when its shell is gone.
+build_fd = os.open(build, os.O_RDWR | os.O_CREAT, 0o644)
+try:
+    fcntl.flock(build_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(0)
+try:
+    os.unlink(pid_file)
+except FileNotFoundError:
+    pass
+try:
+    os.rmdir(lock)
+except OSError:
+    pass
+PY
   return 0
 }
 
-# Returns 0 when the caller holds the lock; the caller then writes its own PID to "$lock/pid".
+# Writes the owner's PID into a lock this process just created, waiting up to $3 seconds for the guard. It runs
+# under the reclaim guard, so a reclaimer cannot delete the lock between this write and the owner's check, and
+# O_EXCL refuses a lock already naming an owner. Exit 1: the lock was removed or taken over meanwhile, so the
+# caller must not build. Exit 2: the guard stayed busy; the lock is left PID-less and ages out like one whose
+# acquirer died, since removing it here could delete a successor's lock.
+lock_publish() {
+  python3 - "$1" "$2" "$3" "$(dirname "$1")/.refresh.reclaim.guard" <<'PY'
+import fcntl, os, sys, time
+
+lock, pid, wait, guard = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]
+guard_fd = os.open(guard, os.O_RDWR | os.O_CREAT, 0o644)
+deadline = time.monotonic() + wait
+while True:
+    try:
+        fcntl.flock(guard_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            sys.exit(2)
+        time.sleep(0.05)
+try:
+    fd = os.open(os.path.join(lock, 'pid'), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+except OSError:
+    sys.exit(1)
+with os.fdopen(fd, 'w') as f:
+    f.write(pid)
+PY
+}
+
+# Returns 0 when the caller holds the lock; the caller then publishes its own PID with lock_publish.
 lock_acquire() {
   local pid
   mkdir "$1" 2>/dev/null && return 0
@@ -91,6 +178,7 @@ graph_ensure() {
   top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || { echo graph_status=unavailable; return; }
   git -C "$top" check-ignore -q graphify-out/graph.json || { echo graph_status=disabled; return; }
   command -v graphify >/dev/null 2>&1 || { echo graph_status=unavailable; return; }
+  command -v python3 >/dev/null 2>&1 || { echo graph_status=unavailable; return; }
   out="$top/graphify-out"
   mkdir -p "$out"
   key=$(freshness_key "$top") || { echo graph_status=failed; return; }
@@ -113,14 +201,14 @@ graph_ensure() {
   _graphify_owner=$$
   trap 'lock_release "$_graphify_lock" "$_graphify_owner"; exit 1' INT TERM
   trap 'lock_release "$_graphify_lock" "$_graphify_owner"' EXIT
-  printf '%s' "$$" >"$lock/pid"
+  lock_publish "$lock" "$$" $((deadline - $(date +%s))) || { echo graph_status=busy; return; }
   # The previous holder may have finished between the check and the acquisition: reuse its build.
   if graph_fresh "$out" "$key"; then
     echo graph_status=ready
     return
   fi
   rm -f "$out/.fresh-key"
-  if (cd "$top" && GRAPHIFY_NO_BACKUP=1 graphify update . >"$out/refresh.log" 2>&1) \
+  if (cd "$top" && run_build "$out/.refresh.build.guard" graphify update . >"$out/refresh.log" 2>&1) \
     && [ -f "$out/graph.json" ] && [ "$(freshness_key "$top")" = "$key" ]; then
     printf '%s' "$key" >"$out/.fresh-key"
     echo graph_status=ready
@@ -205,7 +293,7 @@ if [ -n "$seed_from" ] || [ "$(cat "$out/.fresh-key" 2>/dev/null)" != "$key" ]; 
       trap '' HUP
       # The subshell's own PID: $BASHPID needs bash 4, and macOS /bin/bash is 3.2.
       owner=$(exec sh -c 'echo "$PPID"')
-      printf '%s' "$owner" >"$lock/pid"
+      lock_publish "$lock" "$owner" 30 || exit 0
       cd "$top" || exit 0
       if [ -n "$seed_from" ]; then
         for f in graph.json manifest.json GRAPH_REPORT.md .graphify_*; do
@@ -213,7 +301,7 @@ if [ -n "$seed_from" ] || [ "$(cat "$out/.fresh-key" 2>/dev/null)" != "$key" ]; 
         done
         [ -d "$seed_from/cache" ] && cp -R "$seed_from/cache" "$out/"
       fi
-      if GRAPHIFY_NO_BACKUP=1 graphify update . >"$out/refresh.log" 2>&1; then
+      if run_build "$out/.refresh.build.guard" graphify update . >"$out/refresh.log" 2>&1; then
         printf '%s' "$key" >"$out/.fresh-key"
       else
         printf '%s' "$key" >"$out/.failed-key"
