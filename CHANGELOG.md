@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.30.1](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.30.0...v6.30.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **graphify:** never move a live refresh lock during reclaim ([#325](https://github.com/BehindTheMusicTree/agent-config-public/issues/325)) ([554eb51](https://github.com/BehindTheMusicTree/agent-config-public/commit/554eb514352c8720e71d5934773ebfad197071a0))
+
 ## [6.30.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.29.0...v6.30.0) (2026-12-17)
 
 
