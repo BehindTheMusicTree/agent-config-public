@@ -52,7 +52,7 @@ except OSError:
     sys.exit(0)
 if current != dead:
     sys.exit(0)  # the lock changed hands since the caller judged its owner dead
-if dead.isdigit() and int(dead) > 0:
+if dead.isdigit() and 0 < int(dead) < 2**31:  # a PID os.kill cannot take is malformed, judged by age
     try:
         os.kill(int(dead), 0)
         sys.exit(0)  # owner alive
@@ -78,7 +78,26 @@ PY
   return 0
 }
 
-# Returns 0 when the caller holds the lock; the caller then writes its own PID to "$lock/pid".
+# Writes the owner's PID into a lock this process just created. It runs under the reclaim guard, so a reclaimer
+# cannot delete the lock between this write and the owner's check, and O_EXCL refuses a lock already naming an
+# owner. Fails when the lock was removed or taken over meanwhile: the caller must not build.
+lock_publish() {
+  python3 - "$1" "$2" "$(dirname "$1")/.refresh.reclaim.guard" <<'PY'
+import fcntl, os, sys
+
+lock, pid, guard = sys.argv[1:4]
+guard_fd = os.open(guard, os.O_RDWR | os.O_CREAT, 0o644)
+fcntl.flock(guard_fd, fcntl.LOCK_EX)
+try:
+    fd = os.open(os.path.join(lock, 'pid'), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+except OSError:
+    sys.exit(1)
+with os.fdopen(fd, 'w') as f:
+    f.write(pid)
+PY
+}
+
+# Returns 0 when the caller holds the lock; the caller then publishes its own PID with lock_publish.
 lock_acquire() {
   local pid
   mkdir "$1" 2>/dev/null && return 0
@@ -122,6 +141,7 @@ graph_ensure() {
   top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || { echo graph_status=unavailable; return; }
   git -C "$top" check-ignore -q graphify-out/graph.json || { echo graph_status=disabled; return; }
   command -v graphify >/dev/null 2>&1 || { echo graph_status=unavailable; return; }
+  command -v python3 >/dev/null 2>&1 || { echo graph_status=unavailable; return; }
   out="$top/graphify-out"
   mkdir -p "$out"
   key=$(freshness_key "$top") || { echo graph_status=failed; return; }
@@ -144,7 +164,7 @@ graph_ensure() {
   _graphify_owner=$$
   trap 'lock_release "$_graphify_lock" "$_graphify_owner"; exit 1' INT TERM
   trap 'lock_release "$_graphify_lock" "$_graphify_owner"' EXIT
-  printf '%s' "$$" >"$lock/pid"
+  lock_publish "$lock" "$$" || { echo graph_status=busy; return; }
   # The previous holder may have finished between the check and the acquisition: reuse its build.
   if graph_fresh "$out" "$key"; then
     echo graph_status=ready
@@ -236,7 +256,7 @@ if [ -n "$seed_from" ] || [ "$(cat "$out/.fresh-key" 2>/dev/null)" != "$key" ]; 
       trap '' HUP
       # The subshell's own PID: $BASHPID needs bash 4, and macOS /bin/bash is 3.2.
       owner=$(exec sh -c 'echo "$PPID"')
-      printf '%s' "$owner" >"$lock/pid"
+      lock_publish "$lock" "$owner" || exit 0
       cd "$top" || exit 0
       if [ -n "$seed_from" ]; then
         for f in graph.json manifest.json GRAPH_REPORT.md .graphify_*; do

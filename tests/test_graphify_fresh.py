@@ -486,6 +486,30 @@ class GraphStatusTests(unittest.TestCase):
         self.assertEqual(self.calls_made(), [])
         self.assertFalse(self.lock().exists())
 
+    def test_ensure_builds_nothing_when_its_lock_is_removed_before_publication(self):
+        # A stalled acquirer's lock is reclaimed before it writes its PID: it must not build under a lock it lost.
+        racer = Path(self.temp.name).resolve() / 'racepublish'
+        racer.mkdir()
+        (racer / 'mkdir').write_text(
+            '#!/bin/sh\n'
+            'case "$1" in *.refresh.lock) /bin/mkdir "$1" && rm -rf "$1"; exit $? ;; esac\n'
+            'exec /bin/mkdir "$@"\n')
+        (racer / 'mkdir').chmod(0o755)
+        self.env['PATH'] = f'{racer}:{self.env["PATH"]}'
+        self.env['GRAPHIFY_ENSURE_WAIT'] = '0'
+        self.assertEqual(self.status('--ensure'), 'graph_status=busy')
+        self.assertEqual(self.calls_made(), [])
+
+    def test_ensure_recovers_a_stale_lock_whose_pid_os_cannot_take(self):
+        self.lock().mkdir(parents=True)
+        (self.lock() / 'pid').write_text('9999999999')
+        self.env['GRAPHIFY_ENSURE_WAIT'] = '0'
+        self.assertEqual(self.status('--ensure'), 'graph_status=busy')
+        old = time.time() - 15 * 60
+        os.utime(self.lock(), (old, old))
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        self.assertEqual(self.calls_made(), ['update .'])
+
     def test_reclaim_never_moves_a_lock_taken_over_after_the_dead_pid_read(self):
         # Another owner takes the lock after the reclaimer read the dead PID. The live lock must stay in place:
         # moving it aside opens a window in which a third process can acquire the lock.
