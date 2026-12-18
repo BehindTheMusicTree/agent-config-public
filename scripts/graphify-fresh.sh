@@ -63,14 +63,14 @@ except OSError:
     sys.exit(0)  # another reclaimer is working, or the guard is unavailable: leave the lock alone
 pid_file = os.path.join(lock, 'pid')
 try:
-    # Normalized as the shell's $(cat) reads it: NUL bytes dropped, trailing newlines stripped.
+    # Compared as bytes, normalized as the shell's $(cat) reads it: NUL bytes dropped, trailing newlines stripped.
     with open(pid_file, 'rb') as f:
-        current = f.read().decode('utf-8', 'surrogateescape').replace('\x00', '').rstrip('\n')
+        current = f.read().replace(b'\x00', b'').rstrip(b'\n')
 except FileNotFoundError:
-    current = ''
+    current = b''
 except OSError:
     sys.exit(0)
-if current != dead:
+if current != os.fsencode(dead):
     sys.exit(0)  # the lock changed hands since the caller judged its owner dead
 pid = int(dead) if re.fullmatch('[1-9][0-9]{0,9}', dead) else 0
 if 0 < pid < 2**31:  # a PID os.kill cannot take is malformed, judged by age
