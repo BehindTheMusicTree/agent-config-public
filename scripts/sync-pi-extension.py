@@ -155,8 +155,8 @@ export default function (pi: ExtensionAPI) {
 
 HANDOFF_TEMPLATE = r'''%(marker)s
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -366,6 +366,36 @@ function launchLine(launch: Omit<Launch, "line">): string {
 
 // Pi persists a session only once it holds a message, so the target file is written here, in the header and
 // entry format Pi itself writes. Pi's SessionManager.open reads it like any other session.
+// The root of the linked worktree that cwd sits in, or null for a main checkout or a path outside git. A submodule's
+// .git file is not a worktree, so the walk goes on to its superproject.
+export function worktreeRoot(cwd: string): string | null {
+  let dir = realpathSync(cwd);
+  for (;;) {
+    const marker = join(dir, ".git");
+    if (existsSync(marker)) {
+      if (statSync(marker).isDirectory()) return null;
+      const gitdir = readFileSync(marker, "utf8").match(/^gitdir: (.+)$/m)?.[1]?.trim() ?? "";
+      if (/[\\/]worktrees[\\/][^\\/]+$/.test(gitdir)) return dir;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+// Keeps the reaper from removing the worktree this session runs in: a session holds a directory handle on its root,
+// which neither argv nor cwd shows. The handle lives on globalThis, so a reloaded copy of this extension replaces it.
+const SESSION_ROOT = Symbol.for("agent-config.pi-session-root.v1");
+const sessionRootHold = globalThis as unknown as Record<symbol, { root: string; fd: number } | null | undefined>;
+
+export function holdSessionRoot(cwd: string): void {
+  const root = worktreeRoot(cwd);
+  const previous = sessionRootHold[SESSION_ROOT];
+  // The new handle opens before the old one closes, so the root is never unheld in between.
+  sessionRootHold[SESSION_ROOT] = root === null ? null : { root, fd: openSync(root, "r") };
+  if (previous) closeSync(previous.fd);
+}
+
 export function createTargetSession(ctx: ExtensionCommandContext, target: Target): string {
   if (!isDirectory(target.dir)) throw new Error(`resume directory is not a directory: ${target.dir}`);
   const sessionDir = ctx.sessionManager.getSessionDir();
@@ -584,6 +614,13 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_tree", (_event, ctx) => scan(ctx));
+  pi.on("session_start", (_event, ctx) => {
+    try {
+      holdSessionRoot(ctx.cwd);
+    } catch (error) {
+      reportError(ctx, error);
+    }
+  });
   pi.on("session_start", async (event, ctx) => {
     scan(ctx);
     if (event.reason !== "resume") return;
@@ -827,35 +864,48 @@ export default function (pi: ExtensionAPI) {
         return fallback("route-unavailable", `${cell.provider}/${cell.id} has no configured authentication; ${resume}`);
       }
     }
-    let target: string;
+    // Held from before the target session file is written until the switch settles, so the reaper cannot remove the
+    // target worktree in between. A handle that cannot be opened abandons the handoff before any switch.
+    let hold: number | null = null;
     try {
-      target = createTargetSession(ctx, {
-        dir: launch.dir,
-        provider,
-        model: launch.model,
-        // A recap that names no effort keeps the session's own, not the one lowered for the recap.
-        thinking: launch.thinking ?? current.thinking,
-        phase: launch.phase,
-        recapPath,
-      });
+      const root = worktreeRoot(launch.dir);
+      hold = root === null ? null : openSync(root, "r");
     } catch (error) {
       return fallback("error", errorMessage(error));
     }
-    pi.appendEntry(TYPE, { state: "switched", target, dir: launch.dir });
-    const kickoff = `${launch.instruction}\n\n${recap}`;
-    let result: { cancelled: boolean };
     try {
-      result = await ctx.switchSession(target, {
-        withSession: async (next) => {
-          await next.sendUserMessage(kickoff);
-        },
-      });
-    } catch (error) {
-      return fallback("error", errorMessage(error));
-    }
-    if (result.cancelled) {
-      unlinkSync(target);
-      return fallback("cancelled", `the switch was cancelled; ${resume}`);
+      let target: string;
+      try {
+        target = createTargetSession(ctx, {
+          dir: launch.dir,
+          provider,
+          model: launch.model,
+          // A recap that names no effort keeps the session's own, not the one lowered for the recap.
+          thinking: launch.thinking ?? current.thinking,
+          phase: launch.phase,
+          recapPath,
+        });
+      } catch (error) {
+        return fallback("error", errorMessage(error));
+      }
+      pi.appendEntry(TYPE, { state: "switched", target, dir: launch.dir });
+      const kickoff = `${launch.instruction}\n\n${recap}`;
+      let result: { cancelled: boolean };
+      try {
+        result = await ctx.switchSession(target, {
+          withSession: async (next) => {
+            await next.sendUserMessage(kickoff);
+          },
+        });
+      } catch (error) {
+        return fallback("error", errorMessage(error));
+      }
+      if (result.cancelled) {
+        unlinkSync(target);
+        return fallback("cancelled", `the switch was cancelled; ${resume}`);
+      }
+    } finally {
+      if (hold !== null) closeSync(hold);
     }
   };
 

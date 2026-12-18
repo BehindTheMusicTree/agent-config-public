@@ -286,9 +286,9 @@ class CleanReposTests(unittest.TestCase):
         stub.chmod(0o755)
         return stub
 
-    def start_agent(self, name, cwd, *args):
+    def start_agent(self, name, cwd, *args, pass_fds=()):
         stub = self.agent_stub(name)
-        proc = subprocess.Popen([str(stub), *args], cwd=cwd, start_new_session=True)
+        proc = subprocess.Popen([str(stub), *args], cwd=cwd, start_new_session=True, pass_fds=pass_fds)
         self.procs.append(proc)
         # The shebang runs `env bash <stub>`; wait until env has exec'd bash.
         self.wait_until(lambda: self.ps_command(proc.pid).startswith(f'bash {stub}'), f'{name} stub argv')
@@ -342,6 +342,33 @@ class CleanReposTests(unittest.TestCase):
     def test_keeps_worktree_of_pi_started_from_its_cwd(self):
         path = self.add_worktree('feature/a', merged=True)
         self.assert_session_kept(path, 'feature/a', self.start_agent('pi', path))
+
+    def test_keeps_worktree_an_idle_pi_holds_open_outside_its_cwd(self):
+        # A Pi session that switched into a worktree keeps a directory handle on it while idle, with no process in it.
+        path = self.add_worktree('feature/a', merged=True)
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            proc = self.start_agent('pi', self.root, pass_fds=(fd,))
+        finally:
+            os.close(fd)
+        self.assert_session_kept(path, 'feature/a', proc)
+        proc.terminate()
+        proc.wait(timeout=10)
+        output = self.run_script('apply', '--only-path', str(path), GH_OPEN_BRANCHES='')
+        self.assertIn(f'removed-worktree={path}', output)
+        self.assertFalse(path.exists())
+
+    def test_ignores_directory_held_open_by_a_process_outside_an_agent(self):
+        path = self.add_worktree('feature/a', merged=True)
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            proc = subprocess.Popen(['sleep', '300'], pass_fds=(fd,), start_new_session=True)
+        finally:
+            os.close(fd)
+        self.procs.append(proc)
+        output = self.run_script('apply', '--only-path', str(path), GH_OPEN_BRANCHES='')
+        self.assertIn(f'removed-worktree={path}', output)
+        self.assertFalse(path.exists())
 
     def test_keeps_worktree_of_pi_run_by_node(self):
         path = self.add_worktree('feature/a', merged=True)
@@ -704,6 +731,8 @@ class CleanReposTests(unittest.TestCase):
         shim.write_text(
             f'#!/usr/bin/env bash\n'
             f'if [[ "$*" == *" -p "* ]]; then exit 1; fi\n'
+            # Only cwd reads are counted; the open-directory read of the worktree root is not one.
+            f'if [[ "$*" != *" -d cwd "* ]]; then exec "{real_lsof}" "$@"; fi\n'
             f'echo observation >> "{cwd_counter}"\n'
             f'"{real_lsof}" "$@" || exit\n'
             f'printf "p980000000\\ntDIR\\nn%s\\n" "{self.root}"\n'

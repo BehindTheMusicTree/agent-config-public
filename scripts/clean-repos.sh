@@ -11,7 +11,7 @@
 # release/*, hotfix/*, support/*) are never deleted.
 #
 # A worktree where a claude, codex, pi or kiro session runs (the agent, or an ancestor of a
-# process using the worktree, by argv path or cwd) is kept whole with its
+# process using the worktree, by argv path, cwd or an open handle on its root) is kept whole with its
 # branches and processes (agent-session). Only without an agent are the other
 # processes treated as leftovers and killed. The calling process chain is
 # never signaled. Its worktree is kept unless explicitly opted in.
@@ -303,17 +303,35 @@ read_cwd_records() {
   printf '%s\n' "$output"
 }
 
+# Directories an agent holds open at exactly this root: an idle Pi session keeps one there, which
+# neither argv nor the process cwd shows. Only the PIDs are kept; the cwd descriptor is read_cwd_records.
+read_root_fds() {
+  local root="$1" output err status=0
+  err="$(mktemp)" || return 1
+  output="$(lsof -nP -Fpftn "$root" 2>"$err")" || status=$?
+  if [[ -s "$err" ]] || (( status > 1 )); then rm -f "$err"; return 1; fi
+  rm -f "$err"
+  awk -v root="$root" '
+    /^p[1-9][0-9]*$/ { pid = substr($0, 2); next }
+    /^f/ { fd = substr($0, 2); next }
+    /^t/ { type = substr($0, 2); next }
+    /^n/ {
+      if (fd ~ /^[0-9]+$/ && type == "DIR" && substr($0, 2) == root && !seen[pid]++) print pid
+    }
+  ' <<< "$output"
+}
+
 process_table() {
   LC_ALL=C ps -ww -axo pid=,ppid=,stat=,lstart=,command= 2>/dev/null
 }
 
 classify_process_snapshot() {
   local path="$1" physical="$2" nested="$3" previous="$4" cwd_records="$5" targeted_cwds="$6"
-  local terminal="$7" table
+  local terminal="$7" root_fds="$8" table
   # Read argv and process identity after the slower cwd query.
   table="$(process_table)" && [[ -n "$table" ]] || { echo unknown; return; }
 
-  if ! printf '%s\n' "$previous" '@ps' "$table" '@cwd' "$cwd_records" "$targeted_cwds" | WT_PATH="$path" WT_REAL="$physical" \
+  if ! printf '%s\n' "$previous" '@ps' "$table" '@cwd' "$cwd_records" "$targeted_cwds" '@root-fds' "$root_fds" | WT_PATH="$path" WT_REAL="$physical" \
     WT_ENTRY="$entry_cwd" WT_CHAIN="$original_chain" WT_NESTED="$nested" awk -v self="$$" -v q="'" -v terminal="$terminal" '
     function inside(n, p,    i) {
       if (!(n == p || index(n, p "/") == 1)) return 0
@@ -366,6 +384,7 @@ classify_process_snapshot() {
     $0 == "@cwd" { phase = 2; next }
     $0 == "@targeted-identities" { phase = 3; pid = ""; next }
     $0 == "@targeted-cwd" { phase = 4; pid = ""; next }
+    $0 == "@root-fds" { phase = 5; next }
     phase <= 1 {
       if (NF < 9 || $1 !~ /^[1-9][0-9]*$/ || $2 !~ /^[0-9]+$/ || $7 !~ /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/) {
         invalid = 1
@@ -395,6 +414,10 @@ classify_process_snapshot() {
       if (tab) requested[substr($0, 1, tab - 1)] = substr($0, tab + 1)
       next
     }
+    phase == 5 {
+      if ($0 ~ /^[1-9][0-9]*$/) root_fd[$0] = 1
+      next
+    }
     /^p[1-9][0-9]*$/ { pid = substr($0, 2); directory = 0; next }
     /^tDIR$/ { directory = 1; next }
     /^n\// && pid {
@@ -416,7 +439,7 @@ classify_process_snapshot() {
       caller = inside(ENVIRON["WT_ENTRY"], real)
       for (pid in live) {
         if (!live[pid]) continue
-        matches = argv_match[pid] || cwd_match[pid]
+        matches = argv_match[pid] || cwd_match[pid] || root_fd[pid]
         if (pid in own) {
           if (pid != self && matches) caller = 1
           continue
@@ -450,7 +473,7 @@ classify_process_snapshot() {
 # One classification for reporting, idle checks and signaling. Recheck cwd
 # only for ambiguous new processes and then take a fresh argv/ancestry snapshot.
 classify_worktree_processes() {
-  local path="$1" physical previous cwd_records child nested=""
+  local path="$1" physical previous cwd_records root_fds child nested=""
   local state attempt kind pid identity extra pid_list requested targeted_cwds="" terminal=0
   local targeted_reads=4
   local -a unobserved=()
@@ -467,6 +490,7 @@ classify_worktree_processes() {
   fi
   previous="$(process_table)" && [[ -n "$previous" ]] || { echo unknown; return; }
   cwd_records="$(read_cwd_records)" && [[ -n "$cwd_records" ]] || { echo unknown; return; }
+  root_fds="$(read_root_fds "$physical")" || { echo unknown; return; }
   for ((attempt = 0; attempt <= targeted_reads + 1; attempt++)); do
     if (( attempt > targeted_reads )); then
       # Refresh cwd observations for workers that may have changed or
@@ -474,10 +498,11 @@ classify_worktree_processes() {
       # a new agent descendant whose cwd was never observed.
       previous="$(process_table)" && [[ -n "$previous" ]] || { echo unknown; return; }
       cwd_records="$(read_cwd_records)" && [[ -n "$cwd_records" ]] || { echo unknown; return; }
+      root_fds="$(read_root_fds "$physical")" || { echo unknown; return; }
       targeted_cwds=""
       terminal=1
     fi
-    state="$(classify_process_snapshot "$path" "$physical" "$nested" "$previous" "$cwd_records" "$targeted_cwds" "$terminal")"
+    state="$(classify_process_snapshot "$path" "$physical" "$nested" "$previous" "$cwd_records" "$targeted_cwds" "$terminal" "$root_fds")"
     unobserved=()
     requested=""
     while IFS=$'\t' read -r kind pid identity; do
