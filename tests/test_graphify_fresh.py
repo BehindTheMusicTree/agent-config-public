@@ -500,15 +500,44 @@ class GraphStatusTests(unittest.TestCase):
         self.assertEqual(self.status('--ensure'), 'graph_status=busy')
         self.assertEqual(self.calls_made(), [])
 
-    def test_ensure_recovers_a_stale_lock_whose_pid_os_cannot_take(self):
+    def stale_pid_recovers(self, pid):
         self.lock().mkdir(parents=True)
-        (self.lock() / 'pid').write_text('9999999999')
+        (self.lock() / 'pid').write_text(pid)
         self.env['GRAPHIFY_ENSURE_WAIT'] = '0'
         self.assertEqual(self.status('--ensure'), 'graph_status=busy')
         old = time.time() - 15 * 60
         os.utime(self.lock(), (old, old))
         self.assertEqual(self.status('--ensure'), 'graph_status=ready')
         self.assertEqual(self.calls_made(), ['update .'])
+
+    def test_ensure_recovers_a_stale_lock_whose_pid_overflows_os_kill(self):
+        self.stale_pid_recovers('9999999999')
+
+    def test_ensure_recovers_a_stale_lock_whose_pid_exceeds_the_int_digit_limit(self):
+        self.stale_pid_recovers('9' * 5000)
+
+    def hold_guard(self):
+        # Holds the reclaim guard until the returned process's stdin is closed.
+        (self.repo / 'graphify-out').mkdir(exist_ok=True)
+        holder = subprocess.Popen(
+            [sys.executable, '-c', 'import fcntl, os, sys\n'
+             'fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o644)\n'
+             'fcntl.flock(fd, fcntl.LOCK_EX)\nprint("held", flush=True)\nsys.stdin.read()\n',
+             str(self.repo / 'graphify-out' / '.refresh.reclaim.guard')],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), 'held')
+        return holder
+
+    def test_ensure_gives_up_publishing_when_the_guard_stays_busy(self):
+        holder = self.hold_guard()
+        self.env['GRAPHIFY_ENSURE_WAIT'] = '0'
+        self.assertEqual(self.status('--ensure'), 'graph_status=busy')
+        self.assertFalse(self.lock().exists())
+        self.assertEqual(self.calls_made(), [])
+        holder.stdin.close()
+        holder.wait()
 
     def test_reclaim_never_moves_a_lock_taken_over_after_the_dead_pid_read(self):
         # Another owner takes the lock after the reclaimer read the dead PID. The live lock must stay in place:
@@ -546,15 +575,7 @@ class GraphStatusTests(unittest.TestCase):
         dead.wait()
         self.lock().mkdir(parents=True)
         (self.lock() / 'pid').write_text(str(dead.pid))
-        guard = self.repo / 'graphify-out' / '.refresh.reclaim.guard'
-        holder = subprocess.Popen(
-            [sys.executable, '-c', 'import fcntl, os, sys\n'
-             'fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o644)\n'
-             'fcntl.flock(fd, fcntl.LOCK_EX)\nprint("held", flush=True)\nsys.stdin.read()\n', str(guard)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        self.addCleanup(holder.wait)
-        self.addCleanup(holder.kill)
-        self.assertEqual(holder.stdout.readline().strip(), 'held')
+        holder = self.hold_guard()
         self.env['GRAPHIFY_ENSURE_WAIT'] = '0'
         self.assertEqual(self.status('--ensure'), 'graph_status=busy')
         self.assertEqual((self.lock() / 'pid').read_text().strip(), str(dead.pid))

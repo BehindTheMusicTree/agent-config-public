@@ -34,7 +34,7 @@ lock_owner_alive() {
 # Python does the checks because macOS has no flock CLI; the hook already requires python3.
 lock_reclaim() {
   python3 - "$1" "$2" "$(dirname "$1")/.refresh.reclaim.guard" <<'PY' 2>/dev/null || true
-import fcntl, os, sys, time
+import fcntl, os, re, sys, time
 
 lock, dead, guard = sys.argv[1:4]
 try:
@@ -52,9 +52,10 @@ except OSError:
     sys.exit(0)
 if current != dead:
     sys.exit(0)  # the lock changed hands since the caller judged its owner dead
-if dead.isdigit() and 0 < int(dead) < 2**31:  # a PID os.kill cannot take is malformed, judged by age
+pid = int(dead) if re.fullmatch('[0-9]{1,10}', dead) else 0
+if 0 < pid < 2**31:  # a PID os.kill cannot take is malformed, judged by age
     try:
-        os.kill(int(dead), 0)
+        os.kill(pid, 0)
         sys.exit(0)  # owner alive
     except ProcessLookupError:
         pass  # no such process: the owner is gone
@@ -78,16 +79,25 @@ PY
   return 0
 }
 
-# Writes the owner's PID into a lock this process just created. It runs under the reclaim guard, so a reclaimer
-# cannot delete the lock between this write and the owner's check, and O_EXCL refuses a lock already naming an
-# owner. Fails when the lock was removed or taken over meanwhile: the caller must not build.
+# Writes the owner's PID into a lock this process just created, waiting up to $3 seconds for the guard. It runs
+# under the reclaim guard, so a reclaimer cannot delete the lock between this write and the owner's check, and
+# O_EXCL refuses a lock already naming an owner. Exit 1: the lock was removed or taken over meanwhile, so the
+# caller must not build. Exit 2: the guard stayed busy; the caller removes its empty lock (rmdir, a no-op otherwise).
 lock_publish() {
-  python3 - "$1" "$2" "$(dirname "$1")/.refresh.reclaim.guard" <<'PY'
-import fcntl, os, sys
+  python3 - "$1" "$2" "$3" "$(dirname "$1")/.refresh.reclaim.guard" <<'PY'
+import fcntl, os, sys, time
 
-lock, pid, guard = sys.argv[1:4]
+lock, pid, wait, guard = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]
 guard_fd = os.open(guard, os.O_RDWR | os.O_CREAT, 0o644)
-fcntl.flock(guard_fd, fcntl.LOCK_EX)
+deadline = time.monotonic() + wait
+while True:
+    try:
+        fcntl.flock(guard_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            sys.exit(2)
+        time.sleep(0.05)
 try:
     fd = os.open(os.path.join(lock, 'pid'), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
 except OSError:
@@ -164,7 +174,7 @@ graph_ensure() {
   _graphify_owner=$$
   trap 'lock_release "$_graphify_lock" "$_graphify_owner"; exit 1' INT TERM
   trap 'lock_release "$_graphify_lock" "$_graphify_owner"' EXIT
-  lock_publish "$lock" "$$" || { echo graph_status=busy; return; }
+  lock_publish "$lock" "$$" $((deadline - $(date +%s))) || { rmdir "$lock" 2>/dev/null; echo graph_status=busy; return; }
   # The previous holder may have finished between the check and the acquisition: reuse its build.
   if graph_fresh "$out" "$key"; then
     echo graph_status=ready
@@ -256,7 +266,7 @@ if [ -n "$seed_from" ] || [ "$(cat "$out/.fresh-key" 2>/dev/null)" != "$key" ]; 
       trap '' HUP
       # The subshell's own PID: $BASHPID needs bash 4, and macOS /bin/bash is 3.2.
       owner=$(exec sh -c 'echo "$PPID"')
-      lock_publish "$lock" "$owner" || exit 0
+      lock_publish "$lock" "$owner" 30 || { rmdir "$lock" 2>/dev/null; exit 0; }
       cd "$top" || exit 0
       if [ -n "$seed_from" ]; then
         for f in graph.json manifest.json GRAPH_REPORT.md .graphify_*; do
