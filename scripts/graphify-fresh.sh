@@ -63,8 +63,9 @@ except OSError:
     sys.exit(0)  # another reclaimer is working, or the guard is unavailable: leave the lock alone
 pid_file = os.path.join(lock, 'pid')
 try:
-    with open(pid_file) as f:
-        current = f.read().rstrip('\n')
+    # Normalized as the shell's $(cat) reads it: NUL bytes dropped, trailing newlines stripped.
+    with open(pid_file, 'rb') as f:
+        current = f.read().decode('utf-8', 'surrogateescape').replace('\x00', '').rstrip('\n')
 except FileNotFoundError:
     current = ''
 except OSError:

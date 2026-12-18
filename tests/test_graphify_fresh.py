@@ -516,6 +516,20 @@ class GraphStatusTests(unittest.TestCase):
     def test_ensure_recovers_a_stale_lock_whose_pid_exceeds_the_int_digit_limit(self):
         self.stale_pid_recovers('9' * 5000)
 
+    def test_ensure_recovers_a_stale_lock_whose_pid_file_is_not_text(self):
+        # Bytes that are not UTF-8 or a NUL must not stop the reclaim from matching the shell's read of the PID.
+        for content in (b'\xff\n', b'\x00'):
+            with self.subTest(content=content):
+                self.setUp()
+                self.lock().mkdir(parents=True)
+                (self.lock() / 'pid').write_bytes(content)
+                self.env['GRAPHIFY_ENSURE_WAIT'] = '0'
+                self.assertEqual(self.status('--ensure'), 'graph_status=busy')
+                old = time.time() - 15 * 60
+                os.utime(self.lock(), (old, old))
+                self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+                self.assertEqual(self.calls_made(), ['update .'])
+
     def test_ensure_recovers_a_stale_lock_whose_pid_is_zero_or_negative(self):
         # kill -0 0 and kill -0 -1 signal a process group or every process: these PIDs are judged by age.
         for pid in ('0', '000', '-1'):
