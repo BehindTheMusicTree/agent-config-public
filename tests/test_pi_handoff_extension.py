@@ -72,6 +72,7 @@ export class SessionManager {
 # Runs the extension against a fake Pi API. Each step is an event, a command, or a parseLaunch call; the output is
 # the list of Pi calls and UI messages each step made.
 HARNESS = r'''
+import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 
@@ -83,6 +84,20 @@ const tools = {};
 const log = [];
 const state = { thinking: "off", setModelOk: true, model: undefined, clamp: null, flags: {} };
 const flags = {};
+// Directories under the test root that this process holds open at a numbered fd, as lsof (the reaper's view) reports them.
+// Node also keeps some directories of / open, which are not under the root.
+const heldDirs = () => {
+  const under = process.env.FAKE_HELD_ROOT;
+  const held = [];
+  let fd = "";
+  let type = "";
+  for (const line of execFileSync("lsof", ["-nP", "-Fftn", "-p", String(process.pid)], { encoding: "utf8" }).split("\n")) {
+    if (line.startsWith("f")) fd = line.slice(1);
+    else if (line.startsWith("t")) type = line.slice(1);
+    else if (line.startsWith("n") && type === "DIR" && /^[0-9]+$/.test(fd) && line.slice(1).startsWith(under)) held.push(line.slice(1));
+  }
+  return held;
+};
 const pi = {
   on: (name, handler) => { (handlers[name] ??= []).push(handler); },
   registerCommand: (name, spec) => { commands[name] = spec; },
@@ -141,6 +156,7 @@ function context(step) {
     },
     switchSession: async (path, options) => {
       log.push(["switchSession", path]);
+      if (step.recordHeld) log.push(["held", heldDirs()]);
       if (step.switchCancelled) return { cancelled: true };
       await options.withSession({
         sendUserMessage: async (text, opts) => { log.push(["nextSendUserMessage", text, opts ?? null]); },
@@ -160,6 +176,18 @@ for (const step of steps) {
   state.flags = step.flags ?? {};
   const argv = process.argv.length;
   process.argv.push(...(step.argv ?? []));
+  if (step.call === "held") {
+    out.push(heldDirs());
+    continue;
+  }
+  if (step.call === "reload") {
+    // A reload runs the factory again on a fresh module; the handlers of the old copy go with it.
+    for (const name of Object.keys(handlers)) delete handlers[name];
+    const fresh = await import(`${pathToFileURL(extension).href}?reload=${step.n}`);
+    fresh.default(pi);
+    out.push(["reloaded"]);
+    continue;
+  }
   if (step.call === "parseLaunch") {
     out.push(extensionModule.parseLaunch(step.text));
     continue;
@@ -284,7 +312,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.with_quota_probe({'anthropic': ['available'], 'openai-codex': ['available']})
 
     def run_steps(self, *steps):
-        env = {**os.environ, 'FAKE_PI_HOME': str(self.pi_home), **self.extra_env}
+        env = {**os.environ, 'FAKE_PI_HOME': str(self.pi_home), 'FAKE_HELD_ROOT': str(self.root), **self.extra_env}
         result = subprocess.run([*self.node, str(self.harness), str(self.extension), json.dumps(steps)],
                                 capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1029,6 +1057,64 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertIn(['setThinkingLevel', 'xhigh'], switch)
         fallback = [call[2] for call in switch if call[0] == 'appendEntry' and call[2].get('state') == 'fallback']
         self.assertEqual([entry['reason'] for entry in fallback], ['cancelled'])
+
+    def linked_worktree(self, name):
+        path = self.root / name
+        path.mkdir()
+        (path / '.git').write_text(f'gitdir: {self.repo / ".git" / "worktrees" / name}\n')
+        return path
+
+    def require_lsof(self):
+        if not shutil.which('lsof'):
+            self.skipTest('lsof is not available')
+
+    def session_started(self, cwd, reason='startup'):
+        return self.session_step(cwd=str(cwd), event='session_start', payload={'reason': reason})
+
+    def test_session_holds_the_root_of_its_linked_worktree(self):
+        self.require_lsof()
+        linked = self.linked_worktree('linked')
+        _, held = self.run_steps(self.session_started(linked), {'call': 'held'})
+        self.assertEqual(held, [str(linked)])
+
+    def test_session_in_a_main_checkout_holds_nothing(self):
+        self.require_lsof()
+        _, held = self.run_steps(self.session_started(self.repo), {'call': 'held'})
+        self.assertEqual(held, [])
+
+    def test_reload_replaces_the_root_handle_without_leaking_one(self):
+        self.require_lsof()
+        linked = self.linked_worktree('linked')
+        second = self.linked_worktree('second')
+        _, reloaded, _, same, _, moved = self.run_steps(
+            self.session_started(linked),
+            {'call': 'reload', 'n': 1},
+            self.session_started(linked, reason='reload'),
+            {'call': 'held'},
+            self.session_started(second, reason='reload'),
+            {'call': 'held'},
+        )
+        self.assertEqual(reloaded, ['reloaded'])
+        self.assertEqual(same, [str(linked)])
+        self.assertEqual(moved, [str(second)])
+
+    def test_switch_holds_the_target_root_until_the_switch_settles(self):
+        self.require_lsof()
+        target = self.linked_worktree('target')
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled):
+                self.recap.write_text(self.launch_recap(target))
+                before = [user_entry(1)]
+                written = before + [written_entry(9, self.recap)]
+                *_, switch, held = self.run_steps(
+                    self.session_step(command=COMMAND, args='', branch=before, thinking='xhigh', tokens=80000),
+                    self.settled(written),
+                    self.session_step(command=COMMAND, args='switch', branch=written,
+                                      switchCancelled=cancelled, recordHeld=True),
+                    {'call': 'held'},
+                )
+                self.assertIn(['held', [str(target)]], switch)
+                self.assertEqual(held, [])
 
     def test_recap_without_a_written_file_restores_the_effort_and_stays(self):
         start, settled = self.run_steps(
