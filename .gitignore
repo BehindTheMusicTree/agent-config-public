@@ -6,6 +6,7 @@ __pycache__/
 .local/
 
 /.codex/worktrees/
+/.worktrees/
 
 # graphify
 graphify-out/

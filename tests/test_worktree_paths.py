@@ -25,15 +25,22 @@ class WorktreePathsTests(unittest.TestCase):
             run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
                 'commit', '-q', '--allow-empty', '-m', 'initial', cwd=root)
             script = str(SCRIPTS / 'new-worktree-setup.sh')
-            output = run(script, 'codex', 'feature/one', 'main', cwd=root)
-            self.assertIn(f'worktree_path={root.resolve()}/.codex/worktrees/feature-one', output)
+            output = run(script, 'feature/one', 'main', cwd=root)
+            self.assertIn(f'worktree_path={root.resolve()}/.worktrees/feature-one', output)
             self.assertNotIn('reaper=', output)
-            linked = root / '.codex/worktrees/feature-one'
-            output = run(script, 'claude', 'feature/two', 'main', cwd=linked)
-            self.assertIn(f'worktree_path={root.resolve()}/.claude/worktrees/feature-two', output)
+            linked = root / '.worktrees/feature-one'
+            git_dir = run('git', 'rev-parse', '--absolute-git-dir', cwd=linked).strip()
+            self.assertEqual(Path(git_dir, 'agent-config-managed').read_text(), 'v1\n')
+            output = run(script, 'feature/two', 'main', cwd=linked)
+            self.assertIn(f'worktree_path={root.resolve()}/.worktrees/feature-two', output)
             self.assertEqual(run('git', 'status', '--porcelain', cwd=root), '')
-            output = run(script, 'codex', 'feature/one', 'main', cwd=root)
+            output = run(script, 'feature/one', 'main', cwd=root)
             self.assertIn('status=blocked reason=worktree-path-exists', output)
+            output = run(script, 'codex', 'feature/three', 'main', cwd=root)
+            self.assertIn('status=blocked reason=legacy-client-argument', output)
+            output = run(script, 'feature/three', 'main', 'extra', cwd=root)
+            self.assertIn('status=blocked reason=too-many-arguments', output)
+            self.assertFalse((root / '.worktrees/feature-three').exists())
             self.assertFalse((root / '.gitignore').exists())
 
     def test_documented_invocation_matches_script_arguments(self):
@@ -43,14 +50,14 @@ class WorktreePathsTests(unittest.TestCase):
                     'skills/new-worktree/SKILL.md', 'skills/new-worktree-and-serve/SKILL.md'):
             line = next(l for l in (repo / doc).read_text().splitlines() if pattern.search(l))
             args = pattern.search(line).group(1)
-            self.assertTrue(args.startswith(('claude ', 'codex ')), f'{doc}: {args}')
+            self.assertTrue(args.startswith('<branch-name>'), f'{doc}: {args}')
 
     def test_unknown_option_is_reported(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / 'repo'
             root.mkdir()
             run('git', 'init', '-q', '-b', 'main', cwd=root)
-            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), '--plan', 'x', 'claude', 'b', cwd=root)
+            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), '--plan', 'x', 'b', cwd=root)
             self.assertIn('status=blocked reason=unknown-option:--plan', output)
 
     def test_setup_docs_lists_only_files_with_setup_heading(self):
@@ -64,17 +71,17 @@ class WorktreePathsTests(unittest.TestCase):
             run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
                 'commit', '-q', '-m', 'initial', cwd=root)
             script = str(SCRIPTS / 'new-worktree-setup.sh')
-            output = run(script, 'codex', 'feature/none', 'main', cwd=root)
+            output = run(script, 'feature/none', 'main', cwd=root)
             self.assertIn('setup_docs=none', output)
             (root / 'AGENTS.md').write_text('# Repo\n\n## Setup\n\n- `pre-commit install`\n')
             run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
                 'commit', '-q', '-am', 'setup', cwd=root)
-            output = run(script, 'codex', 'feature/some', 'main', cwd=root)
+            output = run(script, 'feature/some', 'main', cwd=root)
             self.assertIn('setup_docs=AGENTS.md\n', output)
             (root / 'CLAUDE.md').write_text('@AGENTS.md\n\n## Getting started\n\n- `make bootstrap`\n')
             run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
                 'commit', '-q', '-am', 'getting started', cwd=root)
-            output = run(script, 'codex', 'feature/both', 'main', cwd=root)
+            output = run(script, 'feature/both', 'main', cwd=root)
             self.assertIn('setup_docs=CLAUDE.md,AGENTS.md\n', output)
 
     def test_scratch_excluded_when_local_config_overrides_global(self):
@@ -87,9 +94,9 @@ class WorktreePathsTests(unittest.TestCase):
             local_ignore = Path(directory) / 'local-ignore'
             local_ignore.write_text('')
             run('git', 'config', 'core.excludesFile', str(local_ignore), cwd=root)
-            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'fix/scratch', 'main', cwd=root)
+            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'fix/scratch', 'main', cwd=root)
             self.assertIn('status=ok', output)
-            linked = root / '.codex/worktrees/fix-scratch'
+            linked = root / '.worktrees/fix-scratch'
             run('git', 'check-ignore', '-q', '.agent-tmp/probe', cwd=linked)
             self.assertEqual(local_ignore.read_text(), '')
 
@@ -102,9 +109,9 @@ class WorktreePathsTests(unittest.TestCase):
             run('git', 'add', '.gitignore', cwd=root)
             run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
                 'commit', '-qm', 'initial', cwd=root)
-            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'fix/conflict', 'main', cwd=root)
+            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'fix/conflict', 'main', cwd=root)
             self.assertIn('status=blocked reason=.agent-tmp-not-ignored', output)
-            self.assertFalse((root / '.codex/worktrees/fix-conflict').exists())
+            self.assertFalse((root / '.worktrees/fix-conflict').exists())
             result = subprocess.run(['git', 'show-ref', '--verify', '--quiet', 'refs/heads/fix/conflict'], cwd=root)
             self.assertNotEqual(result.returncode, 0)
 
@@ -121,9 +128,9 @@ class WorktreePathsTests(unittest.TestCase):
             hook.write_text('#!/bin/sh\nexit 1\n')
             hook.chmod(0o755)
             run('git', 'config', 'core.hooksPath', str(hooks), cwd=root)
-            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'feature/hook', 'main', cwd=root)
+            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'feature/hook', 'main', cwd=root)
             self.assertEqual(output.splitlines()[-1], 'status=blocked reason=worktree-add-failed')
-            self.assertFalse((root / '.codex/worktrees/feature-hook').exists())
+            self.assertFalse((root / '.worktrees/feature-hook').exists())
             self.assertNotEqual(subprocess.run(['git', 'show-ref', '--verify', '--quiet', 'refs/heads/feature/hook'],
                                                cwd=root).returncode, 0)
             worktrees = run('git', 'worktree', 'list', '--porcelain', cwd=root)
@@ -138,9 +145,9 @@ class WorktreePathsTests(unittest.TestCase):
                 'commit', '-q', '--allow-empty', '-m', 'initial', cwd=root)
             run('git', 'branch', 'feature/existing', cwd=root)
             before = run('git', 'rev-parse', 'feature/existing', cwd=root)
-            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'feature/existing', 'main', cwd=root)
+            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'feature/existing', 'main', cwd=root)
             self.assertEqual(output.splitlines()[-1], 'status=blocked reason=branch-exists')
-            self.assertFalse((root / '.codex/worktrees/feature-existing').exists())
+            self.assertFalse((root / '.worktrees/feature-existing').exists())
             self.assertEqual(run('git', 'rev-parse', 'feature/existing', cwd=root), before)
 
     def test_new_worktree_branches_from_fetched_origin_not_stale_tracking_ref(self):
@@ -160,10 +167,10 @@ class WorktreePathsTests(unittest.TestCase):
             advanced = run('git', 'rev-parse', 'HEAD', cwd=writer).strip()
             stale = run('git', 'rev-parse', 'origin/main', cwd=local).strip()
             self.assertNotEqual(stale, advanced)
-            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'fix/fresh', cwd=local)
+            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'fix/fresh', cwd=local)
             self.assertIn(f'base_sha={advanced}\n', output)
             self.assertIn('status=ok', output)
-            worktree = local / '.codex/worktrees/fix-fresh'
+            worktree = local / '.worktrees/fix-fresh'
             self.assertEqual(run('git', 'rev-parse', 'HEAD', cwd=worktree).strip(), advanced)
 
     def test_new_worktree_blocks_when_origin_cannot_be_fetched(self):
@@ -177,9 +184,9 @@ class WorktreePathsTests(unittest.TestCase):
                 'commit', '-q', '--allow-empty', '-m', 'first', cwd=local)
             run('git', 'push', '-q', 'origin', 'HEAD:main', cwd=local)
             shutil.rmtree(remote)
-            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'fix/offline', cwd=local)
+            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'fix/offline', cwd=local)
             self.assertIn('status=blocked reason=fetch-failed', output)
-            self.assertFalse((local / '.codex/worktrees/fix-offline').exists())
+            self.assertFalse((local / '.worktrees/fix-offline').exists())
 
     def test_refresh_precheck_reports_the_fast_forwarded_trunk_as_base(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -216,13 +223,13 @@ class WorktreePathsTests(unittest.TestCase):
             (root / 'AGENTS.md').write_text('Detect strict Gitflow vs GitHub flow.\n')
             output = run(str(SCRIPTS / 'detect-branch-model.sh'), cwd=root)
             self.assertEqual(output, 'flow=github\ntrunk=main\n')
-            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'feature/test', cwd=root)
+            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'feature/test', cwd=root)
             self.assertIn('flow=github\ntrunk=main\n', output)
             self.assertIn('base_ref=origin/main\n', output)
             self.assertIn('status=ok', output)
-            linked = root / '.codex/worktrees/feature-test'
+            linked = root / '.worktrees/feature-test'
             relative_script = os.path.relpath(SCRIPTS / 'new-worktree-setup.sh', linked.resolve())
-            output = run(relative_script, 'claude', 'feature/relative', cwd=linked)
+            output = run(relative_script, 'feature/relative', cwd=linked)
             self.assertIn('status=ok', output)
             run('git', 'update-ref', 'refs/remotes/origin/develop', 'HEAD', cwd=root)
             self.assertEqual(run(str(SCRIPTS / 'detect-branch-model.sh'), cwd=root),
@@ -260,7 +267,7 @@ class WorktreePathsTests(unittest.TestCase):
             branch = 'main;touch${IFS}INJECTED'
             run('git', 'update-ref', f'refs/remotes/origin/{branch}', 'HEAD', cwd=root)
             run('git', 'symbolic-ref', 'refs/remotes/origin/HEAD', f'refs/remotes/origin/{branch}', cwd=root)
-            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'feature/safe', cwd=root)
+            output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'feature/safe', cwd=root)
             self.assertIn(f'base_ref=origin/{branch}\n', output)
             self.assertIn('status=ok', output)
             self.assertFalse((root / 'INJECTED').exists())
@@ -288,12 +295,12 @@ class WorktreePathsTests(unittest.TestCase):
                 run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
                     'commit', '-q', '-m', 'initial', cwd=root)
                 env = {**os.environ, 'PATH': f'{stubs}:{os.environ["PATH"]}'}
-                output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'feature/x', 'main',
+                output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'feature/x', 'main',
                              cwd=root, env=env)
                 status = 'fail' if code else 'ok'
                 self.assertIn(f'install_tool={tool}\ninstall_status={status}\n', output)
                 self.assertEqual(calls.read_text(), f'{command}\n')
-                self.assertFalse((root / '.codex/worktrees/feature-x/.venv').exists())
+                self.assertFalse((root / '.worktrees/feature-x/.venv').exists())
 
     def test_pyproject_venv_interpreter_and_install_failure(self):
         for scenario in ('uv', 'missing_pin', 'dev_failure', 'quoted_dev', 'quoted_table'):
@@ -328,7 +335,7 @@ class WorktreePathsTests(unittest.TestCase):
                     )
                     uv.chmod(0o755)
                 env = {**os.environ, 'PATH': f'{stubs}:/usr/bin:/bin:/usr/sbin:/sbin'}
-                output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'feature/x', 'main',
+                output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'feature/x', 'main',
                              cwd=root, env=env)
                 self.assertIn('install_tool=venv\n', output)
                 if scenario == 'missing_pin':
@@ -372,7 +379,7 @@ class WorktreePathsTests(unittest.TestCase):
                 )
                 uv.chmod(0o755)
                 env = {**os.environ, 'PATH': f'{stubs}:/usr/bin:/bin:/usr/sbin:/sbin'}
-                output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'codex', 'feature/x', 'main',
+                output = run(str(SCRIPTS / 'new-worktree-setup.sh'), 'feature/x', 'main',
                              cwd=root, env=env)
                 self.assertIn('install_tool=venv\ninstall_status=ok\n', output)
                 self.assertEqual(calls.read_text().splitlines(),
