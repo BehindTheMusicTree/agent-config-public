@@ -28,22 +28,53 @@ lock_owner_alive() {
   fi
 }
 
-# Compare and delete: moving a directory is atomic, so one reclaimer wins. $2 is the owner PID that was
-# judged dead ("" for a lock without one), read once by the caller. The moved lock is removed only if it still
-# names that owner; otherwise another owner took it in between and it goes back.
+# Deletes a stale lock only while it still names the owner judged dead ($2: its PID, or "" for a lock without
+# one), read once by the caller. Reclaimers serialize on a guard file that is never removed, and the lock is never
+# renamed: a live owner's lock must stay in place, or a third process could enter while it is moved aside.
+# Python does the checks because macOS has no flock CLI; the hook already requires python3.
 lock_reclaim() {
-  local lock=$1 dead=$2 moved
-  moved="$lock.reclaim.$$"
-  [ -e "$moved" ] && return 0
-  mv "$lock" "$moved" 2>/dev/null || return 0
-  if [ "$(cat "$moved/pid" 2>/dev/null)" = "$dead" ] \
-    && { [ -n "$dead" ] || [ -n "$(find "$moved" -maxdepth 0 -mmin +10 2>/dev/null)" ]; }; then
-    rm -f "$moved/pid"
-    rmdir "$moved" 2>/dev/null || true
-  elif [ -e "$lock" ] || ! mv "$moved" "$lock" 2>/dev/null; then
-    rm -f "$moved/pid"
-    rmdir "$moved" 2>/dev/null || true
-  fi
+  python3 - "$1" "$2" "$(dirname "$1")/.refresh.reclaim.guard" <<'PY' 2>/dev/null || true
+import fcntl, os, sys, time
+
+lock, dead, guard = sys.argv[1:4]
+try:
+    fd = os.open(guard, os.O_RDWR | os.O_CREAT, 0o644)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(0)  # another reclaimer is working, or the guard is unavailable: leave the lock alone
+pid_file = os.path.join(lock, 'pid')
+try:
+    with open(pid_file) as f:
+        current = f.read().rstrip('\n')
+except FileNotFoundError:
+    current = ''
+except OSError:
+    sys.exit(0)
+if current != dead:
+    sys.exit(0)  # the lock changed hands since the caller judged its owner dead
+if dead.isdigit() and int(dead) > 0:
+    try:
+        os.kill(int(dead), 0)
+        sys.exit(0)  # owner alive
+    except ProcessLookupError:
+        pass  # no such process: the owner is gone
+    except OSError:
+        sys.exit(0)  # e.g. EPERM: the process exists
+else:
+    try:
+        if os.stat(lock).st_mtime > time.time() - 600:
+            sys.exit(0)  # a lock without a live PID is trusted for 10 minutes
+    except OSError:
+        sys.exit(0)
+try:
+    os.unlink(pid_file)
+except FileNotFoundError:
+    pass
+try:
+    os.rmdir(lock)
+except OSError:
+    pass
+PY
   return 0
 }
 
