@@ -364,10 +364,21 @@ function launchLine(launch: Omit<Launch, "line">): string {
   return parts.join(" ");
 }
 
-// The root of the linked worktree that cwd sits in, or null for a main checkout or a path outside git. A submodule's
-// .git file is not a worktree, so the walk goes on to its superproject.
+const isMissingPath = (error: unknown): boolean => {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+};
+
+// The root of the linked worktree that cwd sits in, or null for a main checkout, a path outside git or a path that no
+// longer exists (nothing to hold). A submodule's .git file is not a worktree, so the walk goes on to its superproject.
 export function worktreeRoot(cwd: string): string | null {
-  let dir = realpathSync(cwd);
+  let dir: string;
+  try {
+    dir = realpathSync(cwd);
+  } catch (error) {
+    if (isMissingPath(error)) return null;
+    throw error;
+  }
   for (;;) {
     const marker = join(dir, ".git");
     if (existsSync(marker)) {
@@ -617,6 +628,9 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     try {
       holdSessionRoot(ctx.cwd);
+      if (!isDirectory(ctx.cwd) && ctx.hasUI) {
+        ctx.ui.notify(`Handoff: the session directory ${ctx.cwd} is no longer a directory; nothing holds it against the worktree reaper`, "warning");
+      }
     } catch (error) {
       reportError(ctx, error);
     }

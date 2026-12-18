@@ -73,6 +73,7 @@ export class SessionManager {
 # the list of Pi calls and UI messages each step made.
 HARNESS = r'''
 import { execFileSync } from "node:child_process";
+import { rmSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 
@@ -176,6 +177,11 @@ for (const step of steps) {
   state.flags = step.flags ?? {};
   const argv = process.argv.length;
   process.argv.push(...(step.argv ?? []));
+  if (step.call === "remove") {
+    rmSync(step.path, { recursive: true, force: true });
+    out.push(null);
+    continue;
+  }
   if (step.call === "held") {
     out.push(heldDirs());
     continue;
@@ -1097,6 +1103,41 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertEqual(reloaded, ['reloaded'])
         self.assertEqual(same, [str(linked)])
         self.assertEqual(moved, [str(second)])
+
+    def test_session_in_a_deleted_directory_holds_nothing_and_warns(self):
+        self.require_lsof()
+        gone = self.root / 'gone'
+        started, held = self.run_steps(self.session_started(gone), {'call': 'held'})
+        self.assertEqual(held, [])
+        self.assertIn(['notify', f'Handoff: the session directory {gone} is no longer a directory; '
+                                 'nothing holds it against the worktree reaper', 'warning'], started)
+        self.assertEqual([call for call in started if call[0] == 'notify' and call[2] == 'error'], [])
+
+    def test_reload_after_the_held_worktree_is_deleted_releases_it(self):
+        self.require_lsof()
+        linked = self.linked_worktree('linked')
+        started, held, _, reloaded, held_after = self.run_steps(
+            self.session_started(linked),
+            {'call': 'held'},
+            {'call': 'remove', 'path': str(linked)},
+            self.session_started(linked, reason='reload'),
+            {'call': 'held'},
+        )
+        self.assertEqual(held, [str(linked)])
+        self.assertEqual(held_after, [])
+        self.assertIn(['notify', f'Handoff: the session directory {linked} is no longer a directory; '
+                                 'nothing holds it against the worktree reaper', 'warning'], reloaded)
+        self.assertEqual([call for call in reloaded if call[0] == 'notify' and call[2] == 'error'], [])
+
+    def test_other_filesystem_errors_are_still_reported(self):
+        self.require_lsof()
+        loop = self.root / 'loop'
+        loop.symlink_to(loop)
+        started, held = self.run_steps(self.session_started(loop), {'call': 'held'})
+        self.assertEqual(held, [])
+        errors = [call for call in started if call[0] == 'notify' and call[2] == 'error']
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0][1].startswith('Handoff: ELOOP'), errors[0][1])
 
     def test_switch_holds_the_target_root_until_the_switch_settles(self):
         self.require_lsof()
