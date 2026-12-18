@@ -392,7 +392,7 @@ class GraphStatusTests(unittest.TestCase):
 
     def status(self, mode, path=None):
         result = subprocess.run([str(SCRIPT), mode, str(path or self.repo)], text=True,
-                                capture_output=True, env=self.env)
+                                capture_output=True, env=self.env, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.strip()
 
@@ -534,10 +534,14 @@ class GraphStatusTests(unittest.TestCase):
         holder = self.hold_guard()
         self.env['GRAPHIFY_ENSURE_WAIT'] = '0'
         self.assertEqual(self.status('--ensure'), 'graph_status=busy')
-        self.assertFalse(self.lock().exists())
+        self.assertFalse((self.lock() / 'pid').exists())
         self.assertEqual(self.calls_made(), [])
         holder.stdin.close()
         holder.wait()
+        old = time.time() - 15 * 60
+        os.utime(self.lock(), (old, old))
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        self.assertEqual(self.calls_made(), ['update .'])
 
     def test_reclaim_never_moves_a_lock_taken_over_after_the_dead_pid_read(self):
         # Another owner takes the lock after the reclaimer read the dead PID. The live lock must stay in place:

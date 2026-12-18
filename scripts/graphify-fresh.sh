@@ -82,7 +82,8 @@ PY
 # Writes the owner's PID into a lock this process just created, waiting up to $3 seconds for the guard. It runs
 # under the reclaim guard, so a reclaimer cannot delete the lock between this write and the owner's check, and
 # O_EXCL refuses a lock already naming an owner. Exit 1: the lock was removed or taken over meanwhile, so the
-# caller must not build. Exit 2: the guard stayed busy; the caller removes its empty lock (rmdir, a no-op otherwise).
+# caller must not build. Exit 2: the guard stayed busy; the lock is left PID-less and ages out like one whose
+# acquirer died, since removing it here could delete a successor's lock.
 lock_publish() {
   python3 - "$1" "$2" "$3" "$(dirname "$1")/.refresh.reclaim.guard" <<'PY'
 import fcntl, os, sys, time
@@ -174,7 +175,7 @@ graph_ensure() {
   _graphify_owner=$$
   trap 'lock_release "$_graphify_lock" "$_graphify_owner"; exit 1' INT TERM
   trap 'lock_release "$_graphify_lock" "$_graphify_owner"' EXIT
-  lock_publish "$lock" "$$" $((deadline - $(date +%s))) || { rmdir "$lock" 2>/dev/null; echo graph_status=busy; return; }
+  lock_publish "$lock" "$$" $((deadline - $(date +%s))) || { echo graph_status=busy; return; }
   # The previous holder may have finished between the check and the acquisition: reuse its build.
   if graph_fresh "$out" "$key"; then
     echo graph_status=ready
@@ -266,7 +267,7 @@ if [ -n "$seed_from" ] || [ "$(cat "$out/.fresh-key" 2>/dev/null)" != "$key" ]; 
       trap '' HUP
       # The subshell's own PID: $BASHPID needs bash 4, and macOS /bin/bash is 3.2.
       owner=$(exec sh -c 'echo "$PPID"')
-      lock_publish "$lock" "$owner" 30 || { rmdir "$lock" 2>/dev/null; exit 0; }
+      lock_publish "$lock" "$owner" 30 || exit 0
       cd "$top" || exit 0
       if [ -n "$seed_from" ]; then
         for f in graph.json manifest.json GRAPH_REPORT.md .graphify_*; do
