@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Helper for the new-worktree command.
 #
-#   new-worktree-setup.sh <codex|claude> <branch-name> [<base-ref>]
+#   new-worktree-setup.sh <branch-name> [<base-ref>]
 #
 # Runs the deterministic steps of worktree creation in order: detect
 # flow/trunk (unless <base-ref> is given), create the worktree+branch,
@@ -13,12 +13,13 @@
 # Run from any worktree of the repository.
 set -uo pipefail
 
-usage='usage: new-worktree-setup.sh <codex|claude> <branch-name> [<base-ref>]'
-client="${1:?$usage}"
-case "$client" in -*) echo "status=blocked reason=unknown-option:$client"; exit 0 ;; esac
-case "$client" in codex|claude) ;; *) echo "status=blocked reason=invalid-client"; exit 0 ;; esac
-branch="${2:?branch name required}"
-base_ref="${3:-}"
+usage='usage: new-worktree-setup.sh <branch-name> [<base-ref>]'
+branch="${1:?$usage}"
+case "$branch" in -*) echo "status=blocked reason=unknown-option:$branch"; exit 0 ;; esac
+# A pre-change call passed the client first; refuse it rather than reading the client as a branch.
+if [[ "$branch" == codex || "$branch" == claude ]] && (( $# >= 2 )); then echo "status=blocked reason=legacy-client-argument"; exit 0; fi
+(( $# <= 2 )) || { echo "status=blocked reason=too-many-arguments"; exit 0; }
+base_ref="${2:-}"
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 
@@ -54,12 +55,17 @@ echo "trunk=$trunk"
 
 # --- worktree + branch ---
 slug="$(echo "$branch" | tr '/' '-')"
-wt_rel=".$client/worktrees/$slug"
+wt_rel=".worktrees/$slug"
 wt_abs="$repo_root/$wt_rel"
+
+if [[ -L "$repo_root/.worktrees" ]]; then
+  echo "status=blocked reason=worktrees-root-symlink"
+  exit 0
+fi
 
 if ! git check-ignore -q "$wt_rel/"; then
   exclude="$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude"
-  printf '\n/%s/worktrees/\n' ".$client" >> "$exclude" || { echo "status=blocked reason=exclude-write-failed"; exit 0; }
+  printf '\n/.worktrees/\n' >> "$exclude" || { echo "status=blocked reason=exclude-write-failed"; exit 0; }
   git check-ignore -q "$wt_rel/" || { echo "status=blocked reason=worktree-not-ignored"; exit 0; }
 fi
 
@@ -97,6 +103,10 @@ fi
 base_sha=$(git rev-parse --verify --quiet "$base_for_add^{commit}") || { echo "status=blocked reason=base-ref-unresolved"; exit 0; }
 if ! git worktree add -b "$branch" "$wt_rel" "$base_sha" >/dev/null 2>&1; then
   rollback_new_worktree worktree-add-failed
+fi
+# The marker lives in the checkout's private Git directory, so Git removes it with the checkout.
+if ! marker_dir="$(git -C "$wt_abs" rev-parse --absolute-git-dir 2>/dev/null)" || ! printf 'v1\n' > "$marker_dir/agent-config-managed"; then
+  rollback_new_worktree managed-marker-failed
 fi
 echo "worktree_path=$wt_abs"
 echo "branch=$branch"

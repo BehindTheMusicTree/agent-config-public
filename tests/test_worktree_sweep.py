@@ -79,8 +79,14 @@ class WorktreeSweepTests(unittest.TestCase):
     def branch_exists(self, branch):
         return bool(git(self.repo, 'branch', '--list', branch).strip())
 
-    def assert_swept(self, relative):
+    def mark_managed(self, path, content='v1\n'):
+        git_dir = git(path, 'rev-parse', '--absolute-git-dir').strip()
+        Path(git_dir, 'agent-config-managed').write_text(content)
+
+    def assert_swept(self, relative, managed=False):
         path = self.merged_worktree(relative)
+        if managed:
+            self.mark_managed(path)
         output = self.sweep()
         self.assertIn(f'removed-worktree={path}', output)
         self.assertNotIn('summary:', output)
@@ -92,6 +98,18 @@ class WorktreeSweepTests(unittest.TestCase):
 
     def test_removes_a_merged_codex_worktree(self):
         self.assert_swept('.codex/worktrees/feat-x')
+
+    def test_removes_a_merged_managed_worktree(self):
+        self.assert_swept('.worktrees/feat-x', managed=True)
+
+    def test_keeps_manual_or_unrecognised_worktrees_in_worktrees_directory(self):
+        manual = self.merged_worktree('.worktrees/manual')
+        unknown = self.merged_worktree('.worktrees/unknown', branch='feat/y')
+        self.mark_managed(unknown, content='v2\n')
+        output = self.sweep()
+        self.assertNotIn('removed-worktree=', output)
+        self.assertTrue(manual.exists())
+        self.assertTrue(unknown.exists())
 
     def test_leaves_worktrees_outside_the_agent_directories(self):
         inside = self.merged_worktree('.claude/worktrees/feat-x')

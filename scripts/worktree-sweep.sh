@@ -4,8 +4,9 @@
 #
 #   worktree-sweep.sh --git-root <dir> --min-idle-minutes <n> [--log <file>]
 #
-# Every linked worktree under <repo>/.claude/worktrees or
-# <repo>/.codex/worktrees of the repositories directly under the git root goes
+# Every linked worktree under <repo>/.worktrees (marked by new-worktree-setup.sh),
+# <repo>/.claude/worktrees or <repo>/.codex/worktrees of the repositories directly
+# under the git root goes
 # to one `clean-repos.sh apply --only-path ...` call, which owns every safety
 # check (merged, clean, no agent session, no process churn, not recently
 # active). The compose projects of each removed worktree are then downed.
@@ -52,10 +53,18 @@ remove_legacy_reapers() {
 }
 
 add_target() {
-  local main="$1" path="$2" physical
+  local main="$1" path="$2" physical marker
   [[ -n "$path" && -d "$path" ]] || return 0
   physical="$(canonical_dir "$path")" || return 0
-  [[ "$physical" == "$main/.claude/worktrees/"* || "$physical" == "$main/.codex/worktrees/"* ]] || return 0
+  case "$physical" in
+    "$main/.claude/worktrees/"*|"$main/.codex/worktrees/"*) ;;
+    # .worktrees is also a manual location: only checkouts created by new-worktree-setup.sh qualify.
+    "$main/.worktrees/"*)
+      marker="$(git -C "$physical" rev-parse --absolute-git-dir 2>/dev/null)/agent-config-managed" || return 0
+      [[ -f "$marker" && ! -L "$marker" && "$(cat "$marker")" == v1 ]] || return 0
+      ;;
+    *) return 0 ;;
+  esac
   targets+=("$path")
 }
 
