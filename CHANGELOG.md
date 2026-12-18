@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.30.3](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.30.2...v6.30.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* **pi:** ignore a deleted session directory at session start ([#332](https://github.com/BehindTheMusicTree/agent-config-public/issues/332)) ([a02c6fa](https://github.com/BehindTheMusicTree/agent-config-public/commit/a02c6fae00d63272603980d4ef825772ae02fd90))
+
 ## [6.30.2](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.30.1...v6.30.2) (2026-12-18)
 
 
