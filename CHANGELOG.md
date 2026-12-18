@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [6.30.2](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.30.1...v6.30.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **clean-repos:** keep worktrees an idle Pi session holds open ([#329](https://github.com/BehindTheMusicTree/agent-config-public/issues/329)) ([ba36feb](https://github.com/BehindTheMusicTree/agent-config-public/commit/ba36febc9275f2e420de1a22947b374130152c65))
+
 ## [6.30.1](https://github.com/BehindTheMusicTree/agent-config-public/compare/v6.30.0...v6.30.1) (2026-12-18)
 
 
