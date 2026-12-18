@@ -72,7 +72,7 @@ Then index the new branch, so the session's graph matches the checkout:
 "${CLAUDE_PLUGIN_ROOT}/scripts/graphify-fresh.sh" --ensure "$(git rev-parse --show-toplevel)"
 ```
 
-It prints one `graph_status=` line and never fails the refresh; it can wait up to 300 s for a live build, then builds, so give the command a timeout above 300 s plus the build time; a build cut short leaves the graph stale until the next refresh: `ready` (the graph matches the new branch), `disabled` or `unavailable` (the repository does not use Graphify, or the CLI is missing; say nothing more), `busy` (a build outlasted the wait and continues in the background), `failed` (point to `graphify-out/refresh.log`). Do not delete `graphify-out/`.
+It prints one `graph_status=` line and never fails the refresh; it can wait up to 300 s for a live build, then builds, so give the command a timeout above 300 s plus the build time; a build cut short leaves the graph stale until the next refresh: `ready` (the graph matches the new branch), `disabled` or `unavailable` (the repository does not use Graphify, or the CLI or python3 is missing; say nothing more), `busy` (the lock is held by a live build or awaits stale-lock recovery; this call started no build), `failed` (point to `graphify-out/refresh.log`). Do not delete `graphify-out/`.
 
 ## Step 9 — Detect how the project is served
 

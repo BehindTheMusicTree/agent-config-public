@@ -38,6 +38,8 @@ class RenderTests(unittest.TestCase):
                 self.assertGreater(ensure, switch)
                 output = content.partition('## Output format')[2]
                 self.assertIn('graph_status=', output)
+                self.assertIn('awaits stale-lock recovery', step8)
+                self.assertIn('the repository does not use Graphify, or the CLI or python3 is missing', step8)
 
     def test_write_failure_restores_previous_outputs(self):
         spec = importlib.util.spec_from_file_location('render_workflows', SCRIPT)

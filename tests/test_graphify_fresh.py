@@ -516,6 +516,46 @@ class GraphStatusTests(unittest.TestCase):
     def test_ensure_recovers_a_stale_lock_whose_pid_exceeds_the_int_digit_limit(self):
         self.stale_pid_recovers('9' * 5000)
 
+    def test_ensure_recovers_a_stale_lock_whose_pid_is_zero_or_negative(self):
+        # kill -0 0 and kill -0 -1 signal a process group or every process: these PIDs are judged by age.
+        for pid in ('0', '000', '-1'):
+            with self.subTest(pid=pid):
+                self.setUp()
+                self.stale_pid_recovers(pid)
+
+    def test_orphaned_build_keeps_the_lock_until_it_exits(self):
+        # The ensure shell dies while its graphify build runs: another caller must not start a second build.
+        started, release = (Path(self.temp.name).resolve() / n for n in ('started', 'release'))
+        (self.bin / 'graphify').write_text(
+            '#!/bin/bash\n'
+            f'echo "$*" >> "{self.calls}"\n'
+            'if [ "$1" = update ]; then\n'
+            f'  touch "{started}"\n'
+            f'  for i in $(seq 1 100); do [ -e "{release}" ] && break; sleep 0.1; done\n'
+            '  mkdir -p graphify-out; echo "{}" > graphify-out/graph.json\n'
+            'fi\n')
+        owner = subprocess.Popen([str(SCRIPT), '--ensure', str(self.repo)], env=self.env,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(owner.wait)
+        self.addCleanup(lambda: release.touch())
+        for _ in range(100):
+            if started.exists():
+                break
+            time.sleep(0.05)
+        self.assertTrue(started.exists())
+        owner.kill()
+        owner.wait()
+        self.env['GRAPHIFY_ENSURE_WAIT'] = '0'
+        self.assertEqual(self.status('--ensure'), 'graph_status=busy')
+        self.assertEqual(self.calls_made(), ['update .'])
+        release.touch()
+        for _ in range(100):
+            if (self.repo / 'graphify-out/graph.json').exists():
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.status('--ensure'), 'graph_status=ready')
+        self.assertEqual(self.calls_made(), ['update .', 'update .'])
+
     def hold_guard(self):
         # Holds the reclaim guard until the returned process's stdin is closed.
         (self.repo / 'graphify-out').mkdir(exist_ok=True)
