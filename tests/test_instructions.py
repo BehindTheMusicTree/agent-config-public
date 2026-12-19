@@ -22,36 +22,25 @@ class InstructionsTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix='agent config tests ')
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
-        self.home = self.base / 'claude home'
+        self.home = self.base / 'agent home'
         self.home.mkdir()
 
     def install(self, outputs):
         installer.apply(installer.prepare(self.home, outputs))
 
     def test_scopes_are_preserved_and_adapters_are_separate(self):
-        claude = installer.render(ROOT, 'claude')
-        codex = installer.render(ROOT, 'codex')['AGENTS.md']
+        pi = installer.render(ROOT, 'pi')['AGENTS.md']
         common = (ROOT / 'instructions/global.md').read_text().strip()
-        self.assertIn(common, claude['CLAUDE.md'])
-        self.assertIn(common, codex)
-        self.assertIn('/graphify', claude['CLAUDE.md'])
-        # Generated paths embed the checkout location, which may itself contain "graphify".
-        self.assertNotIn('/graphify', codex.replace(str(ROOT), ''))
+        self.assertIn(common, pi)
         for name, rule in installer.load_scopes(ROOT).items():
             source = ROOT / rule['source']
-            self.assertIn(str(source), codex)
+            self.assertIn(str(source), pi)
+            self.assertNotIn(source.read_text().strip(), pi)
             if 'paths' in rule:
-                rendered = claude[f'rules/agent-config-{name}.md']
-                meta = yaml.safe_load(rendered.split('---', 2)[1])
-                self.assertEqual(meta['paths'], rule['paths'])
-                self.assertIn(source.read_text().strip(), rendered)
-                self.assertNotIn(source.read_text().strip(), claude['CLAUDE.md'])
-                self.assertNotIn(source.read_text().strip(), codex)
                 for pattern in rule['paths']:
-                    self.assertIn(pattern, codex)
+                    self.assertIn(pattern, pi)
             else:
-                self.assertIn(rule['when'], claude['CLAUDE.md'])
-                self.assertIn(str(source), claude['CLAUDE.md'])
+                self.assertIn(rule['when'], pi)
 
     def test_kiro_rules_are_native_steering_files(self):
         kiro = installer.render(ROOT, 'kiro')
@@ -103,14 +92,12 @@ class InstructionsTests(unittest.TestCase):
     def test_planning_guide_is_routed_once_without_inlining(self):
         guide = ROOT / 'instructions/rules/implementation-plans.md'
         sources = {'public': ROOT, 'private': self.private_source()}
-        for agent, entry in [('claude', 'CLAUDE.md'), ('codex', 'AGENTS.md')]:
-            for content in [installer.render(ROOT, agent)[entry], installer.render_sources(sources, agent)[entry]]:
-                with self.subTest(agent=agent):
-                    routes = [line for line in content.splitlines() if str(guide) in line]
-                    self.assertEqual(len(routes), 1)
-                    self.assertIn('in chat or in a file', routes[0])
-                    self.assertIn('during handoff', routes[0])
-                    self.assertNotIn(guide.read_text().splitlines()[0], content)
+        for content in [installer.render(ROOT, 'pi')['AGENTS.md'], installer.render_sources(sources, 'pi')['AGENTS.md']]:
+            routes = [line for line in content.splitlines() if str(guide) in line]
+            self.assertEqual(len(routes), 1)
+            self.assertIn('in chat or in a file', routes[0])
+            self.assertIn('during handoff', routes[0])
+            self.assertNotIn(guide.read_text().splitlines()[0], content)
 
     def test_explicit_model_request_takes_precedence_over_phase_defaults(self):
         pi = (ROOT / 'adapters/pi.md').read_text()
@@ -142,16 +129,16 @@ class InstructionsTests(unittest.TestCase):
         (private / 'instructions/scopes.json').write_text(json.dumps({
             'internal': {'source': 'instructions/rules/internal.md', 'paths': ['**/*.py']},
         }))
-        original = self.home / 'CLAUDE.md'
+        original = self.home / 'AGENTS.md'
         original.write_text('Personal original')
         sources = {'public': ROOT, 'private': private}
-        claude = installer.render_sources(sources, 'claude')
-        codex = installer.render_sources(sources, 'codex')
-        self.assertIn('Private working agreements', claude['CLAUDE.md'])
-        self.assertIn('Private rule', claude['rules/agent-config-private-internal.md'])
-        self.assertIn(str(private / 'instructions/rules/internal.md'), codex['AGENTS.md'])
-        self.install(claude)
-        self.assertEqual(installer.prepare(self.home, claude), [])
+        pi = installer.render_sources(sources, 'pi')
+        kiro = installer.render_sources(sources, 'kiro')
+        self.assertIn('Private working agreements', pi['AGENTS.md'])
+        self.assertIn('Private rule', kiro['steering/agent-config-private-internal.md'])
+        self.assertIn(str(private / 'instructions/rules/internal.md'), pi['AGENTS.md'])
+        self.install(pi)
+        self.assertEqual(installer.prepare(self.home, pi), [])
         installer.apply(installer.prepare(self.home, {}, restore=True))
         self.assertEqual(original.read_text(), 'Personal original')
 
@@ -170,27 +157,26 @@ class InstructionsTests(unittest.TestCase):
 
     def test_composed_sources_share_one_title_and_routing_section(self):
         sources = {'public': ROOT, 'private': self.private_source()}
-        for agent in ('claude', 'codex'):
-            entry = installer.render_sources(sources, agent)['CLAUDE.md' if agent == 'claude' else 'AGENTS.md']
-            self.assertEqual(entry.count('# Shared working agreements'), 1)
-            self.assertEqual(entry.count('## Shared rules to read when applicable'), 1)
-            self.assertIn('Working on internal code', entry)
-            self.assertLess(entry.index('Private working agreements'), entry.index('## Shared rules'))
+        entry = installer.render_sources(sources, 'pi')['AGENTS.md']
+        self.assertEqual(entry.count('# Shared working agreements'), 1)
+        self.assertEqual(entry.count('## Shared rules to read when applicable'), 1)
+        self.assertIn('Working on internal code', entry)
+        self.assertLess(entry.index('Private working agreements'), entry.index('## Shared rules'))
 
     def test_only_first_source_may_define_title(self):
         sources = {'public': ROOT, 'private': self.private_source('# Private agreements\n\nText')}
         with self.assertRaisesRegex(ValueError, 'Only the first source'):
-            installer.render_sources(sources, 'claude')
+            installer.render_sources(sources, 'pi')
 
     def test_workflow_policy_sources_are_rejected(self):
         sources = {'public': ROOT, 'private': self.private_source(policies={'create-pr': 'Merge with --admin.'})}
-        for agent in ('claude', 'codex'):
+        for agent in ('kiro', 'pi'):
             with self.assertRaisesRegex(ValueError, 'Workflow policies are no longer supported'):
                 installer.render_sources(sources, agent)
 
     def test_single_source_with_workflow_policies_is_rejected(self):
         with self.assertRaisesRegex(ValueError, 'Workflow policies are no longer supported'):
-            installer.render(self.private_source(policies={'create-pr': 'Text'}), 'claude')
+            installer.render(self.private_source(policies={'create-pr': 'Text'}), 'pi')
 
     def legacy_policy_install(self):
         relative = 'agent-config/workflow-policies/create-pr.md'
@@ -203,7 +189,7 @@ class InstructionsTests(unittest.TestCase):
 
     def test_reinstall_removes_legacy_workflow_policy(self):
         relative = self.legacy_policy_install()
-        outputs = installer.render(ROOT, 'claude')
+        outputs = installer.render(ROOT, 'pi')
         self.install(outputs)
         self.assertFalse((self.home / relative).exists())
         self.assertNotIn(relative, json.loads((self.home / installer.STATE).read_text())['files'])
@@ -225,28 +211,27 @@ class InstructionsTests(unittest.TestCase):
 
     def test_first_install_backup_reinstall_update_and_restore(self):
         original = '# Personal instructions\n'
-        path = self.home / 'CLAUDE.md'
+        path = self.home / 'AGENTS.md'
         path.write_text(original)
         path.chmod(0o640)
         unrelated = self.home / 'rules/private.md'
         unrelated.parent.mkdir()
         unrelated.write_text('Unrelated user rule')
-        outputs = installer.render(ROOT, 'claude')
+        outputs = installer.render(ROOT, 'pi')
         self.install(outputs)
         self.assertEqual(installer.prepare(self.home, outputs), [])
-        outputs['CLAUDE.md'] += '\nNew shared instruction\n'
+        outputs['AGENTS.md'] += '\nNew shared instruction\n'
         self.install(outputs)
         installer.apply(installer.prepare(self.home, {}, restore=True))
         self.assertEqual(path.read_text(), original)
         self.assertEqual(path.stat().st_mode & 0o777, 0o640)
         self.assertEqual(unrelated.read_text(), 'Unrelated user rule')
-        self.assertFalse((self.home / 'rules/agent-config-python.md').exists())
         self.assertFalse((self.home / installer.STATE).exists())
 
     def test_local_edits_block_install_and_restore(self):
-        outputs = installer.render(ROOT, 'claude')
+        outputs = installer.render(ROOT, 'pi')
         self.install(outputs)
-        path = self.home / 'CLAUDE.md'
+        path = self.home / 'AGENTS.md'
         path.write_text(path.read_text() + '\nManual preference\n')
         for restore in (False, True):
             with self.assertRaisesRegex(ValueError, 'Locally modified'):
@@ -254,11 +239,11 @@ class InstructionsTests(unittest.TestCase):
         self.assertIn('Manual preference', path.read_text())
 
     def test_removed_scope_restores_original_rule(self):
-        relative = 'rules/agent-config-python.md'
+        relative = 'steering/agent-config-python.md'
         path = self.home / relative
         path.parent.mkdir()
         path.write_text('Previous rule')
-        outputs = installer.render(ROOT, 'claude')
+        outputs = installer.render(ROOT, 'kiro')
         self.install(outputs)
         del outputs[relative]
         self.install(outputs)
@@ -267,21 +252,21 @@ class InstructionsTests(unittest.TestCase):
     def test_refuses_existing_symlink(self):
         target = self.base / 'elsewhere.md'
         target.write_text('Keep me')
-        (self.home / 'CLAUDE.md').symlink_to(target)
+        (self.home / 'AGENTS.md').symlink_to(target)
         with self.assertRaisesRegex(ValueError, 'symlink'):
-            installer.prepare(self.home, installer.render(ROOT, 'claude'))
+            installer.prepare(self.home, installer.render(ROOT, 'pi'))
         self.assertEqual(target.read_text(), 'Keep me')
 
     def test_refuses_external_rule_directory(self):
         external = self.base / 'external rules'
         external.mkdir()
-        (self.home / 'rules').symlink_to(external, target_is_directory=True)
+        (self.home / 'steering').symlink_to(external, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, 'external'):
-            installer.prepare(self.home, installer.render(ROOT, 'claude'))
+            installer.prepare(self.home, installer.render(ROOT, 'kiro'))
 
     def test_write_failure_rolls_back(self):
-        (self.home / 'CLAUDE.md').write_text('Original')
-        changes = installer.prepare(self.home, installer.render(ROOT, 'claude'))
+        (self.home / 'AGENTS.md').write_text('Original')
+        changes = installer.prepare(self.home, installer.render(ROOT, 'pi'))
         real_write = installer.write_snapshot
         counter = 0
 
@@ -295,23 +280,23 @@ class InstructionsTests(unittest.TestCase):
         with patch.object(installer, 'write_snapshot', side_effect=fail_second):
             with self.assertRaises(PermissionError):
                 installer.apply(changes)
-        self.assertEqual((self.home / 'CLAUDE.md').read_text(), 'Original')
+        self.assertEqual((self.home / 'AGENTS.md').read_text(), 'Original')
         self.assertFalse((self.home / installer.STATE).exists())
 
     def test_detects_changes_after_preflight(self):
-        outputs = installer.render(ROOT, 'claude')
+        outputs = installer.render(ROOT, 'pi')
         changes = installer.prepare(self.home, outputs)
-        (self.home / 'CLAUDE.md').write_text('Concurrent edit')
+        (self.home / 'AGENTS.md').write_text('Concurrent edit')
         with self.assertRaisesRegex(ValueError, 'changed since preflight'):
             installer.apply(changes)
-        self.assertEqual((self.home / 'CLAUDE.md').read_text(), 'Concurrent edit')
+        self.assertEqual((self.home / 'AGENTS.md').read_text(), 'Concurrent edit')
 
     def test_deterministic_render_from_checkout_with_spaces(self):
         root = self.base / 'checkout with spaces'
         for directory in ('instructions', 'adapters'):
             shutil.copytree(ROOT / directory, root / directory)
-        first = installer.render(root, 'codex')
-        self.assertEqual(first, installer.render(root, 'codex'))
+        first = installer.render(root, 'pi')
+        self.assertEqual(first, installer.render(root, 'pi'))
         self.assertIn(str(root / 'instructions/rules/python.md'), first['AGENTS.md'])
 
     def test_invalid_scope_fails_instead_of_becoming_global(self):
@@ -327,7 +312,7 @@ class InstructionsTests(unittest.TestCase):
     def cli(self, *args):
         return subprocess.run([
             sys.executable, str(ROOT / 'scripts/install-instructions.py'),
-            '--claude-home', str(self.home), '--codex-home', str(self.base / 'codex home'),
+            '--pi-home', str(self.home), '--kiro-home', str(self.base / 'kiro home'),
             *args,
         ], text=True, capture_output=True, env={
             **os.environ,
@@ -339,21 +324,12 @@ class InstructionsTests(unittest.TestCase):
 
     def test_cli_dry_run_apply_check_restore(self):
         self.assertEqual(self.cli().returncode, 0)
-        self.assertFalse((self.home / 'CLAUDE.md').exists())
+        self.assertFalse((self.home / 'AGENTS.md').exists())
         self.assertEqual(self.cli('--check').returncode, 1)
         self.assertEqual(self.cli('--apply').returncode, 0)
         self.assertEqual(self.cli('--check').returncode, 0)
         self.assertEqual(self.cli('--restore').returncode, 0)
-        self.assertFalse((self.base / 'codex home/AGENTS.md').exists())
-
-    def test_codex_override_blocks_entire_install(self):
-        codex = self.base / 'codex home'
-        codex.mkdir()
-        (codex / 'AGENTS.override.md').write_text('Existing override')
-        result = self.cli('--apply')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('masks AGENTS.md', result.stderr)
-        self.assertFalse((self.home / 'CLAUDE.md').exists())
+        self.assertFalse((self.base / 'kiro home/steering/AGENTS.md').exists())
 
 
 if __name__ == '__main__':

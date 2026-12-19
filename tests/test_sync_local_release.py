@@ -40,19 +40,15 @@ class LocalReleaseTests(unittest.TestCase):
         shutil.copy(ROOT / 'scripts/graphify-fresh.sh', self.repo / 'scripts/graphify-fresh.sh')
         shutil.copy(ROOT / 'scripts/graphify-notice.txt', self.repo / 'scripts/graphify-notice.txt')
         shutil.copy(ROOT / 'scripts/kiro-handoff-hook.py', self.repo / 'scripts/kiro-handoff-hook.py')
-        (self.repo / '.claude-plugin').mkdir()
-        (self.repo / '.claude-plugin/plugin.json').write_text(json.dumps({'version': '1.0.0'}))
+        (self.repo / 'version.json').write_text(json.dumps({'version': '1.0.0'}))
         (self.repo / 'skills/example').mkdir(parents=True)
         (self.repo / 'skills/example/SKILL.md').write_text('# example\n')
         self.git('add', '.')
         self.git('commit', '-qm', 'release')
         self.git('tag', 'v1.0.0')
-        self.claude = self.base / 'claude'
-        self.codex = self.base / 'codex'
+        self.kiro = self.base / 'kiro'
+        self.pi = self.base / 'pi'
         self.releases = self.base / 'releases'
-        plugin = patch.object(sync.plugins, 'install')
-        self.plugin = plugin.start()
-        self.addCleanup(plugin.stop)
         # The real graphify CLI is not required by these tests; fake-CLI tests set their own command.
         external = patch.dict(sync.external_skills.PROVIDERS['graphify'], {'command': 'missing-graphify-for-tests'})
         external.start()
@@ -61,86 +57,29 @@ class LocalReleaseTests(unittest.TestCase):
     def git(self, *args):
         subprocess.run(['git', '-C', str(self.repo), *args], check=True, capture_output=True)
 
-    def execute(self):
-        return sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex)
+    def homes(self, **overrides):
+        return {'kiro': self.kiro, 'pi': self.pi, **overrides}
 
-    def test_installs_and_repeats_from_tag(self):
-        calls = self.enterContext(retired_client_traps())
-        source = self.execute()
-        self.assertEqual((self.codex / 'skills/example').resolve(), source / 'skills/example')
-        self.assertIn(str(source), (self.codex / 'AGENTS.md').read_text())
-        self.assertTrue((self.claude / 'CLAUDE.md').is_file())
-        # Snapshot immutability: running the installer, twice, must leave no generated files behind.
-        self.assertEqual(list(source.rglob('*.pyc')), [])
-        self.assertEqual(self.execute(), source)
-        self.assertEqual(list(source.rglob('*.pyc')), [])
-        self.assertEqual(calls(), [])
+    def execute(self, **overrides):
+        return sync.synchronize(self.repo, 'v1.0.0', self.releases, homes=self.homes(**overrides))
 
-    def test_kiro_is_synchronized_checked_and_rolled_back(self):
-        kiro = self.base / 'kiro'
-        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
-        self.assertEqual((kiro / 'skills/example').resolve(), source / 'skills/example')
-        self.assertIn(str(source), (kiro / 'steering/AGENTS.md').read_text())
-        self.assertTrue((kiro / '.agent-config-instructions.json').is_file())
-        hooks = json.loads((kiro / 'hooks/agent-config-handoff.json').read_text())
-        self.assertIn(str(source / 'scripts/kiro-handoff-hook.py'), hooks['hooks'][0]['action']['command'])
-        with patch.object(sync.plugins, 'prepare_sources', return_value={}), patch.object(
-                sync.plugins, 'install_sources'):
-            sync.synchronize_sources({'public': self.repo}, self.claude, self.codex, self.base / 'marketplaces',
-                                     kiro_home=self.base / 'kiro-multi')
-        self.assertTrue((self.base / 'kiro-multi/skills/example').is_symlink())
-        self.assertEqual(sync.plan_sources({'public': self.repo}, self.claude, self.codex,
-                                           kiro_home=self.base / 'kiro-multi')[2], [])
-        (self.base / 'kiro-multi/steering/AGENTS.md').write_text('local edit')
-        with self.assertRaises(ValueError):
-            sync.plan_sources({'public': self.repo}, self.claude, self.codex, kiro_home=self.base / 'kiro-multi')
+    def commit_tag(self, message):
+        self.git('add', '.')
+        self.git('commit', '-qm', message)
+        self.git('tag', '-f', 'v1.0.0')
 
-    def test_failed_install_restores_kiro_skills_and_steering(self):
-        kiro = self.base / 'kiro'
-        self.plugin.side_effect = RuntimeError('plugin failed')
-        with self.assertRaisesRegex(RuntimeError, 'local skills and instructions restored'):
-            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
-        self.assertFalse((kiro / 'skills/example').exists())
-        self.assertFalse((kiro / 'steering/AGENTS.md').exists())
-        self.assertFalse((self.codex / 'skills/example').exists())
+    def second_home_fails(self):
+        """Fail the second skill target: the first home is applied, the instructions never are."""
+        real_apply = sync.skills.apply
+        seen = []
 
-    def test_kiro_drift_is_reported_and_shared_skill_directory_rejected(self):
-        kiro = self.base / 'kiro'
-        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
-        self.assertEqual(sync.kiro_drift_source(source, kiro), [])
-        self.assertNotEqual(sync.kiro_drift_source(source, self.base / 'kiro-empty'), [])
-        (kiro / 'hooks/agent-config-handoff.json').unlink()
-        self.assertEqual(sync.kiro_drift_source(source, kiro), [kiro / 'hooks/agent-config-handoff.json'])
-        sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
-        (kiro / 'skills/example').unlink()
-        with self.assertRaisesRegex(ValueError, 'Managed link was modified or removed'):
-            sync.kiro_drift_source(source, kiro)
-        self.assertNotEqual(sync.kiro_drift({'public': self.repo}, self.base / 'kiro-empty'), [])
-        with self.assertRaisesRegex(ValueError, 'must be distinct'):
-            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=self.codex)
+        def apply(target, wanted, links):
+            seen.append(target)
+            if len(seen) == 2:
+                raise RuntimeError('second home failed')
+            real_apply(target, wanted, links)
 
-    def test_pi_is_synchronized_alongside_kiro_and_drift_is_reported(self):
-        kiro, pi = self.base / 'kiro', self.base / 'pi'
-        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro, pi_home=pi)
-        self.assertEqual((pi / 'skills/example').resolve(), source / 'skills/example')
-        self.assertEqual((kiro / 'skills/example').resolve(), source / 'skills/example')
-        entry = (pi / 'AGENTS.md').read_text()
-        self.assertIn('## Pi integration', entry)
-        self.assertIn(str(source), entry)
-        self.assertFalse((pi / 'steering').exists())
-        extension = pi / 'extensions' / sync.pi_extension.NAME
-        self.assertEqual(extension.read_text().split('\n', 1)[0], sync.pi_extension.MARKER)
-        self.assertIn(json.dumps(str(source / 'scripts/graphify-fresh.sh')), extension.read_text())
-        self.assertIn("graphify query '<specific question>' --budget 800", extension.read_text())
-        self.assertEqual(sync.pi_drift_source(source, pi), [])
-        extension.unlink()
-        self.assertEqual(sync.pi_drift_source(source, pi), [extension])
-        sync.instructions.apply(sync.pi_extension.prepare(pi, source))
-        self.assertNotEqual(sync.pi_drift_source(source, self.base / 'pi-empty'), [])
-        self.assertNotEqual(sync.pi_drift({'public': self.repo}, self.base / 'pi-empty'), [])
-        (pi / 'AGENTS.md').write_text('local edit')
-        with self.assertRaises(ValueError):
-            sync.pi_drift_source(source, pi)
+        return patch.object(sync.skills, 'apply', side_effect=apply)
 
     def fake_graphify(self, status=0, version='0.9.129'):
         script = self.base / 'fake-graphify'
@@ -149,8 +88,6 @@ class LocalReleaseTests(unittest.TestCase):
             f'[ "$1" = "--version" ] && {{ echo "graphify {version}"; exit 0; }}\n'
             f'[ {status} -eq 0 ] || {{ echo boom >&2; exit {status}; }}\n'
             'case "$3" in\n'
-            '  claude) dir=.claude/skills/graphify ;;\n'
-            '  codex) dir=.codex/skills/graphify ;;\n'
             '  kiro) dir=.kiro/skills/graphify ;;\n'
             '  pi) dir=.pi/agent/skills/graphify ;;\n'
             'esac\n'
@@ -160,85 +97,147 @@ class LocalReleaseTests(unittest.TestCase):
         script.chmod(0o755)
         return script
 
+    def test_installs_and_repeats_from_tag(self):
+        calls = self.enterContext(retired_client_traps())
+        source = self.execute()
+        self.assertEqual((self.kiro / 'skills/example').resolve(), source / 'skills/example')
+        self.assertEqual((self.pi / 'skills/example').resolve(), source / 'skills/example')
+        self.assertIn(str(source), (self.pi / 'AGENTS.md').read_text())
+        self.assertIn(str(source), (self.kiro / 'steering/AGENTS.md').read_text())
+        # Snapshot immutability: running the installer, twice, must leave no generated files behind.
+        self.assertEqual(list(source.rglob('*.pyc')), [])
+        self.assertEqual(self.execute(), source)
+        self.assertEqual(list(source.rglob('*.pyc')), [])
+        self.assertFalse((self.base / 'home/.claude').exists())
+        self.assertFalse((self.base / 'home/.codex').exists())
+        self.assertEqual(calls(), [])
+
+    def test_kiro_is_synchronized_checked_and_rolled_back(self):
+        source = self.execute(pi=None)
+        self.assertEqual((self.kiro / 'skills/example').resolve(), source / 'skills/example')
+        self.assertIn(str(source), (self.kiro / 'steering/AGENTS.md').read_text())
+        self.assertTrue((self.kiro / '.agent-config-instructions.json').is_file())
+        hooks = json.loads((self.kiro / 'hooks/agent-config-handoff.json').read_text())
+        self.assertIn(str(source / 'scripts/kiro-handoff-hook.py'), hooks['hooks'][0]['action']['command'])
+        self.assertEqual(sync.kiro_drift({'default': source}, self.kiro), [])
+        (self.kiro / 'steering/AGENTS.md').write_text('local edit')
+        with self.assertRaisesRegex(ValueError, 'Locally modified'):
+            sync.plan_sources({'public': self.repo}, homes=self.homes(pi=None))
+
+    def test_failed_install_restores_kiro_skills_and_steering(self):
+        with self.second_home_fails(), self.assertRaisesRegex(RuntimeError, 'second home failed'):
+            self.execute()
+        self.assertFalse((self.kiro / 'skills/example').exists())
+        self.assertFalse((self.kiro / 'skills' / sync.skills.STATE).exists())
+        self.assertFalse((self.kiro / 'steering/AGENTS.md').exists())
+        self.assertFalse((self.pi / 'skills/example').exists())
+
+    def test_kiro_drift_is_reported_and_shared_skill_directory_rejected(self):
+        source = self.execute(pi=None)
+        self.assertEqual(sync.kiro_drift({'default': source}, self.kiro), [])
+        self.assertNotEqual(sync.kiro_drift({'default': source}, self.base / 'kiro-empty'), [])
+        (self.kiro / 'hooks/agent-config-handoff.json').unlink()
+        self.assertIn(self.kiro / 'hooks/agent-config-handoff.json', sync.kiro_drift({'default': source}, self.kiro))
+        self.execute(pi=None)
+        (self.kiro / 'skills/example').unlink()
+        with self.assertRaisesRegex(ValueError, 'Managed link was modified or removed'):
+            sync.kiro_drift({'default': source}, self.kiro)
+        shared = self.base / 'shared'
+        with self.assertRaisesRegex(ValueError, 'must be distinct'):
+            self.execute(kiro=shared, pi=shared)
+
+    def test_pi_is_synchronized_alongside_kiro_and_drift_is_reported(self):
+        source = self.execute()
+        self.assertEqual((self.pi / 'skills/example').resolve(), source / 'skills/example')
+        entry = (self.pi / 'AGENTS.md').read_text()
+        self.assertIn('## Pi integration', entry)
+        self.assertIn(str(source), entry)
+        self.assertFalse((self.pi / 'steering').exists())
+        extension = self.pi / 'extensions' / sync.pi_extension.NAME
+        self.assertEqual(extension.read_text().split('\n', 1)[0], sync.pi_extension.MARKER)
+        self.assertIn(json.dumps(str(source / 'scripts/graphify-fresh.sh')), extension.read_text())
+        self.assertIn("graphify query '<specific question>' --budget 800", extension.read_text())
+        self.assertEqual(sync.pi_drift({'public': source}, self.pi), [])
+        extension.unlink()
+        self.assertEqual(sync.pi_drift({'public': source}, self.pi), [extension])
+        self.execute()
+        self.assertNotEqual(sync.pi_drift({'public': source}, self.base / 'pi-empty'), [])
+        (self.pi / 'AGENTS.md').write_text('local edit')
+        with self.assertRaisesRegex(ValueError, 'Locally modified'):
+            sync.pi_drift({'public': source}, self.pi)
+
     def test_external_skill_is_installed_for_each_agent_and_repeats(self):
-        kiro, pi = self.base / 'kiro', self.base / 'pi'
         with patch.dict(sync.external_skills.PROVIDERS['graphify'], {'command': str(self.fake_graphify())}):
-            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro, pi_home=pi)
-            self.assertEqual((kiro / 'skills/graphify/SKILL.md').read_text(), '# graphify kiro\n')
-            self.assertEqual((pi / 'skills/graphify/references/ref.md').read_text(), 'ref pi\n')
-            self.assertEqual((self.codex / 'skills/graphify/SKILL.md').read_text(), '# graphify codex\n')
-            self.assertEqual(sync.external_paths(kiro, 'kiro'), [])
-            manifest = json.loads((kiro / 'skills/.agent-config-external.json').read_text())
+            self.execute()
+            self.assertEqual((self.kiro / 'skills/graphify/SKILL.md').read_text(), '# graphify kiro\n')
+            self.assertEqual((self.pi / 'skills/graphify/references/ref.md').read_text(), 'ref pi\n')
+            self.assertEqual(sync.external_skills.prepare(self.homes()), [])
+            manifest = json.loads((self.kiro / 'skills/.agent-config-external.json').read_text())
             self.assertIn('SKILL.md', manifest['skills']['graphify']['files'])
-            (kiro / 'skills/graphify/SKILL.md').write_text('local edit')
+            (self.kiro / 'skills/graphify/SKILL.md').write_text('local edit')
             with self.assertRaises(ValueError):
-                sync.external_changes(self.claude, self.codex, kiro, pi)
+                sync.external_skills.prepare(self.homes())
 
     def test_kiro_graphify_steering_is_managed_with_the_skill(self):
-        kiro = self.base / 'kiro'
-        steering = kiro / 'steering/graphify.md'
+        steering = self.kiro / 'steering/graphify.md'
         with patch.dict(sync.external_skills.PROVIDERS['graphify'], {'command': str(self.fake_graphify())}):
-            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
+            self.execute(pi=None)
             self.assertEqual(steering.read_text(), sync.external_skills.KIRO_STEERING_TEXT)
             self.assertIn('inclusion: always', steering.read_text())
-            self.assertEqual(sync.external_paths(kiro, 'kiro'), [])
-            manifest = json.loads((kiro / 'skills/.agent-config-external.json').read_text())
+            self.assertEqual(sync.external_skills.prepare({'kiro': self.kiro}), [])
+            manifest = json.loads((self.kiro / 'skills/.agent-config-external.json').read_text())
             self.assertEqual(len(manifest['skills']['graphify']['kiro_steering_sha256']), 64)
-            self.assertFalse((self.claude / 'steering').exists())
             steering.unlink()
-            self.assertEqual(sync.external_paths(kiro, 'kiro'), [steering])
-            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
+            self.assertEqual([path for path, _, _ in sync.external_skills.prepare({'kiro': self.kiro})], [steering])
+            self.execute(pi=None)
             steering.write_text('local edit')
             with self.assertRaisesRegex(ValueError, 'Locally modified or unmanaged Kiro steering'):
-                sync.external_changes(self.claude, self.codex, kiro, None)
+                sync.external_skills.prepare({'kiro': self.kiro})
 
     def test_kiro_steering_text_change_is_rewritten_when_recorded_digest_matches(self):
-        kiro = self.base / 'kiro'
-        steering = kiro / 'steering/graphify.md'
+        steering = self.kiro / 'steering/graphify.md'
         with patch.dict(sync.external_skills.PROVIDERS['graphify'], {'command': str(self.fake_graphify())}):
-            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
+            self.execute(pi=None)
             previous = sync.external_skills.digest(steering.read_text())
             steering.write_text('older managed text\n')
-            manifest_path = kiro / 'skills/.agent-config-external.json'
+            manifest_path = self.kiro / 'skills/.agent-config-external.json'
             manifest = json.loads(manifest_path.read_text())
             manifest['skills']['graphify']['kiro_steering_sha256'] = sync.external_skills.digest('older managed text\n')
             manifest_path.write_text(json.dumps(manifest))
             self.assertNotEqual(previous, sync.external_skills.digest('older managed text\n'))
-            self.assertIn(steering, sync.external_paths(kiro, 'kiro'))
-            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
+            self.assertIn(steering, [path for path, _, _ in sync.external_skills.prepare({'kiro': self.kiro})])
+            self.execute(pi=None)
             self.assertEqual(steering.read_text(), sync.external_skills.KIRO_STEERING_TEXT)
 
     def test_missing_cli_writes_no_kiro_steering(self):
-        kiro = self.base / 'kiro'
-        sync.external_skills.prepare({'kiro': kiro}, warn=lambda message: None)
-        self.assertFalse((kiro / 'steering/graphify.md').exists())
+        sync.external_skills.prepare({'kiro': self.kiro}, warn=lambda message: None)
+        self.assertFalse((self.kiro / 'steering/graphify.md').exists())
 
     def test_external_skill_failure_blocks_the_sync(self):
         with patch.dict(sync.external_skills.PROVIDERS['graphify'], {'command': str(self.fake_graphify(7))}):
             with self.assertRaisesRegex(ValueError, 'install exited 7'):
-                sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=self.base / 'kiro')
-        self.assertFalse((self.base / 'kiro/skills/graphify').exists())
+                self.execute()
+        self.assertFalse((self.kiro / 'skills/graphify').exists())
 
     def test_missing_external_cli_warns_and_skips(self):
         messages = []
-        changes = sync.external_skills.prepare({'kiro': self.base / 'kiro'}, warn=messages.append)
+        changes = sync.external_skills.prepare({'kiro': self.kiro}, warn=messages.append)
         self.assertEqual(changes, [])
         self.assertIn('skill=graphify agent=kiro', messages[0])
 
     def test_unpinned_cli_produces_no_skill_and_is_reported(self):
-        kiro = self.base / 'kiro'
         messages = []
         with patch.dict(sync.external_skills.PROVIDERS['graphify'], {'command': str(self.fake_graphify(version='0.9.100'))}):
-            self.assertEqual(sync.external_skills.prepare({'kiro': kiro}, warn=messages.append), [])
-            self.assertEqual(sync.external_skills.cli_gaps({'kiro': kiro}), [
+            self.assertEqual(sync.external_skills.prepare({'kiro': self.kiro}, warn=messages.append), [])
+            self.assertEqual(sync.external_skills.cli_gaps({'kiro': self.kiro}), [
                 'graphify skill not synchronized for kiro: graphify CLI reports 0.9.100, pinned 0.9.129'])
         self.assertIn('pinned 0.9.129; skipped', messages[0])
-        self.assertFalse((kiro / 'skills/graphify').exists())
+        self.assertFalse((self.kiro / 'skills/graphify').exists())
 
     def test_missing_cli_is_reported_for_each_agent_with_a_home(self):
-        self.assertEqual(sync.external_skills.cli_gaps({'claude': self.claude, 'kiro': None, 'pi': self.base / 'pi'}), [
-            'graphify skill not synchronized for claude, pi: graphify CLI not found'])
-        self.assertEqual(sync.external_skills.cli_gaps({'kiro': None}), [])
+        self.assertEqual(sync.external_skills.cli_gaps({'kiro': self.kiro, 'pi': None}), [
+            'graphify skill not synchronized for kiro: graphify CLI not found'])
+        self.assertEqual(sync.external_skills.cli_gaps({'kiro': None, 'pi': None}), [])
 
     def test_install_cli_installs_the_pin_and_checks_it(self):
         fake = self.fake_graphify()
@@ -277,119 +276,110 @@ class LocalReleaseTests(unittest.TestCase):
         self.assertNotIn('CODEX_HOME', environment)
 
     def test_pi_required_packages_without_compaction(self):
-        pi = self.base / 'pi'
         (self.repo / 'settings/pi-packages.json').write_text(json.dumps({'required': ['npm:@example/quota']}))
-        self.git('add', '.')
-        self.git('commit', '-qm', 'pi packages')
-        self.git('tag', '-f', 'v1.0.0')
-        pi.mkdir()
-        (pi / 'settings.json').write_text(json.dumps({'theme': 'dark', 'packages': ['npm:mine']}))
-        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
-        self.assertEqual(json.loads((pi / 'settings.json').read_text()),
+        self.commit_tag('pi packages')
+        self.pi.mkdir()
+        (self.pi / 'settings.json').write_text(json.dumps({'theme': 'dark', 'packages': ['npm:mine']}))
+        source = self.execute(kiro=None)
+        self.assertEqual(json.loads((self.pi / 'settings.json').read_text()),
                          {'theme': 'dark', 'packages': ['npm:mine', 'npm:@example/quota']})
-        self.assertEqual(sync.pi_drift_source(source, pi), [])
-        (pi / 'settings.json').write_text(json.dumps({'theme': 'dark', 'packages': ['npm:mine']}))
-        self.assertEqual(sync.pi_drift_source(source, pi), [pi / 'settings.json'])
+        self.assertEqual(sync.pi_drift({'public': source}, self.pi), [])
+        (self.pi / 'settings.json').write_text(json.dumps({'theme': 'dark', 'packages': ['npm:mine']}))
+        self.assertEqual(sync.pi_drift({'public': source}, self.pi), [self.pi / 'settings.json'])
 
-    def test_failed_install_restores_pi_and_distinct_directories_are_enforced(self):
-        pi = self.base / 'pi'
-        self.plugin.side_effect = RuntimeError('plugin failed')
-        with self.assertRaisesRegex(RuntimeError, 'local skills and instructions restored'):
-            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
-        self.assertFalse((pi / 'skills/example').exists())
-        self.assertFalse((pi / 'AGENTS.md').exists())
-        self.assertFalse((pi / 'extensions' / sync.pi_extension.NAME).exists())
-        with self.assertRaisesRegex(ValueError, 'Kiro and Pi skill directories must be distinct'):
-            sync.ensure_distinct_skills(self.codex, self.base / 'shared', self.base / 'shared')
-        with self.assertRaisesRegex(ValueError, 'Codex and Pi skill directories must be distinct'):
-            sync.ensure_distinct_skills(self.codex, None, self.codex)
+    def test_failed_pi_install_restores_skills_and_instructions(self):
+        with patch.object(sync.instructions, 'apply', side_effect=PermissionError('denied')):
+            with self.assertRaises(PermissionError):
+                self.execute()
+        self.assertFalse((self.pi / 'skills/example').is_symlink())
+        self.assertFalse((self.pi / 'skills' / sync.skills.STATE).exists())
+        self.assertFalse((self.pi / 'AGENTS.md').exists())
+        self.assertFalse((self.kiro / 'skills/example').is_symlink())
+
+    def test_homes_are_validated_before_any_write(self):
+        with self.assertRaisesRegex(ValueError, 'Unknown agent home: claude'):
+            self.execute(claude=self.base / 'claude')
+        with self.assertRaisesRegex(ValueError, 'Select at least one agent home'):
+            self.execute(kiro=None, pi=None)
+        with self.assertRaisesRegex(ValueError, 'must be distinct'):
+            self.execute(kiro=self.base / 'shared', pi=self.base / 'shared/')
+        self.assertFalse(self.kiro.exists())
+        self.assertFalse(self.pi.exists())
 
     def test_pi_sync_signals_open_sessions_only_when_pi_files_change(self):
-        pi = self.base / 'pi'
-        token = pi / sync.pi_extension.RELOAD_TOKEN
-        sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+        token = self.pi / sync.pi_extension.RELOAD_TOKEN
+        self.execute(kiro=None)
         first = token.read_text()
-        sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+        self.execute(kiro=None)
         self.assertEqual(token.read_text(), first)
-        (pi / 'extensions' / sync.pi_extension.NAME).unlink()
-        sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
+        (self.pi / 'extensions' / sync.pi_extension.NAME).unlink()
+        self.execute(kiro=None)
         self.assertNotEqual(token.read_text(), first)
 
     def test_failed_pi_sync_does_not_signal_open_sessions(self):
-        pi = self.base / 'pi'
-        self.plugin.side_effect = RuntimeError('plugin failed')
-        with self.assertRaisesRegex(RuntimeError, 'local skills and instructions restored'):
-            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
-        self.assertFalse((pi / sync.pi_extension.RELOAD_TOKEN).exists())
+        with patch.object(sync.instructions, 'apply', side_effect=RuntimeError('instructions failed')):
+            with self.assertRaisesRegex(RuntimeError, 'instructions failed'):
+                self.execute(kiro=None)
+        self.assertFalse((self.pi / sync.pi_extension.RELOAD_TOKEN).exists())
 
     def test_unmanaged_pi_extension_is_never_overwritten(self):
-        pi = self.base / 'pi'
-        extension = pi / 'extensions' / sync.pi_extension.NAME
+        extension = self.pi / 'extensions' / sync.pi_extension.NAME
         extension.parent.mkdir(parents=True)
         extension.write_text('// mine\n')
         with self.assertRaisesRegex(ValueError, 'not managed by agent-config'):
-            sync.pi_extension.prepare(pi, self.repo)
+            sync.pi_extension.prepare(self.pi, self.repo, [self.repo])
         self.assertEqual(extension.read_text(), '// mine\n')
 
     def test_handoff_extension_is_installed_checked_and_rolled_back(self):
-        pi = self.base / 'pi'
-        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
-        handoff = pi / 'extensions' / sync.pi_extension.HANDOFF_NAME
+        source = self.execute(kiro=None)
+        handoff = self.pi / 'extensions' / sync.pi_extension.HANDOFF_NAME
         self.assertEqual(handoff.read_text().split('\n', 1)[0], sync.pi_extension.HANDOFF_MARKER)
         self.assertIn('const THRESHOLD = 77000;', handoff.read_text())
-        self.assertEqual(sync.pi_drift_source(source, pi), [])
+        self.assertEqual(sync.pi_drift({'public': source}, self.pi), [])
         handoff.unlink()
-        self.assertEqual(sync.pi_drift_source(source, pi), [handoff])
-        sync.instructions.apply(sync.pi_extension.prepare(pi, source))
-        self.assertEqual(sync.pi_drift_source(source, pi), [])
+        self.assertEqual(sync.pi_drift({'public': source}, self.pi), [handoff])
+        self.execute(kiro=None)
+        self.assertEqual(sync.pi_drift({'public': source}, self.pi), [])
         failed = self.base / 'failed-pi'
-        self.plugin.side_effect = RuntimeError('plugin failed')
-        with self.assertRaisesRegex(RuntimeError, 'local skills and instructions restored'):
-            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=failed)
+        with patch.object(sync.instructions, 'apply', side_effect=RuntimeError('instructions failed')):
+            with self.assertRaises(RuntimeError):
+                self.execute(kiro=None, pi=failed)
         self.assertFalse((failed / 'extensions' / sync.pi_extension.HANDOFF_NAME).exists())
         self.assertFalse((failed / 'extensions' / sync.pi_extension.NAME).exists())
 
     def test_unmanaged_handoff_extension_is_never_overwritten(self):
-        pi = self.base / 'pi'
-        handoff = pi / 'extensions' / sync.pi_extension.HANDOFF_NAME
+        handoff = self.pi / 'extensions' / sync.pi_extension.HANDOFF_NAME
         handoff.parent.mkdir(parents=True)
         handoff.write_text('// mine\n')
         with self.assertRaisesRegex(ValueError, 'not managed by agent-config'):
-            sync.pi_extension.prepare(pi, self.repo)
+            sync.pi_extension.prepare(self.pi, self.repo, [self.repo])
         self.assertEqual(handoff.read_text(), '// mine\n')
 
     def test_instruction_outputs_are_limited_to_their_agent(self):
-        outputs = sync.instructions.render(self.repo, 'kiro')
-        with self.assertRaisesRegex(ValueError, 'Unexpected codex output'):
-            sync.instructions.prepare(self.codex, outputs, agent='codex')
+        outputs = sync.instructions.render_sources({'public': self.repo}, 'pi')
         with self.assertRaisesRegex(ValueError, 'Unexpected kiro output'):
-            sync.instructions.prepare(self.base / 'kiro', sync.instructions.render(self.repo, 'claude'), agent='kiro')
+            sync.instructions.prepare(self.kiro, outputs, agent='kiro')
 
     def test_installs_global_ignore_and_reports_drift(self):
-        with patch.object(sync.plugins, 'prepare_sources', return_value={}), patch.object(
-                sync.plugins, 'install_sources'):
-            sync.synchronize_sources({'public': self.repo}, self.claude, self.codex, self.base / 'marketplaces')
+        sync.synchronize_sources({'public': self.repo}, homes=self.homes())
         ignore = self.base / 'xdg/git/ignore'
         self.assertEqual(ignore.read_text(), '.agent-tmp/\n')
-        self.assertEqual(sync.plan_sources({'public': self.repo}, self.claude, self.codex)[2], [])
+        self.assertEqual(sync.plan_sources({'public': self.repo}, homes=self.homes())[1], [])
         ignore.write_text('personal-rule\n')
-        changes = sync.plan_sources({'public': self.repo}, self.claude, self.codex)[2]
+        changes = sync.plan_sources({'public': self.repo}, homes=self.homes())[1]
         self.assertEqual([change[0] for change in changes], [ignore])
-        with patch.object(sync.plugins, 'prepare_sources', return_value={}), patch.object(
-                sync.plugins, 'install_sources'):
-            sync.synchronize_sources({'public': self.repo}, self.claude, self.codex, self.base / 'marketplaces')
+        sync.synchronize_sources({'public': self.repo}, homes=self.homes())
         self.assertEqual(ignore.read_text(), 'personal-rule\n.agent-tmp/\n')
 
-    def test_plugin_failure_restores_global_ignore(self):
+    def test_skill_failure_leaves_the_global_ignore_untouched(self):
         ignore = self.base / 'xdg/git/ignore'
         ignore.parent.mkdir(parents=True)
         ignore.write_text('personal-rule\n')
-        self.plugin.side_effect = RuntimeError('installation failed')
-        with self.assertRaises(RuntimeError):
+        with self.second_home_fails(), self.assertRaises(RuntimeError):
             self.execute()
         self.assertEqual(ignore.read_text(), 'personal-rule\n')
 
-    POLICY = {'targetTokens': 145000, 'codexWindowMode': 'model-default',
+    POLICY = {'targetTokens': 145000,
               'piContextWindows': {'openai-codex/gpt-6.2-sol': 500000}, 'alignPiWindows': ['openai-codex/gpt-6.2-sol']}
 
     def add_policy(self, root):
@@ -406,102 +396,48 @@ class LocalReleaseTests(unittest.TestCase):
         (root / 'settings/compaction-policy.json').write_text(json.dumps(self.POLICY))
 
     def test_without_a_policy_compaction_settings_are_left_alone(self):
-        self.claude.mkdir()
-        self.codex.mkdir()
-        (self.claude / 'settings.json').write_text('{"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1"}}')
-        (self.codex / 'config.toml').write_text('model_context_window = 872000\n')
+        self.kiro.mkdir(parents=True)
+        (self.kiro / 'settings').mkdir()
+        (self.kiro / 'settings/cli.json').write_text('{"chat.disableAutoCompaction": true}')
         source = self.execute()
-        self.assertEqual((self.codex / 'config.toml').read_text(), 'model_context_window = 872000\n')
-        self.assertIn('"1"', (self.claude / 'settings.json').read_text())
-        self.assertEqual(sync.compaction_changes_source(source, self.claude, self.codex), [])
+        self.assertEqual((self.kiro / 'settings/cli.json').read_text(), '{"chat.disableAutoCompaction": true}')
+        self.assertEqual(sync.kiro_compaction_paths([source], self.kiro), [])
+        self.assertEqual(sync.pi_settings_paths([source], self.pi), [])
 
-    def test_applies_the_policy_after_the_plugin_install_and_rolls_back(self):
-        pi = self.base / 'pi'
+    def test_applies_the_policy_for_pi_and_rolls_back(self):
         self.add_policy(self.repo)
-        self.git('add', '.')
-        self.git('commit', '-qm', 'policy')
-        self.git('tag', '-f', 'v1.0.0')
-        self.claude.mkdir()
-        self.codex.mkdir()
-        (self.codex / 'config.toml').write_text('model_context_window = 872000\nmodel = "x"\n')
-        settings = self.claude / 'settings.json'
-        settings.write_text('{"model": "opus"}')
-        self.plugin.side_effect = RuntimeError('installation failed')
-        with self.assertRaises(RuntimeError):
-            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
-        self.assertEqual((self.codex / 'config.toml').read_text(), 'model_context_window = 872000\nmodel = "x"\n')
-        self.assertFalse((pi / 'settings.json').exists())
-        self.assertFalse((pi / 'models.json').exists())
+        self.commit_tag('policy')
+        with self.second_home_fails(), self.assertRaises(RuntimeError):
+            self.execute()
+        self.assertFalse((self.pi / 'settings.json').exists())
+        self.assertFalse((self.pi / 'models.json').exists())
 
-        def install(*_):
-            settings.write_text('{"model": "opus", "enabledPlugins": {"x": true}}')
-
-        self.plugin.side_effect = install
-        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
-        self.assertEqual((self.codex / 'config.toml').read_text(), 'model_auto_compact_token_limit = 145000\nmodel = "x"\n')
-        self.assertEqual(json.loads(settings.read_text()), {
-            'model': 'opus', 'enabledPlugins': {'x': True}, 'env': {'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '170000'}})
-        self.assertEqual(json.loads((pi / 'settings.json').read_text())['compaction']['modelOverrides'],
+        source = self.execute()
+        self.assertEqual(json.loads((self.pi / 'settings.json').read_text())['compaction']['modelOverrides'],
                          {'openai-codex/gpt-6.2-sol': {'reserveTokens': 355000}})
-        self.assertEqual(json.loads((pi / 'models.json').read_text())['providers']['openai-codex']['modelOverrides'],
+        self.assertEqual(json.loads((self.pi / 'models.json').read_text())['providers']['openai-codex']['modelOverrides'],
                          {'gpt-6.2-sol': {'contextWindow': 500000}})
-        self.assertEqual(sync.compaction_changes_source(source, self.claude, self.codex), [])
-        self.assertEqual(sync.pi_settings_paths([source], pi), [])
-        for drift in (lambda: settings.write_text('{}'),
-                      lambda: (self.codex / 'config.toml').write_text('model_context_window = 1\n')):
-            drift()
-            self.assertNotEqual(sync.compaction_changes_source(source, self.claude, self.codex), [])
-            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
-            self.assertEqual(sync.compaction_changes_source(source, self.claude, self.codex), [])
-        (pi / 'settings.json').write_text('{}')
-        self.assertEqual([path.name for path in sync.pi_settings_paths([source], pi)], ['settings.json'])
+        self.assertEqual(sync.pi_settings_paths([source], self.pi), [])
+        (self.pi / 'settings.json').write_text('{}')
+        self.assertEqual([path.name for path in sync.pi_settings_paths([source], self.pi)], ['settings.json'])
+        self.execute()
+        self.assertEqual(sync.pi_settings_paths([source], self.pi), [])
 
     def test_kiro_threshold_is_applied_checked_and_rolled_back(self):
-        kiro = self.base / 'kiro'
         (self.repo / 'settings').mkdir(exist_ok=True)
         (self.repo / 'settings/compaction-policy.json').write_text(json.dumps({**self.POLICY, 'kiroContextWindow': 1000000}))
-        self.git('add', '.')
-        self.git('commit', '-qm', 'policy')
-        self.git('tag', '-f', 'v1.0.0')
-        self.plugin.side_effect = RuntimeError('installation failed')
-        with self.assertRaises(RuntimeError):
-            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
-        self.assertFalse((kiro / 'settings/cli.json').exists())
-        self.plugin.side_effect = None
-        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, kiro_home=kiro)
-        self.assertEqual(json.loads((kiro / 'settings/cli.json').read_text()), {
+        self.commit_tag('policy')
+        with patch.object(sync.instructions, 'apply', side_effect=RuntimeError('instructions failed')):
+            with self.assertRaises(RuntimeError):
+                self.execute(pi=None)
+        self.assertFalse((self.kiro / 'settings/cli.json').exists())
+        source = self.execute(pi=None)
+        self.assertEqual(json.loads((self.kiro / 'settings/cli.json').read_text()), {
             'compaction.autoCompactionThreshold': 12, 'chat.disableAutoCompaction': False})
-        self.assertEqual(sync.kiro_compaction_paths([source], kiro), [])
-        self.assertEqual(sync.kiro_drift_source(source, kiro), [])
-        (kiro / 'settings/cli.json').write_text('{}')
-        self.assertEqual([path.name for path in sync.kiro_drift_source(source, kiro)], ['cli.json'])
-        self.assertIn('cli.json', [path.name for path in sync.kiro_drift({'public': source}, kiro)])
-
-    def test_multisource_policy_shares_one_claude_write_with_permissions(self):
-        private = self.base / 'private'
-        private.mkdir()
-        self.add_policy(private)
-        (self.repo / 'settings/permissions.json').write_text(json.dumps({'allow': ['Bash(a *)']}))
-        self.git('add', '.')
-        self.git('commit', '-qm', 'permissions')
-        self.claude.mkdir()
-        self.codex.mkdir()
-        settings = self.claude / 'settings.json'
-        settings.write_text('{}')
-        sources = {'public': self.repo, 'private': private}
-
-        def install(*_):
-            settings.write_text('{"enabledPlugins": {"x": true}}')
-
-        with patch.object(sync.plugins, 'prepare_sources', return_value={}), patch.object(
-                sync.plugins, 'install_sources', side_effect=install):
-            sync.synchronize_sources(sources, self.claude, self.codex, self.base / 'marketplaces')
-        self.assertEqual(json.loads(settings.read_text()), {
-            'enabledPlugins': {'x': True}, 'permissions': {'allow': ['Bash(a *)']},
-            'env': {'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '170000'}})
-        self.assertIn('model_auto_compact_token_limit = 145000', (self.codex / 'config.toml').read_text())
-        changes = sync.plan_sources(sources, self.claude, self.codex)[2]
-        self.assertEqual([path for path, _, _ in changes if path in (settings, self.codex / 'config.toml')], [])
+        self.assertEqual(sync.kiro_compaction_paths([source], self.kiro), [])
+        self.assertEqual(sync.kiro_drift({'default': source}, self.kiro), [])
+        (self.kiro / 'settings/cli.json').write_text('{}')
+        self.assertIn(self.kiro / 'settings/cli.json', sync.kiro_drift({'default': source}, self.kiro))
 
     def test_multisource_rejects_two_policy_providers(self):
         private = self.base / 'private'
@@ -509,76 +445,9 @@ class LocalReleaseTests(unittest.TestCase):
         self.add_policy(private)
         self.add_policy(self.repo)
         with self.assertRaisesRegex(ValueError, 'Exactly one source'):
-            sync.plan_sources({'public': self.repo, 'private': private}, self.claude, self.codex)
+            sync.plan_sources({'public': self.repo, 'private': private}, homes=self.homes())
 
-    def test_merges_managed_claude_permissions_after_the_plugin_install(self):
-        self.claude.mkdir()
-        settings = self.claude / 'settings.json'
-        settings.write_text('{"permissions": {"allow": ["Bash(ls:*)"]}}\n')
-        (self.repo / 'settings/permissions.json').write_text(json.dumps({'allow': ['Bash(ssh vps-read:*)']}))
-        self.git('add', '.')
-        self.git('commit', '-qm', 'permissions')
-        before = settings.read_text()
-
-        def run(install):
-            with patch.object(sync.plugins, 'prepare_sources', return_value={}), patch.object(
-                    sync.plugins, 'install_sources', side_effect=install):
-                sync.synchronize_sources({'public': self.repo}, self.claude, self.codex, self.base / 'marketplaces')
-
-        def failing(*_):
-            # The plugin install rewrites settings.json itself, then fails.
-            settings.write_text('{"enabledPlugins": {"x": true}}\n')
-            raise RuntimeError('installation failed')
-
-        with self.assertRaises(RuntimeError):
-            run(failing)
-        self.assertEqual(json.loads(settings.read_text()), {'enabledPlugins': {'x': True}})
-        settings.write_text(before)
-        run(lambda *_: None)
-        allow = json.loads(settings.read_text())['permissions']['allow']
-        self.assertEqual(sorted(allow), ['Bash(ls:*)', 'Bash(ssh vps-read:*)'])
-        self.assertEqual(sync.plan_sources({'public': self.repo}, self.claude, self.codex)[2], [])
-
-    def test_malformed_claude_settings_fail_before_the_plugin_install(self):
-        self.claude.mkdir()
-        (self.claude / 'settings.json').write_text('{"permissions": []}')
-        (self.repo / 'settings/permissions.json').write_text(json.dumps({'allow': ['Bash(a *)']}))
-        with patch.object(sync.plugins, 'prepare_sources', return_value={}), patch.object(
-                sync.plugins, 'install_sources') as install:
-            with self.assertRaisesRegex(ValueError, 'must be an object'):
-                sync.synchronize_sources({'public': self.repo}, self.claude, self.codex, self.base / 'marketplaces')
-        install.assert_not_called()
-
-    def test_registers_graphify_hook_for_codex_and_rolls_it_back(self):
-        self.codex.mkdir()
-        (self.codex / 'hooks.json').write_text('{"hooks": {"Stop": []}}\n')
-        self.plugin.side_effect = RuntimeError('installation failed')
-        with self.assertRaises(RuntimeError):
-            self.execute()
-        self.assertEqual((self.codex / 'hooks.json').read_text(), '{"hooks": {"Stop": []}}\n')
-        self.plugin.side_effect = None
-        source = self.execute()
-        hooks = json.loads((self.codex / 'hooks.json').read_text())
-        self.assertEqual(hooks['hooks']['Stop'], [])
-        [entry] = hooks['hooks']['PreToolUse']
-        self.assertIn(f'{source}/scripts/graphify-fresh.sh', entry['hooks'][0]['command'])
-        self.assertTrue(entry['hooks'][0]['command'].endswith(' --client codex'))
-
-    def test_writes_codex_execpolicy_rules_and_rolls_them_back(self):
-        (self.repo / 'settings/permissions.json').write_text(json.dumps({'allow': ['Bash(ssh vps-read:*)']}))
-        self.git('add', '.')
-        self.git('commit', '-qm', 'permissions')
-        self.git('tag', '-f', 'v1.0.0')
-        self.plugin.side_effect = RuntimeError('installation failed')
-        with self.assertRaises(RuntimeError):
-            self.execute()
-        self.assertFalse((self.codex / 'rules/agent-config.rules').exists())
-        self.plugin.side_effect = None
-        self.execute()
-        self.assertIn('prefix_rule(pattern=["ssh", "vps-read"], decision="allow")',
-                      (self.codex / 'rules/agent-config.rules').read_text())
-
-    def test_multisource_requires_exactly_one_hook_provider(self):
+    def test_hooks_come_from_exactly_one_source(self):
         private = self.base / 'private'
         (private / 'scripts').mkdir(parents=True)
         (private / 'scripts/graphify-fresh.sh').write_text('#!/bin/sh\n')
@@ -587,34 +456,26 @@ class LocalReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Exactly one source'):
             sync.hooks_root({'private': self.base / 'empty'})
 
-    def test_plugin_failure_restores_both_agent_files_and_links(self):
-        self.claude.mkdir()
-        self.codex.mkdir()
-        (self.claude / 'CLAUDE.md').write_text('original Claude')
-        (self.codex / 'AGENTS.md').write_text('original Codex')
-        self.plugin.side_effect = RuntimeError('installation failed')
-        with self.assertRaisesRegex(RuntimeError, 'local skills and instructions restored'):
+    def test_failed_install_restores_both_agent_files_and_links(self):
+        self.pi.mkdir()
+        self.kiro.mkdir()
+        (self.pi / 'AGENTS.md').write_text('original Pi')
+        (self.kiro / 'steering').mkdir()
+        (self.kiro / 'steering/AGENTS.md').write_text('original Kiro')
+        with self.second_home_fails(), self.assertRaisesRegex(RuntimeError, 'second home failed'):
             self.execute()
-        self.assertEqual((self.claude / 'CLAUDE.md').read_text(), 'original Claude')
-        self.assertEqual((self.codex / 'AGENTS.md').read_text(), 'original Codex')
-        self.assertFalse((self.codex / 'skills/example').is_symlink())
-        self.assertFalse((self.codex / 'skills' / sync.skills.STATE).exists())
-        self.assertFalse((self.base / 'xdg/git/ignore').exists())
-
-    def test_preflight_override_prevents_link_changes(self):
-        self.codex.mkdir()
-        (self.codex / 'AGENTS.override.md').write_text('private')
-        with self.assertRaisesRegex(ValueError, 'override'):
-            self.execute()
-        self.assertFalse((self.codex / 'skills/example').exists())
-        self.assertFalse((self.claude / 'CLAUDE.md').exists())
+        self.assertEqual((self.pi / 'AGENTS.md').read_text(), 'original Pi')
+        self.assertEqual((self.kiro / 'steering/AGENTS.md').read_text(), 'original Kiro')
+        self.assertFalse((self.kiro / 'skills/example').is_symlink())
+        self.assertFalse((self.kiro / 'skills' / sync.skills.STATE).exists())
 
     def test_instruction_failure_restores_skills(self):
         with patch.object(sync.instructions, 'apply', side_effect=PermissionError('denied')):
             with self.assertRaises(PermissionError):
                 self.execute()
-        self.assertFalse((self.codex / 'skills/example').is_symlink())
-        self.assertFalse((self.codex / 'skills' / sync.skills.STATE).exists())
+        self.assertFalse((self.kiro / 'skills/example').is_symlink())
+        self.assertFalse((self.pi / 'skills/example').is_symlink())
+        self.assertFalse((self.kiro / 'skills' / sync.skills.STATE).exists())
 
     def test_multisource_preflight_checks_all_skills_and_instructions(self):
         private = self.base / 'private'
@@ -626,14 +487,14 @@ class LocalReleaseTests(unittest.TestCase):
         (private / 'instructions/scopes.json').write_text(json.dumps({
             'internal': {'source': 'instructions/rules/internal.md', 'when': 'Working internally'},
         }))
-        desired, links, changes = sync.plan_sources({'public': self.repo, 'private': private}, self.claude, self.codex)
-        self.assertEqual(set(desired), {'example', 'ops'})
-        self.assertEqual(len(links), 2)
+        targets, changes = sync.plan_sources({'public': self.repo, 'private': private}, homes=self.homes())
+        self.assertEqual([sorted(desired) for _, desired, _ in targets], [['example', 'ops'], ['example', 'ops']])
+        self.assertEqual([len(links) for _, _, links in targets], [2, 2])
         self.assertTrue(any('Private instructions' in after['text'] for _, _, after in changes if after))
-        self.assertFalse(self.claude.exists())
-        self.assertFalse(self.codex.exists())
+        self.assertFalse(self.kiro.exists())
+        self.assertFalse(self.pi.exists())
 
-    def test_multisource_plugin_failure_rolls_back_both_agents(self):
+    def test_multisource_failure_rolls_back_both_homes(self):
         private = self.base / 'private'
         (private / 'skills/ops').mkdir(parents=True)
         (private / 'skills/ops/SKILL.md').write_text('# private\n')
@@ -643,14 +504,12 @@ class LocalReleaseTests(unittest.TestCase):
         (private / 'instructions/scopes.json').write_text(json.dumps({
             'internal': {'source': 'instructions/rules/internal.md', 'when': 'Working internally'},
         }))
-        with patch.object(sync.plugins, 'prepare_sources', return_value={}), patch.object(
-                sync.plugins, 'install_sources', side_effect=RuntimeError('failed')):
-            with self.assertRaisesRegex(RuntimeError, 'local skills and instructions restored'):
-                sync.synchronize_sources({'public': self.repo, 'private': private}, self.claude, self.codex,
-                                         self.base / 'marketplaces')
-        self.assertFalse((self.codex / 'skills/ops').exists())
-        self.assertFalse((self.codex / 'AGENTS.md').exists())
-        self.assertFalse((self.claude / 'CLAUDE.md').exists())
+        with self.second_home_fails(), self.assertRaisesRegex(RuntimeError, 'second home failed'):
+            sync.synchronize_sources({'public': self.repo, 'private': private}, homes=self.homes())
+        self.assertFalse((self.kiro / 'skills/ops').exists())
+        self.assertFalse((self.pi / 'skills/ops').exists())
+        self.assertFalse((self.pi / 'AGENTS.md').exists())
+        self.assertFalse((self.kiro / 'steering/AGENTS.md').exists())
 
     def private_source(self):
         private = self.base / 'private'
@@ -664,66 +523,54 @@ class LocalReleaseTests(unittest.TestCase):
             'internal': {'source': 'instructions/rules/internal.md', 'when': 'Working internally'}}))
         return private
 
-    def sync_sources_with_pi(self, sources, pi, install=None):
-        with patch.object(sync.plugins, 'prepare_sources', return_value={}), patch.object(
-                sync.plugins, 'install_sources', side_effect=install):
-            return sync.synchronize_sources(sources, self.claude, self.codex, self.base / 'marketplaces', pi_home=pi)
-
     def test_pi_packages_union_across_sources_and_drift_is_checked(self):
         private = self.private_source()
         (self.repo / 'settings/pi-packages.json').write_text(json.dumps({'required': ['npm:@example/quota', 'npm:@example/other']}))
         (private / 'settings/pi-packages.json').write_text(json.dumps({'required': ['npm:@example/quota', 'npm:@hk/bars']}))
-        pi = self.base / 'pi'
-        pi.mkdir()
-        (pi / 'settings.json').write_text(json.dumps({'packages': ['npm:mine']}))
+        self.pi.mkdir()
+        (self.pi / 'settings.json').write_text(json.dumps({'packages': ['npm:mine']}))
         sources = {'public': self.repo, 'private': private}
-        self.sync_sources_with_pi(sources, pi)
-        self.assertEqual(json.loads((pi / 'settings.json').read_text())['packages'], [
+        sync.synchronize_sources(sources, homes=self.homes(kiro=None))
+        self.assertEqual(json.loads((self.pi / 'settings.json').read_text())['packages'], [
             'npm:mine', 'npm:@example/quota', 'npm:@example/other', 'npm:@hk/bars'])
-        self.assertEqual(sync.pi_drift(sources, pi), [])
-        self.sync_sources_with_pi(sources, pi)
-        self.assertEqual(sync.pi_drift(sources, pi), [])
-        (pi / 'settings.json').write_text(json.dumps({'packages': ['npm:mine', 'npm:@example/other', 'npm:@hk/bars']}))
-        self.assertEqual(sync.pi_drift(sources, pi), [pi / 'settings.json'])
+        self.assertEqual(sync.pi_drift(sources, self.pi), [])
+        sync.synchronize_sources(sources, homes=self.homes(kiro=None))
+        self.assertEqual(sync.pi_drift(sources, self.pi), [])
+        (self.pi / 'settings.json').write_text(json.dumps({'packages': ['npm:mine', 'npm:@example/other', 'npm:@hk/bars']}))
+        self.assertEqual(sync.pi_drift(sources, self.pi), [self.pi / 'settings.json'])
 
     def test_pi_packages_failed_install_restores_the_settings(self):
         private = self.private_source()
         (private / 'settings/pi-packages.json').write_text(json.dumps({'required': ['npm:@hk/bars']}))
-        pi = self.base / 'pi'
-        pi.mkdir()
-        (pi / 'settings.json').write_text(json.dumps({'packages': ['npm:mine']}))
-        with self.assertRaisesRegex(RuntimeError, 'local skills and instructions restored'):
-            self.sync_sources_with_pi({'public': self.repo, 'private': private}, pi, install=RuntimeError('failed'))
-        self.assertEqual(json.loads((pi / 'settings.json').read_text()), {'packages': ['npm:mine']})
-        self.assertFalse((pi / 'AGENTS.md').exists())
+        self.pi.mkdir()
+        (self.pi / 'settings.json').write_text(json.dumps({'packages': ['npm:mine']}))
+        with patch.object(sync.instructions, 'apply', side_effect=RuntimeError('instructions failed')):
+            with self.assertRaisesRegex(RuntimeError, 'instructions failed'):
+                sync.synchronize_sources({'public': self.repo, 'private': private}, homes=self.homes(kiro=None))
+        self.assertEqual(json.loads((self.pi / 'settings.json').read_text()), {'packages': ['npm:mine']})
+        self.assertFalse((self.pi / 'AGENTS.md').exists())
 
     def test_pi_required_packages_keep_pins_filters_and_create_new_homes(self):
         (self.repo / 'settings/pi-packages.json').write_text(json.dumps({'required': ['npm:@example/quota']}))
-        self.git('add', '.')
-        self.git('commit', '-qm', 'pi packages')
-        self.git('tag', '-f', 'v1.0.0')
-        pi = self.base / 'new-pi'
-        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
-        self.assertEqual(json.loads((pi / 'settings.json').read_text()), {'packages': ['npm:@example/quota']})
+        self.commit_tag('pi packages')
+        source = self.execute(kiro=None)
+        self.assertEqual(json.loads((self.pi / 'settings.json').read_text()), {'packages': ['npm:@example/quota']})
         for packages in (['npm:@example/quota@1.2.3'],
                          [{'source': 'npm:@example/quota', 'extensions': ['extensions/*.ts']}]):
-            (pi / 'settings.json').write_text(json.dumps({'packages': packages}))
-            self.assertEqual(sync.pi_drift_source(source, pi), [])
-            sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
-            self.assertEqual(json.loads((pi / 'settings.json').read_text()), {'packages': packages})
+            (self.pi / 'settings.json').write_text(json.dumps({'packages': packages}))
+            self.assertEqual(sync.pi_drift({'public': source}, self.pi), [])
+            self.execute(kiro=None)
+            self.assertEqual(json.loads((self.pi / 'settings.json').read_text()), {'packages': packages})
 
     def test_pi_required_packages_without_a_target_or_fragment_touch_nothing(self):
-        pi = self.base / 'pi'
-        pi.mkdir()
-        (pi / 'settings.json').write_text('{"packages": 3}')
-        source = sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
-        self.assertEqual((pi / 'settings.json').read_text(), '{"packages": 3}')
-        self.assertEqual(sync.pi_drift_source(source, pi), [])
+        self.pi.mkdir()
+        (self.pi / 'settings.json').write_text('{"packages": 3}')
+        source = self.execute(kiro=None)
+        self.assertEqual((self.pi / 'settings.json').read_text(), '{"packages": 3}')
+        self.assertEqual(sync.pi_drift({'public': source}, self.pi), [])
         (self.repo / 'settings/pi-packages.json').write_text(json.dumps({'required': ['npm:@example/quota']}))
-        self.git('add', '.')
-        self.git('commit', '-qm', 'pi packages')
-        self.git('tag', '-f', 'v1.0.0')
-        sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex)
+        self.commit_tag('pi packages')
+        self.execute(pi=None)
         self.assertFalse((self.base / 'unused-pi').exists())
 
     def test_pi_required_packages_reject_malformed_fragments_and_settings_before_writes(self):
@@ -737,24 +584,20 @@ class LocalReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invalid JSON'):
             sync.pi_packages.load_required([self.repo])
         (self.repo / 'settings/pi-packages.json').write_text(json.dumps({'required': ['npm:@example/quota']}))
-        self.git('add', '.')
-        self.git('commit', '-qm', 'pi packages')
-        self.git('tag', '-f', 'v1.0.0')
-        pi = self.base / 'pi'
-        pi.mkdir()
+        self.commit_tag('pi packages')
+        self.pi.mkdir()
         for settings in ('{"packages": "npm:mine"}', '{"packages": [3]}'):
-            (pi / 'settings.json').write_text(settings)
+            (self.pi / 'settings.json').write_text(settings)
             with self.assertRaisesRegex(ValueError, 'packages'):
-                sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex, pi_home=pi)
-            self.assertEqual((pi / 'settings.json').read_text(), settings)
-        self.plugin.assert_not_called()
+                self.execute(kiro=None)
+            self.assertEqual((self.pi / 'settings.json').read_text(), settings)
+        self.assertFalse((self.pi / 'skills').exists())
 
     def test_pi_reload_refusal_is_reported_as_installed_but_not_notified(self):
-        pi_home = self.base / 'pi'
-        pi_home.mkdir()
-        (pi_home / sync.pi_extension.RELOAD_TOKEN).mkdir()
+        self.pi.mkdir()
+        (self.pi / sync.pi_extension.RELOAD_TOKEN).mkdir()
         with self.assertRaisesRegex(RuntimeError, 'installed, but open sessions were not notified'):
-            sync.publish_pi_reload(pi_home, ['extensions/agent-config-reload.ts'])
+            sync.publish_pi_reload(self.pi, ['extensions/agent-config-reload.ts'])
 
 
 if __name__ == '__main__':
