@@ -6,17 +6,16 @@ GRANT = "explicit request"
 
 
 class ReviewerAuthorizationTests(unittest.TestCase):
-    """Claude Code refuses unrequested subagents, so each workflow that spawns
+    """Some clients refuse unrequested subagents, so each workflow that spawns
     the reviewer must state inline that its invocation is the user's request."""
 
     def test_reviewer_grant_is_inline(self):
-        for path in ('commands/review.md', 'skills/review/SKILL.md', 'commands/create-pr.md',
-                     'skills/create-pr/SKILL.md', 'references/pr-policy.md'):
+        for path in ('skills/review/SKILL.md', 'skills/create-pr/SKILL.md', 'references/pr-policy.md'):
             with self.subTest(path=path):
                 self.assertIn(GRANT, (ROOT / path).read_text())
 
-    def test_claude_review_names_the_agent_call(self):
-        self.assertIn('`subagent_type: general-purpose`', (ROOT / 'commands/review.md').read_text())
+    def test_review_names_the_separate_pi_process(self):
+        self.assertIn('`pi -p --no-session` process', (ROOT / 'skills/review/SKILL.md').read_text())
 
     def test_codex_skills_stay_client_neutral(self):
         for path in ('skills/review/SKILL.md', 'skills/create-pr/SKILL.md'):
@@ -26,7 +25,7 @@ class ReviewerAuthorizationTests(unittest.TestCase):
                 self.assertNotIn('subagent_type', text)
 
     def test_reviewer_does_not_delegate_further(self):
-        self.assertIn('acting as the fresh reviewer', (ROOT / 'commands/review.md').read_text())
+        self.assertIn('acting as the fresh reviewer', (ROOT / 'skills/review/SKILL.md').read_text())
 
     def test_kiro_reviewer_runs_as_a_separate_process_on_the_review_cell(self):
         text = (ROOT / 'adapters/kiro.md').read_text()

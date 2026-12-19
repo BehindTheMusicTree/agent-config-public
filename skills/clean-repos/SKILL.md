@@ -13,7 +13,7 @@ Allow enough time: runs across many repos exceed the default timeout.
 
 ## Run
 
-One shell call, so the output is read once: the branch cleanup, then the machine-wide docker cleanup. It prints the log directory first, so a timeout still leaves its path. The output goes through a file because the Bash tool's captured output has been seen to come back empty on long runs.
+One shell call, so the output is read once: the branch cleanup, then the machine-wide docker cleanup. It prints the log directory first, so a timeout still leaves its path. The output goes through a file because captured shell output has been seen to come back empty on long runs.
 
 ```bash
 d="$(mktemp -d "${TMPDIR:-/tmp}/agent-clean-repos.XXXXXX")"; printf '%s\n' "$d"; "$SKILL_REPO_ROOT/scripts/clean-repos.sh" apply "$HOME/git" [flags] > "$d/apply.txt" 2>&1; echo "exit:$?" >> "$d/apply.txt"; "$SKILL_REPO_ROOT/scripts/docker-cleanup.sh" > "$d/docker.txt" 2>&1; echo "exit:$?" >> "$d/docker.txt"

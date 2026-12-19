@@ -3,8 +3,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CREATE_PR_ADAPTERS = ('skills/create-pr/SKILL.md', 'commands/create-pr.md')
-FIX_CI_ADAPTERS = ('skills/create-pr-and-fix-ci/SKILL.md', 'commands/create-pr-and-fix-ci.md')
+CREATE_PR_ADAPTERS = ('skills/create-pr/SKILL.md',)
+FIX_CI_ADAPTERS = ('skills/create-pr-and-fix-ci/SKILL.md',)
 
 
 def section(text, start, end=None):

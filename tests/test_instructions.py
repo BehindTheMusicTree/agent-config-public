@@ -220,7 +220,7 @@ class InstructionsTests(unittest.TestCase):
             installer.prepare(self.home, {'agent-config/workflow-policies/create-pr.md': 'Text'})
 
     def test_no_workflow_reads_policies(self):
-        for file in [*(ROOT / 'workflows').glob('*.json'), *(ROOT / 'commands').glob('*.md'), *(ROOT / 'skills').glob('*/SKILL.md')]:
+        for file in [*(ROOT / 'workflows').glob('*.json'), *(ROOT / 'skills').glob('*/SKILL.md')]:
             self.assertNotIn('workflow-policies', file.read_text(), file)
 
     def test_first_install_backup_reinstall_update_and_restore(self):

@@ -1,11 +1,36 @@
 #!/usr/bin/env python3
-"""Render shared workflow blocks into Claude commands and Codex skills."""
+"""Render shared workflow blocks into Pi and Kiro skills."""
 import argparse
 import hashlib
 import json
 import re
 import sys
 from pathlib import Path
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def retired_commands(root, previous):
+    # Former Claude command files are removed only when they are exactly the files
+    # this manifest recorded; anything else under commands/ is left for a human.
+    commands = root / 'commands'
+    if commands.is_symlink() or (commands.exists() and not commands.is_dir()):
+        raise ValueError(f'Invalid commands directory: {commands}')
+    if not commands.is_dir():
+        return []
+    removals = []
+    for path in sorted(commands.iterdir()):
+        key = str(path.relative_to(root))
+        if path.is_symlink() or not path.is_file() or path.suffix != '.md':
+            raise ValueError(f'Unknown command entry: {path}')
+        if key not in previous:
+            raise ValueError(f'Unmanaged command file: {path}')
+        if sha256(path) != previous[key]:
+            raise ValueError(f'Modified command file: {path}')
+        removals.append(path)
+    return removals
 
 
 def render(root, apply):
@@ -16,14 +41,14 @@ def render(root, apply):
     if not files:
         raise ValueError('No workflow sources')
     names = {file.stem for file in files}
-    commands = {file.stem for file in (root / 'commands').glob('*.md')}
     skills = {file.parent.name for file in (root / 'skills').glob('*/SKILL.md')}
-    if commands - names or skills - names:
-        raise ValueError('Commands or skills have no workflow source')
+    if skills - names:
+        raise ValueError('Skills have no workflow source')
     manifest = root / '.workflow-generated.json'
     previous = json.loads(manifest.read_text()) if manifest.exists() else {}
     if not isinstance(previous, dict):
         raise ValueError('Invalid workflow manifest')
+    removals = retired_commands(root, previous)
     errors = []
     outputs = {}
     for file in files:
@@ -32,26 +57,20 @@ def render(root, apply):
         data = json.loads(file.read_text())
         if set(data) != {'blocks'} or not isinstance(data['blocks'], list) or not data['blocks']:
             raise ValueError(f'Invalid workflow source: {file}')
-        claude, codex = [], []
+        parts = []
         for block in data['blocks']:
-            if not isinstance(block, dict):
+            if not isinstance(block, dict) or set(block) != {'shared'} or not isinstance(block['shared'], str):
                 raise ValueError(f'Invalid block: {file}')
-            if set(block) == {'shared'} and isinstance(block['shared'], str):
-                claude.append(block['shared'])
-                codex.append(block['shared'])
-            elif set(block) == {'claude', 'codex'} and all(isinstance(x, str) for x in block.values()):
-                claude.append(block['claude'])
-                codex.append(block['codex'])
-            else:
-                raise ValueError(f'Invalid block: {file}')
-        outputs[root / 'commands' / (file.stem + '.md')] = ''.join(claude)
-        outputs[root / 'skills' / file.stem / 'SKILL.md'] = ''.join(codex)
+            parts.append(block['shared'])
+        outputs[root / 'skills' / file.stem / 'SKILL.md'] = ''.join(parts)
     for path, content in outputs.items():
         if (path.is_symlink() or (path.exists() and not path.is_file())
                 or any(parent.is_symlink() for parent in path.parents if parent != root.parent)):
             raise ValueError(f'Invalid output: {path}')
         if not path.is_file() or path.read_text() != content:
             errors.append(str(path))
+    for path in removals:
+        errors.append(str(path))
     hashes = {str(path.relative_to(root)): hashlib.sha256(content.encode()).hexdigest()
               for path, content in outputs.items()}
     manifest_content = json.dumps(hashes, indent=2, sort_keys=True) + '\n'
@@ -62,24 +81,29 @@ def render(root, apply):
     if apply:
         for path in outputs:
             if str(path) in errors and path.exists():
-                digest = hashlib.sha256(path.read_bytes()).hexdigest()
-                if previous.get(str(path.relative_to(root))) != digest:
+                if previous.get(str(path.relative_to(root))) != sha256(path):
                     raise ValueError(f'Unmanaged or modified output: {path}')
-        outputs[manifest] = manifest_content
-        originals = {path: path.read_bytes() if path.exists() else None for path in outputs if str(path) in errors}
+        changes = dict(outputs)
+        changes.update({path: None for path in removals})
+        changes[manifest] = manifest_content
+        originals = {path: path.read_bytes() if path.exists() else None for path in changes if str(path) in errors}
         written = []
         try:
             for path in originals:
-                path.parent.mkdir(parents=True, exist_ok=True)
                 written.append(path)
-                path.write_text(outputs[path])
+                if changes[path] is None:
+                    path.unlink(missing_ok=True)
+                    continue
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(changes[path])
         except OSError as exc:
             failures = []
             for path in reversed(written):
                 try:
                     if originals[path] is None:
                         path.unlink(missing_ok=True)
-                    elif path.read_bytes() != originals[path]:
+                    elif not path.is_file() or path.read_bytes() != originals[path]:
+                        path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_bytes(originals[path])
                 except OSError as rollback_error:
                     failures.append(f'{path}: {rollback_error}')
