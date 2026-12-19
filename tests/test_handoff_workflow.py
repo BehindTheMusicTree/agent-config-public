@@ -31,6 +31,14 @@ class HandoffWorkflowTests(unittest.TestCase):
                 for phrase in ('**Reading rule**', 'grep -n', 'line range', 'already written'):
                     self.assertIn(phrase, text)
 
+    def test_cross_repo_references_are_qualified(self):
+        # A bare #736 written for another repository resolved against the resume checkout.
+        for path in ADAPTERS:
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                for phrase in ('`owner/repo#<n>`', '`-R owner/repo`'):
+                    self.assertIn(phrase, text)
+
     def test_pi_structural_lookup_in_following(self):
         for path in ADAPTERS:
             with self.subTest(path=path):
