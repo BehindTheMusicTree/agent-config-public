@@ -22,8 +22,13 @@ for file in (root / '.claude-plugin').glob('*.json'):
         errors.append(f'{file}: {exc}')
 plugin = manifests.get('plugin.json', {})
 marketplace = manifests.get('marketplace.json', {})
-if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', str(plugin.get('version', ''))):
-    errors.append('Plugin version must be a stable semantic version')
+try:
+    version = json.loads((root / 'version.json').read_text())['version']
+except (OSError, ValueError, KeyError, TypeError) as exc:
+    errors.append(f'version.json: {exc}')
+    version = ''
+if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', str(version)):
+    errors.append('Version must be a stable semantic version')
 if not any(entry.get('name') == plugin.get('name') for entry in marketplace.get('plugins', []) if isinstance(entry, dict)):
     errors.append('Marketplace must include the plugin manifest name')
 commands = {file.stem for file in (root / 'commands').glob('*.md')}

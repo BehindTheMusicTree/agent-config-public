@@ -13,7 +13,7 @@ spec.loader.exec_module(release_version)
 class ReleaseVersionTests(unittest.TestCase):
     def test_valid_and_invalid_tags(self):
         with tempfile.TemporaryDirectory() as directory:
-            manifest = Path(directory) / 'plugin.json'
+            manifest = Path(directory) / 'version.json'
             manifest.write_text(json.dumps({'version': '2.0.0'}))
             self.assertEqual(release_version.check('v2.0.0', manifest), '2.0.0')
             for tag in ('2.0.0', 'v02.0.0', 'v2.0.1', 'v2.0.0-rc.1', 'v2.0.0/other'):

@@ -18,6 +18,7 @@ class ValidationTests(unittest.TestCase):
         (self.root / '.claude-plugin').mkdir()
         (self.root / '.claude-plugin/plugin.json').write_text(json.dumps({'name': 'agent-config', 'version': '1.0.0'}))
         (self.root / '.claude-plugin/marketplace.json').write_text(json.dumps({'plugins': [{'name': 'agent-config'}]}))
+        (self.root / 'version.json').write_text(json.dumps({'version': '1.0.0'}))
         (self.root / 'commands').mkdir()
         (self.root / 'commands/example.md').write_text('example')
         (self.root / 'skills/example').mkdir(parents=True)
@@ -71,7 +72,7 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_invalid_plugin_version_and_frontmatter_fail(self):
-        (self.root / '.claude-plugin/plugin.json').write_text('{"name":"agent-config","version":"latest"}')
+        (self.root / 'version.json').write_text('{"version":"latest"}')
         self.skill.write_text('---\nname: example\ndescription: Example\nunknown: value\n---\n')
         result = self.validate()
         self.assertNotEqual(result.returncode, 0)
