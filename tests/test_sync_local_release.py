@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from cli_traps import retired_client_traps
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('sync_release', ROOT / 'scripts/sync-local-release.py')
 sync = importlib.util.module_from_spec(spec)
@@ -63,6 +65,7 @@ class LocalReleaseTests(unittest.TestCase):
         return sync.synchronize(self.repo, 'v1.0.0', self.releases, self.claude, self.codex)
 
     def test_installs_and_repeats_from_tag(self):
+        calls = self.enterContext(retired_client_traps())
         source = self.execute()
         self.assertEqual((self.codex / 'skills/example').resolve(), source / 'skills/example')
         self.assertIn(str(source), (self.codex / 'AGENTS.md').read_text())
@@ -71,6 +74,7 @@ class LocalReleaseTests(unittest.TestCase):
         self.assertEqual(list(source.rglob('*.pyc')), [])
         self.assertEqual(self.execute(), source)
         self.assertEqual(list(source.rglob('*.pyc')), [])
+        self.assertEqual(calls(), [])
 
     def test_kiro_is_synchronized_checked_and_rolled_back(self):
         kiro = self.base / 'kiro'

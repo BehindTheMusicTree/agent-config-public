@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from cli_traps import retired_client_traps
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('remote_release', ROOT / 'scripts/prepare-remote-release.py')
 remote = importlib.util.module_from_spec(spec)
@@ -116,6 +118,7 @@ class RemoteReleaseTests(unittest.TestCase):
                 self.assertEqual(signals, [(root / 'pi', ['changed'])])
 
     def test_profile_activation_and_check_use_same_snapshot_pair(self):
+        retired_calls = self.enterContext(retired_client_traps())
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             releases = root / 'releases'
@@ -163,6 +166,7 @@ class RemoteReleaseTests(unittest.TestCase):
                 self.assertEqual(installs, [])
                 remote.synchronize_profile({}, releases, root / 'claude', root / 'codex', install_cli=True)
                 self.assertEqual(installs, [1])
+        self.assertEqual(retired_calls(), [])
 
     def test_installer_is_loaded_from_the_snapshot_not_the_checkout(self):
         with tempfile.TemporaryDirectory(prefix='snapshot-test-') as directory:
