@@ -168,7 +168,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 const REASON = "Blocked: create task worktrees with the new-worktree skill (scripts/new-worktree-setup.sh <branch> [<base>]), not git worktree add.";
 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const HEREDOC = /<<(-?)[ \t]*(["']?)([^\s"'<>;&|()]+)\2/y;
+const HEREDOC = /<<(-?)[ \t]*((?:"[^"\n]*"|'[^'\n]*'|\\[^\n]|[^\s"'\\<>;&|()])+)/y;
 const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "builtin"]);
 // Options that take a separate operand, so the next word is not the wrapped command.
 const OPERAND_OPTIONS: Record<string, Set<string>> = {
@@ -180,7 +180,7 @@ const OPERAND_OPTIONS: Record<string, Set<string>> = {
 const RESERVED = new Set(["if", "then", "elif", "else", "while", "until", "do", "{", "!"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 // Git global options that take their value as the next word (the `--opt=value` forms take none).
-const GIT_OPTIONS_WITH_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
+const GIT_OPTIONS_WITH_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source"]);
 
 interface Heredoc { delimiter: string; strip: boolean; quoted: boolean }
 interface Nested { text: string; inert: boolean }
@@ -212,11 +212,21 @@ function scan(
   let word: string | null = null;
   let quoted = false;
   let depth = 0;
+  // Open `case` statements: their `)` ends a pattern, not the substitution.
+  let caseDepth = 0;
   let pending: Heredoc[] = [];
   let i = from;
   const append = (value: string) => { word = (word ?? "") + value; };
   const endWord = () => {
-    if (word !== null && !(words.length === 0 && !quoted && RESERVED.has(word))) words.push(word);
+    if (word !== null && !(words.length === 0 && !quoted && RESERVED.has(word))) {
+      // `function name {` opens a compound command: the brace starts a new command, not an argument.
+      if (word === "{" && !quoted && words.length === 2 && words[0] === "function") words = [];
+      else {
+        if (words.length === 0 && !quoted && word === "case") caseDepth++;
+        if (words.length === 0 && !quoted && word === "esac") caseDepth = Math.max(0, caseDepth - 1);
+        words.push(word);
+      }
+    }
     word = null;
     quoted = false;
   };
@@ -275,12 +285,12 @@ function scan(
         i = body.next;
       }
       pending = [];
-    } else if (c === ")" && untilParen && depth === 0) {
+    } else if (c === ")" && untilParen && depth === 0 && caseDepth === 0) {
       endCommand();
       return { commands, nested, end: i };
     } else if (c === ";" || c === "&" || c === "|" || c === "(" || c === ")") {
       if (c === "(") depth++;
-      if (c === ")") depth--;
+      if (c === ")" && depth > 0) depth--;
       endCommand();
       i++;
     } else if (c === "#" && word === null) {
@@ -291,7 +301,7 @@ function scan(
       const match = HEREDOC.exec(text);
       endWord();
       if (match) {
-        pending.push({ delimiter: match[3], strip: match[1] === "-", quoted: match[2] !== "" });
+        pending.push({ delimiter: match[2].replace(/["'\\]/g, ""), strip: match[1] === "-", quoted: /["'\\]/.test(match[2]) });
         i += match[0].length;
       } else {
         i += 2;
