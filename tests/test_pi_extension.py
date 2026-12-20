@@ -255,6 +255,21 @@ if git worktree add x; then :; fi',
     '$"git" worktree add x',
     "$'\\x67it' worktree add x",
     "$'\\u0067it' worktree add x",
+    # Abbreviated GNU long options hide no wrapped command (#360).
+    "env --split='git worktree add x'",
+    "env --spl 'git worktree' add x",
+    'env --un FOO git worktree add x',
+    'env --chd /tmp git worktree add x',
+    'env --arg foo git worktree add x',
+    'time --o f git worktree add x',
+    # env -S escapes: \\_ separates words and \\c ends the string (#361).
+    "env -S 'git\\_worktree\\_add\\_x'",
+    "env -S 'git worktree\\_add x'",
+    "env -S 'git\\cignored' worktree add x",
+    # A NUL ends an ANSI-C word, so the word is git (#362).
+    "$'git\\0x' worktree add x",
+    "$'gi\\0x't worktree add x",
+    "cat <<$'EOF\\0x'\nfoo\nEOF\ngit worktree add x",
     "$'\\U00000067it' worktree add x",
     "cat <<$'E\\u004fF'\nfoo\nEOF\ngit worktree add x",
 ]
@@ -283,6 +298,14 @@ ALLOWED_WORKTREE_COMMANDS = [
     'x=$(cat <<\'EOF\'\n1) git worktree add is blocked\nEOF\n)',
     # Unknown ANSI-C escapes keep their backslash, so the word is not git.
     "$'g\\it' worktree add x",
+    # Abbreviated long options followed by a non-git command (#360).
+    "env --split='echo git worktree add' x",
+    'env --arg=foo echo ok',
+    'time --o f echo git worktree add x',
+    # A quoted \\_ stays one word, which is not git (#361).
+    "env -S '\"git\\_worktree\" add x'",
+    # A NUL ends the ANSI-C word, but the following text joins it (#362).
+    "$'git\\0x'other worktree add x",
 ]
 
 

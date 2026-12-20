@@ -173,6 +173,11 @@ const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "builtin"])
 // Short options (letters, possibly grouped as in `-iu FOO`) and long options that take an operand, so the operand is
 // not the wrapped command. A short operand is the rest of its group, or the next word when the letter ends the group.
 const SHORT_OPERANDS: Record<string, string> = { env: "uCPa", exec: "a", time: "fo" };
+// Long options as GNU getopt_long matches them: a unique prefix of one of these names is that option.
+const LONG_NAMES: Record<string, string[]> = {
+  env: ["--ignore-environment", "--null", "--unset", "--chdir", "--debug", "--default-signal", "--ignore-signal", "--block-signal", "--list-signal-handling", "--split-string", "--argv0", "--help", "--version"],
+  time: ["--append", "--format", "--output", "--portability", "--verbose", "--quiet", "--help", "--version"],
+};
 const LONG_OPERANDS: Record<string, Set<string>> = {
   env: new Set(["--unset", "--chdir", "--argv0"]),
   time: new Set(["--format", "--output"]),
@@ -191,13 +196,54 @@ interface Nested { text: string; inert: boolean }
 
 // The value of the body of an ANSI-C quoted word (`$'...'`), escapes decoded as bash does.
 function ansiC(body: string): string {
+  // Bash ends the word at the first NUL, so a NUL escape truncates it.
   return body.replace(/\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c.|[\s\S])/g, (_, esc: string) => {
     if (/^[xuU]/.test(esc) && esc.length > 1) return String.fromCodePoint(parseInt(esc.slice(1), 16));
     if (/^[0-7]/.test(esc)) return String.fromCharCode(parseInt(esc, 8));
     if (esc[0] === "c" && esc.length > 1) return String.fromCharCode(esc.charCodeAt(1) & 31);
     // An unknown escape keeps its backslash, as bash does.
     return esc in ANSI_C_ESCAPES ? ANSI_C_ESCAPES[esc] : esc.length === 1 && "\\'\"?".includes(esc) ? esc : "\\" + esc;
-  });
+  }).split("\x00")[0];
+}
+
+// The words of a `env -S` string, split as GNU env does: unquoted whitespace and `\_` separate words, `\c` ends the
+// string, quotes group, and the escapes of a quoted or unquoted word are decoded. Expansions are not performed.
+function splitEnvString(text: string): string[] {
+  const words: string[] = [];
+  let word: string | null = null;
+  const add = (value: string) => { word = (word ?? "") + value; };
+  const end = () => { if (word !== null) words.push(word); word = null; };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "'") {
+      const close = text.indexOf("'", i + 1);
+      const stop = close < 0 ? text.length : close;
+      add(text.slice(i + 1, stop));
+      i = stop;
+    } else if (c === '"') {
+      add("");
+      for (i++; i < text.length && text[i] !== '"'; i++) {
+        if (text[i] !== "\\") { add(text[i]); continue; }
+        const next = text[i + 1] ?? "";
+        if (next === "_") add(" ");
+        else if (next && "$`\"\\".includes(next)) add(next);
+        else add("\\" + next);
+        i++;
+      }
+    } else if (c === "\\") {
+      const next = text[i + 1] ?? "";
+      i++;
+      if (next === "c") { end(); return words; }
+      if (next && "_tnrfv".includes(next)) end();
+      else add(next);
+    } else if (c === " " || c === "\t" || c === "\n") {
+      end();
+    } else {
+      add(c);
+    }
+  }
+  end();
+  return words;
 }
 
 // The index of the quote closing an ANSI-C quoted word whose body starts at i: `\'` does not close it.
@@ -401,6 +447,14 @@ function isGitWorktreeAdd(args: string[]): boolean {
   return args[j] === "add";
 }
 
+// The long option a word names: an exact name or its only prefix; an ambiguous word is GNU's error, so it stays as is.
+function longOption(wrapper: string, given: string): string {
+  const names = LONG_NAMES[wrapper] ?? [];
+  if (names.includes(given)) return given;
+  const matches = names.filter((name) => name.startsWith(given));
+  return matches.length === 1 ? matches[0] : given;
+}
+
 // Whether one simple command runs `git worktree add`, directly, through a wrapper or through a shell's -c or eval.
 function runsWorktreeAdd(command: string[]): boolean {
   let words = command;
@@ -422,7 +476,8 @@ function runsWorktreeAdd(command: string[]): boolean {
       let split: string | null = null;
       let next = k + 1;
       if (word.startsWith("--")) {
-        const [name, value] = word.split(/=(.*)/s, 2);
+        const [given, value] = word.split(/=(.*)/s, 2);
+        const name = longOption(wrapper, given);
         if (wrapper === "env" && name === "--split-string") split = value ?? words[next++] ?? "";
         else if (value === undefined && longOperands.has(name)) next++;
       } else {
@@ -441,7 +496,7 @@ function runsWorktreeAdd(command: string[]): boolean {
         }
       }
       if (split !== null) {
-        words = [...scan(split, false).commands.flat(), ...words.slice(next)];
+        words = [...splitEnvString(split), ...words.slice(next)];
         k = 0;
       } else {
         k = next;
