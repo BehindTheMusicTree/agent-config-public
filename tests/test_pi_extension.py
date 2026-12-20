@@ -254,6 +254,9 @@ if git worktree add x; then :; fi',
     'cat <<$"EOF"\nfoo\nEOF\ngit worktree add x',
     '$"git" worktree add x',
     "$'\\x67it' worktree add x",
+    "$'\\u0067it' worktree add x",
+    "$'\\U00000067it' worktree add x",
+    "cat <<$'E\\u004fF'\nfoo\nEOF\ngit worktree add x",
 ]
 
 ALLOWED_WORKTREE_COMMANDS = [
@@ -278,6 +281,8 @@ ALLOWED_WORKTREE_COMMANDS = [
     "cat <<$'EOF'\ngit worktree add x\nEOF",
     'command -v git worktree add x',
     'x=$(cat <<\'EOF\'\n1) git worktree add is blocked\nEOF\n)',
+    # Unknown ANSI-C escapes keep their backslash, so the word is not git.
+    "$'g\\it' worktree add x",
 ]
 
 

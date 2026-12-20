@@ -191,11 +191,12 @@ interface Nested { text: string; inert: boolean }
 
 // The value of the body of an ANSI-C quoted word (`$'...'`), escapes decoded as bash does.
 function ansiC(body: string): string {
-  return body.replace(/\\(x[0-9A-Fa-f]{1,2}|[0-7]{1,3}|c.|[\s\S])/g, (_, esc: string) => {
-    if (esc[0] === "x" && esc.length > 1) return String.fromCharCode(parseInt(esc.slice(1), 16));
+  return body.replace(/\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c.|[\s\S])/g, (_, esc: string) => {
+    if (/^[xuU]/.test(esc) && esc.length > 1) return String.fromCodePoint(parseInt(esc.slice(1), 16));
     if (/^[0-7]/.test(esc)) return String.fromCharCode(parseInt(esc, 8));
     if (esc[0] === "c" && esc.length > 1) return String.fromCharCode(esc.charCodeAt(1) & 31);
-    return ANSI_C_ESCAPES[esc] ?? esc;
+    // An unknown escape keeps its backslash, as bash does.
+    return esc in ANSI_C_ESCAPES ? ANSI_C_ESCAPES[esc] : esc.length === 1 && "\\'\"?".includes(esc) ? esc : "\\" + esc;
   });
 }
 
