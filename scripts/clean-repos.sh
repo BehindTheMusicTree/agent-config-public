@@ -374,6 +374,12 @@ classify_process_snapshot() {
       }
       return ""
     }
+    # A plain shell that only names the worktree in its argv (e.g. a wrapper that
+    # runs clean-repos for it) is not using the worktree when its cwd is observed elsewhere.
+    function plain_shell(cmd,    a, b) {
+      split(cmd, a, /[ \t]+/); b = a[1]; sub(/.*\//, "", b); sub(/^-/, "", b)
+      return b ~ /^(sh|bash|zsh|dash|ksh|fish)$/
+    }
     BEGIN {
       path = ENVIRON["WT_PATH"]; real = ENVIRON["WT_REAL"]
       n = split(ENVIRON["WT_CHAIN"], chain, "\n")
@@ -437,11 +443,14 @@ classify_process_snapshot() {
         own[p] = 1
       }
       caller = inside(ENVIRON["WT_ENTRY"], real)
+      # A tool shell under an agent keeps counting on its argv: that work belongs to the agent.
+      for (p in own) if (agent(command[p]) != "") has_agent = 1
       for (pid in live) {
         if (!live[pid]) continue
         matches = argv_match[pid] || cwd_match[pid] || root_fd[pid]
         if (pid in own) {
-          if (pid != self && matches) caller = 1
+          argv_only = !has_agent && !cwd_match[pid] && !root_fd[pid] && (pid in cwd_observed || checked_cwd[pid] == current[pid]) && plain_shell(command[pid])
+          if (pid != self && matches && !argv_only) caller = 1
           continue
         }
         # The refresh can only resolve missing observations with a cwd record.
