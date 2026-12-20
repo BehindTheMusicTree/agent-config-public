@@ -168,13 +168,17 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 const REASON = "Blocked: create task worktrees with the new-worktree skill (scripts/new-worktree-setup.sh <branch> [<base>]), not git worktree add.";
 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const HEREDOC = /<<(-?)[ \t]*((?:"(?:\\[^\n]|[^"\\\n])*"|'[^'\n]*'|\\[^\n]|[^\s"'\\<>;&|()])+)/y;
+const HEREDOC = /<<(-?)[ \t]*((?:\$?"(?:\\[^\n]|[^"\\\n])*"|\$'(?:\\[^\n]|[^'\\\n])*'|'[^'\n]*'|\\[^\n]|[^\s"'\\<>;&|()])+)/y;
 const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "builtin"]);
-// Options that take a separate operand, so the next word is not the wrapped command.
-const OPERAND_OPTIONS: Record<string, Set<string>> = {
-  env: new Set(["-u", "--unset", "-C", "--chdir", "-P", "-a", "--argv0"]),
-  exec: new Set(["-a"]),
-  time: new Set(["-f", "--format", "-o", "--output"]),
+// Short options (letters, possibly grouped as in `-iu FOO`) and long options that take an operand, so the operand is
+// not the wrapped command. A short operand is the rest of its group, or the next word when the letter ends the group.
+const SHORT_OPERANDS: Record<string, string> = { env: "uCPa", exec: "a", time: "fo" };
+const LONG_OPERANDS: Record<string, Set<string>> = {
+  env: new Set(["--unset", "--chdir", "--argv0"]),
+  time: new Set(["--format", "--output"]),
+};
+const ANSI_C_ESCAPES: Record<string, string> = {
+  a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v",
 };
 // Words that start a compound command when they are unquoted and first in a command.
 const RESERVED = new Set(["if", "then", "elif", "else", "while", "until", "do", "{", "!"]);
@@ -184,6 +188,23 @@ const GIT_OPTIONS_WITH_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", 
 
 interface Heredoc { delimiter: string; strip: boolean; quoted: boolean }
 interface Nested { text: string; inert: boolean }
+
+// The value of the body of an ANSI-C quoted word (`$'...'`), escapes decoded as bash does.
+function ansiC(body: string): string {
+  return body.replace(/\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c.|[\s\S])/g, (_, esc: string) => {
+    if (/^[xuU]/.test(esc) && esc.length > 1) return String.fromCodePoint(parseInt(esc.slice(1), 16));
+    if (/^[0-7]/.test(esc)) return String.fromCharCode(parseInt(esc, 8));
+    if (esc[0] === "c" && esc.length > 1) return String.fromCharCode(esc.charCodeAt(1) & 31);
+    // An unknown escape keeps its backslash, as bash does.
+    return esc in ANSI_C_ESCAPES ? ANSI_C_ESCAPES[esc] : esc.length === 1 && "\\'\"?".includes(esc) ? esc : "\\" + esc;
+  });
+}
+
+// The index of the quote closing an ANSI-C quoted word whose body starts at i: `\'` does not close it.
+function ansiCEnd(text: string, i: number): number {
+  while (i < text.length && text[i] !== "'") i += text[i] === "\\" ? 2 : 1;
+  return i;
+}
 
 // Returns where a command substitution (`$(...)` or backticks) starting at i ends, and its body.
 function substitution(text: string, i: number): { body: string; next: number } {
@@ -242,12 +263,13 @@ function scan(
       if (text[i + 1] !== "\n") { quoted = true; append(text[i + 1] ?? ""); }
       i += 2;
     } else if (text.startsWith("$'", i)) {
-      // ANSI-C quoting: a backslash escapes the next character, so `\'` does not close the quote.
-      let j = i + 2;
-      while (j < text.length && text[j] !== "'") j += text[j] === "\\" ? 2 : 1;
+      const j = ansiCEnd(text, i + 2);
       quoted = true;
-      append(text.slice(i + 2, j).replace(/\\(.)/g, "$1"));
+      append(ansiC(text.slice(i + 2, j)));
       i = j + 1;
+    } else if (text.startsWith('$"', i)) {
+      // A locale-translated string reads as its double-quoted text.
+      i++;
     } else if (c === "'") {
       const end = text.indexOf("'", i + 1);
       const stop = end < 0 ? text.length : end;
@@ -259,8 +281,13 @@ function scan(
       append("");
       i++;
       while (i < text.length && text[i] !== '"') {
-        if (text[i] === "\\") { append(text[i + 1] ?? ""); i += 2; }
-        else if (text[i] === "`" || text.startsWith("$(", i)) {
+        if (text[i] === "\\") {
+          // Within double quotes, a backslash escapes only $ ` " \ and a newline (a line continuation); before any
+          // other character it stays.
+          const next = text[i + 1] ?? "";
+          if (next !== "\n") append("$`\"\\".includes(next) && next ? next : "\\" + next);
+          i += 2;
+        } else if (text[i] === "`" || text.startsWith("$(", i)) {
           const sub = substitution(text, i);
           nested.push({ text: sub.body, inert: false });
           append("$()");
@@ -320,7 +347,14 @@ function heredocWord(raw: string): string {
   let out = "";
   for (let k = 0; k < raw.length; k++) {
     const c = raw[k];
-    if (c === "'") {
+    if (c === "$" && raw[k + 1] === "'") {
+      const end = ansiCEnd(raw, k + 2);
+      out += ansiC(raw.slice(k + 2, end));
+      k = end;
+    } else if (c === "$" && raw[k + 1] === '"') {
+      // A locale-translated string (`$"..."`) delimits as its double-quoted text.
+      continue;
+    } else if (c === "'") {
       const end = raw.indexOf("'", k + 1);
       out += raw.slice(k + 1, end);
       k = end;
@@ -368,26 +402,50 @@ function isGitWorktreeAdd(args: string[]): boolean {
 }
 
 // Whether one simple command runs `git worktree add`, directly, through a wrapper or through a shell's -c or eval.
-function runsWorktreeAdd(words: string[]): boolean {
+function runsWorktreeAdd(command: string[]): boolean {
+  let words = command;
   let k = 0;
   for (;;) {
     while (k < words.length && ASSIGNMENT.test(words[k])) k++;
     if (k >= words.length || !WRAPPERS.has(base(words[k]))) break;
     const wrapper = base(words[k]);
     k++;
-    const operands: Set<string> = OPERAND_OPTIONS[wrapper] ?? new Set();
+    const shortOperands = SHORT_OPERANDS[wrapper] ?? "";
+    const longOperands = LONG_OPERANDS[wrapper] ?? new Set<string>();
     while (k < words.length) {
       const word = words[k];
       if (wrapper === "env" && ASSIGNMENT.test(word)) { k++; continue; }
       if (word === "--") { k++; break; }
       if (!word.startsWith("-")) break;
-      // `command -v` and `command -V` only look a name up; nothing runs.
-      if (wrapper === "command" && /^-[A-Za-z]*[vV]/.test(word)) return false;
-      // `env -S` (also grouped as `-iS`, or `--split-string=`) runs its string as a command line.
-      const split = wrapper === "env" ? /^-[iv0]*S(.*)$/.exec(word) ?? /^--split-string(?:=(.*))?$/.exec(word) : null;
-      if (split) return worktreeAddIn(split[1] || (words[k + 1] ?? ""));
-      k++;
-      if (operands.has(word)) k++;
+      // `env -S STRING` (also `-iS`, `-SSTRING`, `--split-string[=]STRING`) splits its string into words that take
+      // its place, followed by the remaining words; env then reads them as options, assignments and the command.
+      let split: string | null = null;
+      let next = k + 1;
+      if (word.startsWith("--")) {
+        const [name, value] = word.split(/=(.*)/s, 2);
+        if (wrapper === "env" && name === "--split-string") split = value ?? words[next++] ?? "";
+        else if (value === undefined && longOperands.has(name)) next++;
+      } else {
+        for (let p = 1; p < word.length; p++) {
+          const letter = word[p];
+          // `command -v` and `command -V` only look a name up; nothing runs.
+          if (wrapper === "command" && (letter === "v" || letter === "V")) return false;
+          if (wrapper === "env" && letter === "S") {
+            split = p + 1 < word.length ? word.slice(p + 1) : words[next++] ?? "";
+            break;
+          }
+          if (shortOperands.includes(letter)) {
+            if (p + 1 === word.length) next++;
+            break;
+          }
+        }
+      }
+      if (split !== null) {
+        words = [...scan(split, false).commands.flat(), ...words.slice(next)];
+        k = 0;
+      } else {
+        k = next;
+      }
     }
   }
   if (k >= words.length) return false;
