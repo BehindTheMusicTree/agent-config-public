@@ -350,7 +350,7 @@ function runsWorktreeAdd(words: string[]): boolean {
       // `command -v` and `command -V` only look a name up; nothing runs.
       if (wrapper === "command" && /^-[A-Za-z]*[vV]/.test(word)) return false;
       // `env -S` (also grouped as `-iS`, or `--split-string=`) runs its string as a command line.
-      const split = wrapper === "env" ? /^-[A-Za-z]*S(.*)$/.exec(word) ?? /^--split-string(?:=(.*))?$/.exec(word) : null;
+      const split = wrapper === "env" ? /^-[iv0]*S(.*)$/.exec(word) ?? /^--split-string(?:=(.*))?$/.exec(word) : null;
       if (split) return worktreeAddIn(split[1] || (words[k + 1] ?? ""));
       k++;
       if (operands.has(word)) k++;
