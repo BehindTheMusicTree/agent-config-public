@@ -34,8 +34,9 @@ class LocalReleaseTests(unittest.TestCase):
         self.git('init', '-q')
         self.git('config', 'user.name', 'Test')
         self.git('config', 'user.email', 'test@example.invalid')
-        for directory in ('instructions', 'adapters', 'settings', 'references'):
+        for directory in ('instructions', 'adapters', 'references'):
             shutil.copytree(ROOT / directory, self.repo / directory)
+        (self.repo / 'settings').mkdir()
         (self.repo / 'scripts').mkdir()
         shutil.copy(ROOT / 'scripts/graphify-fresh.sh', self.repo / 'scripts/graphify-fresh.sh')
         shutil.copy(ROOT / 'scripts/graphify-notice.txt', self.repo / 'scripts/graphify-notice.txt')
