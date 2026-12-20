@@ -168,7 +168,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 const REASON = "Blocked: create task worktrees with the new-worktree skill (scripts/new-worktree-setup.sh <branch> [<base>]), not git worktree add.";
 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const HEREDOC = /<<(-?)[ \t]*((?:"[^"\n]*"|'[^'\n]*'|\\[^\n]|[^\s"'\\<>;&|()])+)/y;
+const HEREDOC = /<<(-?)[ \t]*((?:"(?:\\[^\n]|[^"\\\n])*"|'[^'\n]*'|\\[^\n]|[^\s"'\\<>;&|()])+)/y;
 const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "builtin"]);
 // Options that take a separate operand, so the next word is not the wrapped command.
 const OPERAND_OPTIONS: Record<string, Set<string>> = {
@@ -301,7 +301,7 @@ function scan(
       const match = HEREDOC.exec(text);
       endWord();
       if (match) {
-        pending.push({ delimiter: match[2].replace(/["'\\]/g, ""), strip: match[1] === "-", quoted: /["'\\]/.test(match[2]) });
+        pending.push({ delimiter: heredocWord(match[2]), strip: match[1] === "-", quoted: /["'\\]/.test(match[2]) });
         i += match[0].length;
       } else {
         i += 2;
@@ -313,6 +313,30 @@ function scan(
   }
   endCommand();
   return { commands, nested, end: text.length };
+}
+
+// The delimiter word as the shell reads it: quotes removed, and escapes removed as bash does in each quoting context.
+function heredocWord(raw: string): string {
+  let out = "";
+  for (let k = 0; k < raw.length; k++) {
+    const c = raw[k];
+    if (c === "'") {
+      const end = raw.indexOf("'", k + 1);
+      out += raw.slice(k + 1, end);
+      k = end;
+    } else if (c === '"') {
+      for (k++; raw[k] !== '"'; k++) {
+        if (raw[k] === "\\" && "$`\"\\".includes(raw[k + 1])) k++;
+        out += raw[k];
+      }
+    } else if (c === "\\") {
+      k++;
+      out += raw[k];
+    } else {
+      out += c;
+    }
+  }
+  return out;
 }
 
 // The body of a heredoc whose operator ends on the line before start, and the index after its delimiter line.
