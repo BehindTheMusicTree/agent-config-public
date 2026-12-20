@@ -234,6 +234,26 @@ if git worktree add x; then :; fi',
     'env -iS "git worktree add x"',
     'env -S "sh -c \'git worktree add x\'"',
     "echo $'it\\'s'; git worktree add x",
+    # env -S: the words after its string follow the split words (#352).
+    "env -S 'git worktree' add x",
+    "env -S'git' worktree add x",
+    "env --split-string 'git worktree' add x",
+    "env --split-string='-i git' worktree add x",
+    "env -S 'FOO=1 -u BAR' git worktree add x",
+    # Grouped env options whose last letter takes the next word (#353).
+    'env -iu FOO git worktree add x',
+    'env -0iC /tmp git worktree add x',
+    'env - git worktree add x',
+    'time -pf %e git worktree add x',
+    # A line continuation inside double quotes (#354).
+    'bash -c "git worktree \\\nadd x"',
+    'eval "git \\\nworktree add x"',
+    # ANSI-C and locale-translated heredoc delimiters and words (#355).
+    "cat <<$'EOF'\nfoo\nEOF\ngit worktree add x",
+    "cat <<$'E\\x4fF'\nfoo\nEOF\ngit worktree add x",
+    'cat <<$"EOF"\nfoo\nEOF\ngit worktree add x',
+    '$"git" worktree add x',
+    "$'\\x67it' worktree add x",
 ]
 
 ALLOWED_WORKTREE_COMMANDS = [
@@ -252,6 +272,10 @@ ALLOWED_WORKTREE_COMMANDS = [
     'echo then git worktree add x',
     'for b in git worktree add; do echo "$b"; done',
     'env -u git worktree add x',
+    'env -iu git worktree add x',
+    "env -S 'echo' git worktree add x",
+    'bash -c "echo \\\\\ngit worktree add x"',
+    "cat <<$'EOF'\ngit worktree add x\nEOF",
     'command -v git worktree add x',
     'x=$(cat <<\'EOF\'\n1) git worktree add is blocked\nEOF\n)',
 ]
