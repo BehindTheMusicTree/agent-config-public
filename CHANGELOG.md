@@ -4,6 +4,17 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [8.0.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v7.0.2...v8.0.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* retire Claude Code and Codex integrations ([#344](https://github.com/BehindTheMusicTree/agent-config-public/issues/344))
+
+### Features
+
+* retire Claude Code and Codex integrations ([#344](https://github.com/BehindTheMusicTree/agent-config-public/issues/344)) ([51d893c](https://github.com/BehindTheMusicTree/agent-config-public/commit/51d893cd2901f173842037369e1862bc6e76ff9b))
+
 ## [7.0.2](https://github.com/BehindTheMusicTree/agent-config-public/compare/v7.0.1...v7.0.2) (2026-12-19)
 
 
