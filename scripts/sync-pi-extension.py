@@ -216,10 +216,12 @@ function splitEnvString(text: string): string[] {
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (c === "'") {
-      const close = text.indexOf("'", i + 1);
-      const stop = close < 0 ? text.length : close;
-      add(text.slice(i + 1, stop));
-      i = stop;
+      // Inside single quotes only \' and \\ are escapes.
+      add("");
+      for (i++; i < text.length && text[i] !== "'"; i++) {
+        if (text[i] === "\\" && (text[i + 1] === "'" || text[i + 1] === "\\")) { add(text[i + 1]); i++; }
+        else add(text[i]);
+      }
     } else if (c === '"') {
       add("");
       for (i++; i < text.length && text[i] !== '"'; i++) {
@@ -227,6 +229,7 @@ function splitEnvString(text: string): string[] {
         const next = text[i + 1] ?? "";
         if (next === "_") add(" ");
         else if (next && "$`\"\\".includes(next)) add(next);
+        else if (next && "tnrfv".includes(next)) add(ANSI_C_ESCAPES[next]);
         else add("\\" + next);
         i++;
       }

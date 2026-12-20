@@ -274,6 +274,10 @@ if git worktree add x; then :; fi',
     "env -S '#c' git worktree add x",
     "env -S'# c' git worktree add x",
     "env -S 'FOO=1 #c' git worktree add x",
+    # Double quotes decode \\n, and inside single quotes only \\' and \\\\ are escapes.
+    "env -S 'sh -c \"true\\ngit worktree add x\"'",
+    "env -S 'sh -c \"true\\n#c\\ngit worktree add x\"'",
+    "env -S \"FOO='\\\\'' git worktree add x\"",
     "$'\\U00000067it' worktree add x",
     "cat <<$'E\\u004fF'\nfoo\nEOF\ngit worktree add x",
 ]
