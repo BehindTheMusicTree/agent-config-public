@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [8.0.2](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.0.1...v8.0.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **worktrees:** close guard bypasses for env -S, grouped env options, ANSI-C and double-quote continuations ([#358](https://github.com/BehindTheMusicTree/agent-config-public/issues/358)) ([0478211](https://github.com/BehindTheMusicTree/agent-config-public/commit/047821125b96e207b283958259039289096bd90a))
+
 ## [8.0.1](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.0.0...v8.0.1) (2026-12-20)
 
 
