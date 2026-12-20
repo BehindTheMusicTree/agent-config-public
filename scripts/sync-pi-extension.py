@@ -234,10 +234,13 @@ function splitEnvString(text: string): string[] {
       const next = text[i + 1] ?? "";
       i++;
       if (next === "c") { end(); return words; }
-      if (next && "_tnrfv".includes(next)) end();
-      else add(next);
+      if (next === "_") end();
+      else add(next && "tnrfv".includes(next) ? ANSI_C_ESCAPES[next] : next);
     } else if (c === " " || c === "\t" || c === "\n") {
       end();
+    } else if (c === "#" && word === null) {
+      // An unquoted # that starts a word comments out the rest of the string; the words after it still run.
+      break;
     } else {
       add(c);
     }

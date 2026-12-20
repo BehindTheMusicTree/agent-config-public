@@ -270,6 +270,10 @@ if git worktree add x; then :; fi',
     "$'git\\0x' worktree add x",
     "$'gi\\0x't worktree add x",
     "cat <<$'EOF\\0x'\nfoo\nEOF\ngit worktree add x",
+    # An unquoted # that starts a word comments out the rest of env -S; the words after -S still run.
+    "env -S '#c' git worktree add x",
+    "env -S'# c' git worktree add x",
+    "env -S 'FOO=1 #c' git worktree add x",
     "$'\\U00000067it' worktree add x",
     "cat <<$'E\\u004fF'\nfoo\nEOF\ngit worktree add x",
 ]
@@ -306,6 +310,9 @@ ALLOWED_WORKTREE_COMMANDS = [
     "env -S '\"git\\_worktree\" add x'",
     # A NUL ends the ANSI-C word, but the following text joins it (#362).
     "$'git\\0x'other worktree add x",
+    # A # inside a word is literal, and \\n is a character, not a separator (#361).
+    "env -S 'x#y' git worktree add x",
+    "env -S 'git\\nworktree add x'",
 ]
 
 
