@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
-"""Translate one canonical compaction policy into Codex, Claude Code, Pi and Kiro settings.
+"""Translate one canonical compaction policy into Pi and Kiro settings.
 
-settings/compaction-policy.json (shipped by one source) declares the target in tokens. Codex
-compacts when the context reaches model_auto_compact_token_limit, so it gets the target. Claude
-Code compacts at CLAUDE_CODE_AUTO_COMPACT_WINDOW minus an internal reserve that is undocumented,
-so the window is target + claudeCompactReserveTokens (settings/compact.json); re-measure that
-reserve with Claude's /context ("Autocompact buffer") after a Claude Code upgrade. Pi compacts
+settings/compaction-policy.json (shipped by one source) declares the target in tokens. Pi compacts
 when contextTokens > contextWindow - reserveTokens, so each managed model gets
 reserveTokens = reference window - target. Every Pi model named by the Handoff models table or by the
 review matrix must have a piContextWindows entry, otherwise it would compact at Pi's default reserve.
@@ -23,11 +19,8 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-CLAUDE_KEY = 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'
-CODEX_KEY = 'model_auto_compact_token_limit'
-CODEX_WINDOW_KEY = 'model_context_window'
 POLICY_PATH = 'settings/compaction-policy.json'
-POLICY_KEYS = {'targetTokens', 'piContextWindows', 'codexWindowMode', 'alignPiWindows'}
+POLICY_KEYS = {'targetTokens', 'piContextWindows', 'alignPiWindows'}
 OPTIONAL_POLICY_KEYS = {'kiroContextWindow'}
 KIRO_THRESHOLD_KEY = 'compaction.autoCompactionThreshold'
 KIRO_DISABLE_KEY = 'chat.disableAutoCompaction'
@@ -53,22 +46,6 @@ pi_packages = importlib.util.module_from_spec(_PACKAGES_SPEC)
 _PACKAGES_SPEC.loader.exec_module(pi_packages)
 
 
-def key_line(key):
-    return re.compile(rf'^[ \t]*"?{key}"?[ \t]*=[ \t]*([^#\n]*?)[ \t]*(#.*)?$', re.MULTILINE)
-
-
-CODEX_LINE = key_line(CODEX_KEY)
-
-
-def load_reserve(root=ROOT):
-    path = root / 'settings/compact.json'
-    if not path.is_file():
-        raise ValueError(f'Missing Claude compaction reserve: {path}')
-    data = json.loads(path.read_text())
-    reserve = data.get('claudeCompactReserveTokens')
-    if not isinstance(reserve, int) or isinstance(reserve, bool) or reserve <= 0:
-        raise ValueError('settings/compact.json: claudeCompactReserveTokens must be a positive integer')
-    return reserve
 
 
 def is_positive_int(value):
@@ -143,8 +120,6 @@ def load_policy(roots):
     target = data['targetTokens']
     if not is_positive_int(target):
         raise ValueError(f'{path}: targetTokens must be a positive integer')
-    if data['codexWindowMode'] != 'model-default':
-        raise ValueError(f'{path}: codexWindowMode must be "model-default"')
     windows = data['piContextWindows']
     if not isinstance(windows, dict) or not windows:
         raise ValueError(f'{path}: piContextWindows must be a non-empty object')
@@ -176,60 +151,13 @@ def load_policy(roots):
         kiro_threshold = (Decimal(100) * kiro_tokens / kiro_window).quantize(Decimal('0.01'), rounding=ROUND_HALF_EVEN)
         if not 0 < kiro_threshold < 100:
             raise ValueError(f'{path}: kiroContextWindow gives a threshold outside (0, 100): {kiro_threshold}')
-    reserve_roots = [root for root in roots if (root / 'settings/compact.json').is_file()]
-    if len(reserve_roots) != 1:
-        raise ValueError(f'Exactly one source must provide settings/compact.json, found {len(reserve_roots)}')
-    return {'target': target, 'claude_window': target + load_reserve(reserve_roots[0]),
-            'pi_windows': dict(windows), 'align': list(align),
+    return {'target': target, 'pi_windows': dict(windows), 'align': list(align),
             'kiro_window': kiro_window, 'kiro_tokens': kiro_tokens, 'kiro_threshold': kiro_threshold}
-
-
-def render_codex(text, limit, remove=None):
-    """Set the top-level Codex key (and drop a top-level key), accepting an edit only if it changes nothing else once parsed."""
-    try:
-        import tomllib
-    except ModuleNotFoundError as error:
-        raise ValueError('Deriving the Codex compaction threshold requires Python 3.11+ (tomllib)') from error
-    original = tomllib.loads(text)
-    if remove and remove in original:
-        wanted = {key: value for key, value in original.items() if key != remove}
-        for match in key_line(remove).finditer(text):
-            end = match.end() + 1 if text[match.end():match.end() + 1] == '\n' else match.end()
-            candidate = text[:match.start()] + text[end:]
-            try:
-                if tomllib.loads(candidate) == wanted:
-                    text, original = candidate, wanted
-                    break
-            except tomllib.TOMLDecodeError:
-                continue
-        else:
-            raise ValueError(f'Cannot safely remove top-level {remove}; delete it by hand')
-    expected = {**original, CODEX_KEY: limit}
-    line = f'{CODEX_KEY} = {limit}'
-    candidates = [text[:m.start()] + line + (f' {m.group(2)}' if m.group(2) else '') + text[m.end():]
-                  for m in CODEX_LINE.finditer(text)] if CODEX_KEY in original else [line + '\n' + text]
-    for candidate in candidates:
-        try:
-            if tomllib.loads(candidate) == expected:
-                return candidate
-        except tomllib.TOMLDecodeError:
-            continue
-    raise ValueError(f'Cannot safely set top-level {CODEX_KEY}; set it to {limit} by hand')
 
 
 def refuse_unsafe(path, home):
     if path.is_symlink() or not path.resolve().is_relative_to(home.resolve()):
         raise ValueError(f'Refusing to edit symlinked or external file: {path}')
-
-
-def prepare_codex(policy, codex_home):
-    """Return (path, before, after) snapshots compatible with install-instructions.apply()."""
-    path = codex_home / 'config.toml'
-    refuse_unsafe(path, codex_home)
-    before = {'text': path.read_text(encoding='utf-8'), 'mode': path.stat().st_mode & 0o777} if path.exists() else None
-    after = {'text': render_codex(before['text'] if before else '', policy['target'], CODEX_WINDOW_KEY),
-             'mode': before['mode'] if before else 0o600}
-    return [] if before == after else [(path, before, after)]
 
 
 def dump(data):
@@ -310,36 +238,8 @@ def prepare_kiro(policy, kiro_home):
     return json_change(path, before, data)
 
 
-def compose_claude(policy, claude_home, base=()):
-    """Set the Claude window on top of pending changes to settings.json, so the file is written once."""
-    path = claude_home / 'settings.json'
-    refuse_unsafe(path, claude_home)
-    base = list(base)
-    index = next((i for i, change in enumerate(base) if change[0] == path), None)
-    if index is None:
-        before, data = read_json_object(path, claude_home)
-        pending = None
-    else:
-        _, before, pending = base[index]
-        data = json.loads(pending['text'])
-        if not isinstance(data, dict):
-            raise ValueError(f'{path}: expected a JSON object')
-    env = child_object(data, 'env', path, 'env')
-    for key in DISABLE_KEYS:
-        if str(env.get(key, '')).lower() in ('1', 'true'):
-            raise ValueError(f'{path}: env.{key} disables compaction, so {CLAUDE_KEY} cannot take effect; remove it')
-    env[CLAUDE_KEY] = str(policy['claude_window'])
-    if index is None:
-        return base + json_change(path, before, data)
-    if json.loads(pending['text']) != data:
-        base[index] = (path, before, {'text': dump(data), 'mode': pending['mode']})
-    return base
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--claude-home', type=Path, default=Path(os.environ.get('CLAUDE_CONFIG_DIR', Path.home() / '.claude')))
-    parser.add_argument('--codex-home', type=Path, default=Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')))
     parser.add_argument('--pi-home', type=Path, help='also manage Pi compaction and declared windows there')
     parser.add_argument('--kiro-home', type=Path, help='also manage the Kiro compaction threshold there')
     parser.add_argument('--source', type=Path, action='append', help='source root providing the policy (repeatable); defaults to this repository')
@@ -352,15 +252,12 @@ def main():
     if policy is None:
         print(f'No {POLICY_PATH} in the given sources; compaction settings are left unchanged')
         return 0
-    claude_home = args.claude_home.expanduser().resolve()
-    codex_home = args.codex_home.expanduser().resolve()
-    changes = compose_claude(policy, claude_home) + prepare_codex(policy, codex_home)
+    changes = []
     if args.pi_home:
         changes += prepare_pi(policy, args.pi_home.expanduser().resolve())
     if args.kiro_home:
         changes += prepare_kiro(policy, args.kiro_home.expanduser().resolve())
-    summary = (f'target {policy["target"]}: Codex {CODEX_KEY} {policy["target"]}, '
-               f'Claude {CLAUDE_KEY} {policy["claude_window"]}, Pi reserves = window - target'
+    summary = (f'target {policy["target"]}, Pi reserves = window - target'
                + (f', Kiro {KIRO_THRESHOLD_KEY} {kiro_threshold_value(policy["kiro_threshold"])} '
                   f'(% of {policy["kiro_window"]}, handoff at {policy["kiro_tokens"]})'
                   if policy['kiro_threshold'] is not None else ''))

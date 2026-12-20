@@ -69,7 +69,7 @@ class GraphifyFreshTests(unittest.TestCase):
             return
         (repo / 'graphify-out/.fresh-key').write_text(freshness_key(repo))
 
-    def run_hook(self, cwd, tool='Grep', path=None, args=(), session='s1', tool_input=None):
+    def run_hook(self, cwd, tool='Grep', path=None, args=('--client', 'pi'), session='s1', tool_input=None):
         env = {**os.environ, 'PATH': f'{self.bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'}
         if path is not None:
             env['PATH'] = path
@@ -93,9 +93,6 @@ class GraphifyFreshTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail('refresh did not finish')
 
-    def context(self, out):
-        return json.loads(out)['hookSpecificOutput']['additionalContext']
-
     def calls_made(self):
         return self.calls.read_text().splitlines() if self.calls.exists() else []
 
@@ -107,8 +104,7 @@ class GraphifyFreshTests(unittest.TestCase):
         self.assertEqual(self.calls_made(), [])
 
     def test_ignored_repo_without_graph_is_built_for_the_first_time(self):
-        out = json.loads(self.run_hook(self.main))['hookSpecificOutput']['additionalContext']
-        self.assertIn('built for the first time', out)
+        self.assertEqual(self.run_hook(self.main), '')
         self.wait_for_idle(self.main)
         self.assertEqual(len([c for c in self.calls_made() if '|update .|' in c]), 1)
         self.assertTrue((self.main / 'graphify-out/.fresh-key').exists())
@@ -134,51 +130,10 @@ class GraphifyFreshTests(unittest.TestCase):
         self.assertEqual(len(update), 1)
         self.assertTrue(update[0].endswith('|1'))
 
-    def test_existing_graph_is_explained_once_per_session_without_hook_guard(self):
-        self.graph(self.main)
-        notice = self.context(self.run_hook(self.main))
-        self.assertIn('graphify query', notice)
-        self.assertIn('rg/Read for function bodies', notice)
-        self.assertNotIn('for now', notice)
-        self.wait_for_idle(self.main)
-        for tool in ('Grep', 'Read', 'Bash', 'Glob'):
-            self.assertEqual(self.run_hook(self.main, tool=tool), '')
-        (self.main / 'a.py').write_text('x = 2\n')
-        self.assertEqual(self.run_hook(self.main), '')
-        self.wait_for_idle(self.main)
-        self.assertIn('graphify query', self.context(self.run_hook(self.main, session='s2')))
-        self.assertEqual([c for c in self.calls_made() if 'hook-guard' in c], [])
-
-    def test_stale_graph_stays_silent_for_claude(self):
-        self.graph(self.main)
-        (self.main / 'a.py').write_text('x = 2\n')
-        self.assertEqual(self.run_hook(self.main, args=('--client', 'claude')), '')
-        self.wait_for_idle(self.main)
-
-    def test_session_told_again_once_first_build_finishes(self):
-        self.assertIn('built for the first time', self.context(self.run_hook(self.main)))
-        self.wait_for_idle(self.main)
-        self.assertEqual(self.run_hook(self.main), '')
-        self.graph(self.main)
-        self.assertIn('graphify query', self.context(self.run_hook(self.main)))
-        self.assertEqual(self.run_hook(self.main), '')
-
     def test_missing_session_id_refreshes_without_notice(self):
         self.graph(self.main)
         self.assertEqual(self.run_hook(self.main, session=''), '')
         self.wait_for_idle(self.main)
-        self.assertTrue((self.main / 'graphify-out/.fresh-key').exists())
-
-    def test_codex_client_refreshes_in_silence_and_never_delegates(self):
-        codex = ('--client', 'codex')
-        for _ in range(2):
-            self.assertEqual(self.run_hook(self.main, tool='Bash', args=codex), '')
-            self.wait_for_idle(self.main)
-        self.assertEqual(self.run_hook(self.main, tool='Bash', args=codex), '')
-        calls = self.calls_made()
-        self.assertEqual(len([c for c in calls if '|update .|' in c]), 1)
-        self.assertEqual([c for c in calls if 'hook-guard' in c], [])
-        self.assertFalse((self.main / 'graphify-out/.notified-session').exists())
         self.assertTrue((self.main / 'graphify-out/.fresh-key').exists())
 
     def test_pi_client_refreshes_in_silence_without_a_session_id(self):
@@ -193,13 +148,11 @@ class GraphifyFreshTests(unittest.TestCase):
         self.assertFalse((self.main / 'graphify-out/.notified-session').exists())
         self.assertTrue((self.main / 'graphify-out/.fresh-key').exists())
 
-    def test_explicit_claude_client_keeps_the_notice(self):
+    def test_retired_and_unknown_clients_do_nothing(self):
         self.graph(self.main)
-        self.assertIn('graphify query', self.context(self.run_hook(self.main, args=('--client', 'claude'))))
-
-    def test_unknown_client_does_nothing(self):
-        self.graph(self.main)
-        self.assertEqual(self.run_hook(self.main, args=('--client', 'other')), '')
+        for args in ((), ('--client', 'claude'), ('--client', 'codex'), ('--client', 'other')):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_hook(self.main, args=args), '')
         self.assertEqual(self.calls_made(), [])
 
     def test_lock_prevents_duplicate_refresh_and_stale_lock_is_cleared(self):
@@ -322,7 +275,7 @@ class GraphifyFreshTests(unittest.TestCase):
         git(other, 'add', '.')
         git(other, 'commit', '-q', '-m', 'init')
         out = self.run_hook(other, tool='Read', tool_input={'file_path': str(worktree / 'a.py')})
-        self.assertIn(str(worktree), self.context(out))
+        self.assertEqual(out, '')
         self.wait_for_idle(worktree)
         self.assertTrue((worktree / 'graphify-out/cache/c').exists())
         self.assertTrue((worktree / 'graphify-out/.fresh-key').exists())
@@ -334,8 +287,7 @@ class GraphifyFreshTests(unittest.TestCase):
         self.run_hook(self.root, tool='Grep', tool_input={'pattern': 'x', 'path': str(worktree)})
         self.wait_for_idle(worktree)
         self.assertTrue((worktree / 'graphify-out/graph.json').exists())
-        self.assertIn(str(worktree), self.context(self.run_hook(
-            self.root, tool='Glob', session='s2', tool_input={'pattern': '*', 'path': 'wt'})))
+        self.assertEqual(self.run_hook(self.root, tool='Glob', session='s2', tool_input={'pattern': '*', 'path': 'wt'}), '')
 
     def test_path_outside_any_git_repository_is_ignored_without_cwd_fallback(self):
         self.graph(self.main)
@@ -356,7 +308,7 @@ class GraphifyFreshTests(unittest.TestCase):
         started = time.time()
         out = self.run_hook(worktree, path=path)
         self.assertLess(time.time() - started, 1.0)
-        self.assertIn('rg/Read for now', self.context(out))
+        self.assertEqual(out, '')
         self.assertFalse((worktree / 'graphify-out/graph.json').exists())
         self.wait_for_idle(worktree)
         self.assertTrue((worktree / 'graphify-out/graph.json').exists())

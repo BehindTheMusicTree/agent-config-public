@@ -21,8 +21,7 @@ class PrepareReleaseTests(unittest.TestCase):
         self.git('init', '-q')
         self.git('config', 'user.name', 'Release Test')
         self.git('config', 'user.email', 'release@example.invalid')
-        (self.repo / '.claude-plugin').mkdir()
-        self.manifest = self.repo / '.claude-plugin/plugin.json'
+        self.manifest = self.repo / 'version.json'
         self.manifest.write_text(json.dumps({'version': '1.0.0'}))
         (self.repo / 'tracked.txt').write_text('released')
         self.git('add', '.')
@@ -50,6 +49,13 @@ class PrepareReleaseTests(unittest.TestCase):
         (target / 'tracked.txt').write_text('modified snapshot')
         with self.assertRaisesRegex(ValueError, 'does not match release'):
             release.prepare(self.repo, 'v1.0.0', self.base / 'releases')
+
+    def test_pre_cutover_tag_without_version_json_is_rejected(self):
+        self.git('rm', '-q', 'version.json')
+        self.git('commit', '-qm', 'legacy')
+        self.git('tag', 'v2.0.0')
+        with self.assertRaisesRegex(ValueError, 'has no version.json'):
+            release.prepare(self.repo, 'v2.0.0', self.base / 'releases')
 
     def test_rejects_non_stable_tag(self):
         with self.assertRaisesRegex(ValueError, 'Invalid stable'):

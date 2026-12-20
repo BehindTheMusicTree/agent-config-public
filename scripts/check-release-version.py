@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a release tag matches the plugin version."""
+"""Verify a release tag matches the version manifest."""
 import argparse
 import json
 from pathlib import Path
@@ -13,14 +13,14 @@ def check(tag, manifest):
         raise ValueError(f'Expected a stable tag in vX.Y.Z format: {tag}')
     version = json.loads(manifest.read_text(encoding='utf-8'))['version']
     if version != tag[1:]:
-        raise ValueError(f'Tag {tag} does not match plugin version {version}')
+        raise ValueError(f'Tag {tag} does not match manifest version {version}')
     return version
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('tag')
-    parser.add_argument('--manifest', type=Path, default=Path(__file__).resolve().parent.parent / '.claude-plugin/plugin.json')
+    parser.add_argument('--manifest', type=Path, default=Path(__file__).resolve().parent.parent / 'version.json')
     args = parser.parse_args()
     try:
         version = check(args.tag, args.manifest)

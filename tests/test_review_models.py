@@ -55,15 +55,15 @@ class ReviewModelsTests(unittest.TestCase):
 
     def test_matrix_is_rendered_into_every_client(self):
         sources = {'public': ROOT, 'private': self.source('private', MATRIX)}
-        for agent, entry in (('claude', 'CLAUDE.md'), ('codex', 'AGENTS.md'), ('pi', 'AGENTS.md'), ('kiro', 'steering/AGENTS.md')):
+        for agent, entry in (('pi', 'AGENTS.md'), ('kiro', 'steering/AGENTS.md')):
             with self.subTest(agent=agent):
                 text = installer.render_sources(sources, agent)[entry]
                 self.assertIn('| anthropic | claude-sonnet-5-5/medium | claude-opus-5-5/medium |', text)
                 self.assertIn('| openai-codex | gpt-6.2-sol/medium | gpt-6.3-astra/medium |', text)
-                self.assertIn('standard `sonnet`, deep `opus`', text)
                 self.assertIn('Kiro model IDs for the anthropic row: standard `claude-sonnet-5.5`, '
                               'deep `claude-opus-5.5`.', text)
                 self.assertIn('above `medium`', text)
+                self.assertNotIn('Claude Code', text)
 
     def test_kiro_model_ids_use_catalog_dots(self):
         self.assertEqual(review_models.kiro_model('claude-sonnet-5-5'), 'claude-sonnet-5.5')

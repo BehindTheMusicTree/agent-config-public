@@ -40,8 +40,6 @@ PROVIDERS = {
         'version': GRAPHIFY_VERSION,
         'skill': 'graphify',
         'agents': {
-            'claude': ('claude', '.claude/skills/graphify'),
-            'codex': ('codex', '.codex/skills/graphify'),
             'kiro': ('kiro', '.kiro/skills/graphify'),
             'pi': ('pi', '.pi/agent/skills/graphify'),
         },
@@ -256,7 +254,7 @@ def prepare_home(provider, agent, home, warn):
 def prepare(homes, warn=None):
     """Return (path, before, after) snapshots for every declared provider and agent home.
 
-    homes maps an agent name (claude, codex, kiro, pi) to its home directory, or None when that agent is not synchronized.
+    homes maps an agent name (kiro, pi) to its home directory, or None when that agent is not synchronized.
     A missing or unpinned CLI is reported through warn and skipped; any other failure raises.
     """
     warn = warn or (lambda message: print(message, file=sys.stderr))

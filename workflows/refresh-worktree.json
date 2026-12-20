@@ -4,8 +4,7 @@
       "shared": "---\n"
     },
     {
-      "claude": "",
-      "codex": "name: refresh-worktree\n"
+      "shared": "name: refresh-worktree\n"
     },
     {
       "shared": "description: Reuse the current git worktree for a new feature — stop any dev server still running for it, reset onto the integration branch, create the new branch, then scan for available ports and start the project's dev server(s), reporting the URLs.\n"
@@ -14,57 +13,49 @@
       "shared": "---\n"
     },
     {
-      "claude": "",
-      "codex": "\nResolve `SKILL_REPO_ROOT` from this SKILL.md’s actual location: follow any symlink for the skill directory, then take its grandparent directory. Set this environment variable before running the commands below; it must contain the shared `scripts/` directory.\n"
+      "shared": "\nResolve `SKILL_REPO_ROOT` from this SKILL.md’s actual location: follow any symlink for the skill directory, then take its grandparent directory. Set this environment variable before running the commands below; it must contain the shared `scripts/` directory.\n"
     },
     {
       "shared": "\nMove the current worktree from an already-merged feature branch to a new one, without removing/re-adding the worktree directory or reinstalling dependencies, then serve the project again:\n\n```text\nstop old server → old branch → trunk → new branch → pick free ports → start server\n```\n\n"
     },
     {
-      "claude": "Raw arguments: **$ARGUMENTS**\n",
-      "codex": "Raw arguments: **user-provided arguments**\n"
+      "shared": "Raw arguments: **user-provided arguments**\n"
     },
     {
       "shared": "\n"
     },
     {
-      "claude": "`$ARGUMENTS` may bundle a worktree hint with the branch name (e.g. `on worktree  down  (not main worktree).\\n  branch: feature/x`). The new branch is the text after `branch:` if present, otherwise the whole string. No branch name → ask. Anything ambiguous for this repo (which server, which port, how it's served) → ask, don't guess.\n",
-      "codex": "`user-provided arguments` may bundle a worktree hint with the branch name (e.g. `on worktree  down  (not main worktree).\\n  branch: feature/x`). The new branch is the text after `branch:` if present, otherwise the whole string. No branch name → ask. Anything ambiguous for this repo (which server, which port, how it's served) → ask, don't guess.\n"
+      "shared": "`user-provided arguments` may bundle a worktree hint with the branch name (e.g. `on worktree  down  (not main worktree).\\n  branch: feature/x`). The new branch is the text after `branch:` if present, otherwise the whole string. No branch name → ask. Anything ambiguous for this repo (which server, which port, how it's served) → ask, don't guess.\n"
     },
     {
       "shared": "\n## Step 0 — Enter the target worktree\n\nThe shell's cwd is not guaranteed to be the intended worktree. Resolve it before running anything else:\n\n1. `git worktree list`.\n"
     },
     {
-      "claude": "2. If `$ARGUMENTS` names a worktree (folder name, path fragment, \"not main worktree\"), match it; otherwise use the cwd.\n",
-      "codex": "2. If `user-provided arguments` names a worktree (folder name, path fragment, \"not main worktree\"), match it; otherwise use the cwd.\n"
+      "shared": "2. If `user-provided arguments` names a worktree (folder name, path fragment, \"not main worktree\"), match it; otherwise use the cwd.\n"
     },
     {
       "shared": "3. `cd` there and verify:\n   ```bash\n   pwd && git rev-parse --show-toplevel && git branch --show-current\n   ```\n   Branch doesn't match `git worktree list`, or the name matches several worktrees → stop and ask.\n4. Run every later command from this directory.\n\n## Steps 1–6 — Precheck (scripted, non-destructive)\n\n```bash\n"
     },
     {
-      "claude": "\"${CLAUDE_PLUGIN_ROOT}/scripts/refresh-worktree-precheck.sh\" precheck\n",
-      "codex": "\"$SKILL_REPO_ROOT/scripts/refresh-worktree-precheck.sh\" precheck\n"
+      "shared": "\"$SKILL_REPO_ROOT/scripts/refresh-worktree-precheck.sh\" precheck\n"
     },
     {
       "shared": "```\n\nDetects the flow, stops this worktree's dev server(s), checks branch / clean tree / merged into trunk, and fast-forwards trunk. Prints `flow=`, `trunk=`, `killed_pids=`, `old_branch=`, then either `merged=true trunk_updated=true base_sha=<sha> status=ok` or `status=blocked reason=<reason>`. Trust the result; don't re-run the git checks by hand.\n\nOn `blocked`, stop and report — never work around it:\n- `detached-head` — user must check out a branch first.\n- `dirty-tree` — list the `dirty_file=` lines and ask. Never stash, reset, or clean.\n- `fetch-failed` — network/auth issue; surface it.\n- `not-merged` — branch tree differs from `origin/<trunk>` (content comparison, so squash merges count as merged). User must land it or confirm it's abandoned.\n- `switch-trunk-failed` / `trunk-diverged` — ask; don't merge or reset trunk yourself.\n\nThe script only sends SIGTERM to PIDs whose cwd is inside this worktree. If `killed_pids` looks wrong, ask.\n\n## Step 7 — Confirm\n\n```text\nWorktree: <cwd>\nOld branch: <old_branch> (identical to origin/<trunk>)\nTrunk: <trunk>\nOld dev server: <killed_pids | none running>\n\nDeleting: <old_branch>\nCreating: <new-branch>\n```\n\nWait for explicit confirmation.\n\n## Step 8 — Switch branches\n\n```bash\ngit branch -d <old-branch>\ngit switch -c <new-branch> <base_sha>\ngit branch --show-current && git status --short && git log -1 --oneline\n```\n\nAlways `-d`, never `-D`. If `-d` refuses, stop and re-run the precheck.\n\nThen index the new branch, so the session's graph matches the checkout:\n\n```bash\n"
     },
     {
-      "claude": "\"${CLAUDE_PLUGIN_ROOT}/scripts/graphify-fresh.sh\" --ensure \"$(git rev-parse --show-toplevel)\"\n",
-      "codex": "\"$SKILL_REPO_ROOT/scripts/graphify-fresh.sh\" --ensure \"$(git rev-parse --show-toplevel)\"\n"
+      "shared": "\"$SKILL_REPO_ROOT/scripts/graphify-fresh.sh\" --ensure \"$(git rev-parse --show-toplevel)\"\n"
     },
     {
       "shared": "```\n\nIt prints one `graph_status=` line and never fails the refresh; it can wait up to 300 s for a live build, then builds, so give the command a timeout above 300 s plus the build time; a build cut short leaves the graph stale until the next refresh: `ready` (the graph matches the new branch), `disabled` or `unavailable` (the repository does not use Graphify, or the CLI or python3 is missing; say nothing more), `busy` (the lock is held by a live build or awaits stale-lock recovery; this call started no build), `failed` (point to `graphify-out/refresh.log`). Do not delete `graphify-out/`.\n\n## Step 9 — Detect how the project is served\n\nFirst match wins:\n1. **Nx** (`nx.json`): find `serve`/`dev` targets. If `AGENTS.md`/`CLAUDE.md`/`CONTRIBUTING.md` document a combined command (e.g. `nx run-many --target=serve --projects=...`) or a startup script, use it — serving one app alone can miss a required API.\n2. **package.json** `dev`/`start` script, with the package manager matching the lockfile.\n3. **docker-compose**, only if the docs point to it for local dev.\n\nNone apply → ask.\n\n## Step 10 — Pick free ports\n\nRead each server's port from the project's config (`.env*`, `next.config`, compose mappings, including any worktree offset `new-worktree-setup.sh` already wrote). Then:\n\n```bash\n"
     },
     {
-      "claude": "\"${CLAUDE_PLUGIN_ROOT}/scripts/refresh-worktree-precheck.sh\" check-port <port>\n",
-      "codex": "\"$SKILL_REPO_ROOT/scripts/refresh-worktree-precheck.sh\" check-port <port>\n"
+      "shared": "\"$SKILL_REPO_ROOT/scripts/refresh-worktree-precheck.sh\" check-port <port>\n"
     },
     {
       "shared": "```\n\n- `status=free` → use it.\n- `status=occupied-in-worktree` → shouldn't happen after the precheck; investigate.\n- `status=occupied-other` → don't kill it. Try the next port with `check-port`; if none nearby is free, ask.\n\n## Step 11 — Start in the background\n\nIf a non-default port needs an env var (e.g. `PORT=3001`) and the command starts several projects at once, check for leakage first:\n\n```bash\n"
     },
     {
-      "claude": "\"${CLAUDE_PLUGIN_ROOT}/scripts/refresh-worktree-precheck.sh\" check-env-var <VARNAME> <other-project-dir>\n",
-      "codex": "\"$SKILL_REPO_ROOT/scripts/refresh-worktree-precheck.sh\" check-env-var <VARNAME> <other-project-dir>\n"
+      "shared": "\"$SKILL_REPO_ROOT/scripts/refresh-worktree-precheck.sh\" check-env-var <VARNAME> <other-project-dir>\n"
     },
     {
       "shared": "```\n\n`defines_<VARNAME>=true` for another project → a shell-level var would override that project's `.env` value too. Start the overridden project on its own with the var scoped to it, and the rest together.\n\nLaunch with `run_in_background: true`.\n\n## Step 12 — Verify\n\nPoll until each server is ready (bounded retries), then:\n\n```bash\ncurl -sS -o /dev/null -w '%{http_code}' http://localhost:<port>\n```\n\nUse the ports actually chosen in Step 10. A server that fails to start → show the tail of its output and stop. Never report a URL that isn't live.\n\n## Output format\n\n1. Old dev server stopped (or none running)\n2. Trunk used, and flow detected (gitflow/github)\n3. Old branch deleted; new branch created from `<base_sha>` (`<trunk>`)\n4. Working tree status\n5. Worktree directory untouched (no `git worktree remove`/`add`)\n6. Graph status (`graph_status=`), unless `disabled` or `unavailable`\n7. Serve command(s)\n8. Live URL(s), one per line, flagging any non-default port\n"

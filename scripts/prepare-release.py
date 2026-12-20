@@ -35,7 +35,10 @@ def prepare(repo, tag, releases):
     if not re.fullmatch(r'v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)', tag):
         raise ValueError(f'Invalid stable release tag: {tag}')
     commit = git(repo, 'rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}').strip()
-    version = json.loads(git(repo, 'show', f'{commit}:.claude-plugin/plugin.json'))['version']
+    try:
+        version = json.loads(git(repo, 'show', f'{commit}:version.json'))['version']
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f'Release {tag} has no version.json: publish a release from the version.json cutover or later') from error
     if version != tag[1:]:
         raise ValueError(f'Tag {tag} does not match manifest version {version}')
     target = releases / commit

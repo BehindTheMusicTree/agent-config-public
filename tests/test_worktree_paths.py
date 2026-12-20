@@ -46,8 +46,7 @@ class WorktreePathsTests(unittest.TestCase):
     def test_documented_invocation_matches_script_arguments(self):
         repo = Path(__file__).resolve().parents[1]
         pattern = re.compile(r'new-worktree-setup\.sh\\?"? (.*)')
-        for doc in ('commands/new-worktree.md', 'commands/new-worktree-and-serve.md',
-                    'skills/new-worktree/SKILL.md', 'skills/new-worktree-and-serve/SKILL.md'):
+        for doc in ('skills/new-worktree/SKILL.md', 'skills/new-worktree-and-serve/SKILL.md'):
             line = next(l for l in (repo / doc).read_text().splitlines() if pattern.search(l))
             args = pattern.search(line).group(1)
             self.assertTrue(args.startswith('<branch-name>'), f'{doc}: {args}')

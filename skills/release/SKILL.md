@@ -8,7 +8,7 @@ Resolve `SKILL_REPO_ROOT` from this SKILL.md’s actual location: follow any sym
 Detect the repo's git flow, check the current branch against it, open the PR to `main`, and make sure a version release is actually cut. A merged PR is not a release.
 
 
-Prepare a reviewed release PR, then follow its tag, required publications and declared deployments. A merged PR alone does not establish publication. Read `references/release-contract.md` from this plugin/skill repository for the CI/legacy contract and recovery rules.
+Prepare a reviewed release PR, then follow its tag, required publications and declared deployments. A merged PR alone does not establish publication. Read `references/release-contract.md` from this skill repository for the CI/legacy contract and recovery rules.
 
 Inspect the release state and present a concrete proposal naming the repositories, version, scope and publication/deployment effects. Obtain confirmation before any release mutation, including version bumps, release dependency-pin updates, tags, publication or production deployment. A general release request or invocation of this workflow authorizes inspection and proposal; approval of the concrete proposal authorizes its execution. Reuse approval already given for that scope, including approval recorded in a handoff; ask again only when the scope materially changes. `--auto` does not replace approval. Implementation, release-infrastructure fixes and migration preparation alone do not authorize release execution. A coordinated multi-PR release comes once, at the end.
 
@@ -34,19 +34,19 @@ Choose the version from explicit arguments or the reviewed changes: breaking cha
 
 Prepare on a task branch before its PR. GitHub Flow targets main. Gitflow features enter develop first; prepare a release branch from fresh develop, or a hotfix branch from main, then target main and record the back-merge target. Use the worktree workflow for creating task checkouts. Never push a bump directly to main. If a merged PR omitted its version preparation, make a new preparation PR.
 
-For BehindTheMusicTree/agent-config-public, the canonical legacy version is `.claude-plugin/plugin.json`; run `scripts/check-release-version.py` as documented. Once a CI contract is adopted, use that contract and CI ownership instead of the legacy special case. Public publication, private dependency update/publication and local installation are separate operations; do not infer authorization for the latter steps from a procedure edit.
+For BehindTheMusicTree/agent-config-public, the canonical version is `version.json`; run `scripts/check-release-version.py` as documented. Once a CI contract is adopted, use that contract and CI ownership instead of the file-based special case. Public publication, private dependency update/publication and local installation are separate operations; do not infer authorization for the latter steps from a procedure edit.
 
 ## Step 3 — Validate, synchronize and open the PR
 
 Run documented checks for the affected code and release data. Fetch main, merge its changes into the task branch if needed (do not rebase a shared branch), and refresh validation/review evidence after integration changes. Preserve both sides when resolving conflicts.
 
-Invoke `$create-pr --intent release --base origin/main` with the exact release range, source/target, review depth and reusable evidence. Reuse an existing matching PR. `$create-pr` owns coverage and final independent review.
+Invoke the `create-pr` skill (`/skill:create-pr` in Pi, `/create-pr` in Kiro) with `--intent release --base origin/main` and the exact release range, source/target, review depth and reusable evidence. Reuse an existing matching PR. The `create-pr` skill owns coverage and final independent review.
 
 Use `version-bump` only for a separate mechanical preparation PR, never to classify an unreviewed release payload as light. Pass `--intent release --base origin/main` for Gitflow delivery. For BehindTheMusicTree the PR policy chooses a merge commit for release/* and squash for hotfix/*. Auto-merge follows the shared PR policy; pass `--no-auto-merge` when the session requires holding the merge. Do not publish before the delivery PR merges.
 
 ## Step 4 — Follow the merged release
 
-Carry the same profile/evidence into `$create-pr-and-fix-ci` until the PR checks and mergeability are clean.
+Carry the same profile/evidence into the `create-pr-and-fix-ci` skill (`/skill:create-pr-and-fix-ci` in Pi, `/create-pr-and-fix-ci` in Kiro) until the PR checks and mergeability are clean.
 
 Resolve the actual merged commit from the PR and fetch main. Verify that commit is on main; record it as the intended release SHA even if a later push advances main. Check required after-merge validations on that exact SHA before publication when the project contract requires them.
 
@@ -66,7 +66,7 @@ For partial publication, follow its declared recovery path: verify each package/
 
 For Gitflow, before creating the integration branch, compare the pinned released SHA with the fetched target using `git merge-base --is-ancestor <released-sha> <target-sha>`. Exit 0 means the release is already integrated, so skip the PR. Exit 1 means integration is needed. Stop on other exit statuses. Prepare a dedicated `back-merge/*` branch from the released source and merge the target into it before opening the PR. Preserve both sides. BehindTheMusicTree back-merges use a merge commit.
 
-For Gitflow, invoke `$create-pr --intent back-merge --base origin/develop` from a dedicated integration branch based on the released source, following the PR policy.
+For Gitflow, invoke the `create-pr` skill (`/skill:create-pr` in Pi, `/create-pr` in Kiro) with `--intent back-merge --base origin/develop` from a dedicated integration branch based on the released source, following the PR policy.
 
 Run the CI/mergeability loop and merge the back-merge PR. Never merge develop into protected main to resolve it, and never create another version or release for a back-merge.
 

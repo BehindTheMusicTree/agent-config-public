@@ -10,7 +10,7 @@ import tempfile
 
 def environment(path):
     variables = {'PATH': path}
-    for key in ('HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_PLUGIN_CACHE_DIR', 'CODEX_HOME', 'GH_CONFIG_DIR'):
+    for key in ('HOME', 'GH_CONFIG_DIR'):
         if os.environ.get(key):
             variables[key] = os.environ[key]
     return variables

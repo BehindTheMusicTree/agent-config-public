@@ -125,8 +125,8 @@ class GlobalGitIgnoreTests(unittest.TestCase):
             installer.prepare_git_ignore()
 
     def test_installer_preview_apply_check_and_restore(self):
-        arguments = ['install-instructions.py', '--claude-home', str(self.base / 'claude'),
-                     '--codex-home', str(self.base / 'codex')]
+        arguments = ['install-instructions.py', '--kiro-home', str(self.base / 'kiro'),
+                     '--pi-home', str(self.base / 'pi')]
         with contextlib.redirect_stdout(io.StringIO()):
             with patch.object(sys, 'argv', arguments):
                 self.assertEqual(installer.main(), 0)

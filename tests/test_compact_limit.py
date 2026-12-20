@@ -15,7 +15,6 @@ spec.loader.exec_module(compact)
 
 POLICY = {
     'targetTokens': 145000,
-    'codexWindowMode': 'model-default',
     'piContextWindows': {'openai-codex/gpt-6.2-sol': 500000, 'openai-codex/gpt-6.1-terra': 500000,
                          'anthropic/claude-opus-5-5': 1000000},
     'alignPiWindows': ['openai-codex/gpt-6.2-sol', 'openai-codex/gpt-6.1-terra'],
@@ -27,16 +26,12 @@ class CompactLimitTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix='compact limit ')
         self.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name).resolve()
-        self.claude = base / 'claude'
-        self.codex = base / 'codex'
         self.pi = base / 'pi'
         self.kiro = base / 'kiro'
-        for home in (self.claude, self.codex, self.pi, self.kiro):
+        for home in (self.pi, self.kiro):
             home.mkdir()
         self.engine = base / 'engine'
-        (self.engine / 'settings').mkdir(parents=True)
-        (self.engine / 'settings/compact.json').write_text('{"claudeCompactReserveTokens": 25000}')
-        (self.engine / 'references').mkdir()
+        (self.engine / 'references').mkdir(parents=True)
         self.write_offer(120000)
         self.private = base / 'private'
         (self.private / 'settings').mkdir(parents=True)
@@ -51,22 +46,13 @@ class CompactLimitTests(unittest.TestCase):
     def policy(self):
         return compact.load_policy([self.engine, self.private])
 
-    def codex_text(self, text, window=None):
-        (self.codex / 'config.toml').write_text(text)
-        [(_, _, after)] = compact.prepare_codex(self.policy(), self.codex)
-        return after['text']
-
     def test_policy_is_absent_without_a_provider(self):
         self.assertIsNone(compact.load_policy([self.engine]))
-
-    def test_policy_derives_claude_window_from_the_reserve(self):
-        self.assertEqual(self.policy()['claude_window'], 170000)
 
     def test_rejects_invalid_duplicate_or_incoherent_policies(self):
         bad = [
             {**POLICY, 'targetTokens': True},
             {**POLICY, 'targetTokens': 0},
-            {**POLICY, 'codexWindowMode': 'fixed'},
             {**POLICY, 'extra': 1},
             {**POLICY, 'piContextWindows': {'openai-codex/gpt-6.2-sol': 145000}, 'alignPiWindows': []},
             {**POLICY, 'piContextWindows': {'openai-codex/gpt-6.2-sol': True}, 'alignPiWindows': []},
@@ -85,6 +71,7 @@ class CompactLimitTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.policy()
         self.write_policy(POLICY)
+        (self.engine / 'settings').mkdir()
         (self.engine / 'settings/compaction-policy.json').write_text(json.dumps(POLICY))
         with self.assertRaises(ValueError):
             self.policy()
@@ -135,96 +122,6 @@ class CompactLimitTests(unittest.TestCase):
                            '| implement | claude-haiku-5-5/xhigh | auto |\n')
         with self.assertRaisesRegex(ValueError, r'anthropic/claude-haiku-5-5 \(Handoff models implement\)'):
             self.policy()
-
-    def test_policy_requires_one_reserve_provider(self):
-        with self.assertRaises(ValueError):
-            compact.load_policy([self.private])
-
-    def test_claude_without_env_gets_the_window_and_keeps_other_keys(self):
-        (self.claude / 'settings.json').write_text('{"model": "opus"}')
-        [(path, _, after)] = compact.compose_claude(self.policy(), self.claude)
-        self.assertEqual(json.loads(after['text']), {'model': 'opus', 'env': {compact.CLAUDE_KEY: '170000'}})
-
-    def test_claude_is_corrected_then_stable_and_missing_file_is_created(self):
-        policy = self.policy()
-        [(_, _, after)] = compact.compose_claude(policy, self.claude)
-        self.assertEqual(after['mode'], 0o600)
-        (self.claude / 'settings.json').write_text(json.dumps({'env': {compact.CLAUDE_KEY: 99999, 'X': '1'}}))
-        [(_, _, after)] = compact.compose_claude(policy, self.claude)
-        self.assertEqual(json.loads(after['text'])['env'], {compact.CLAUDE_KEY: '170000', 'X': '1'})
-        (self.claude / 'settings.json').write_text(after['text'])
-        self.assertEqual(compact.compose_claude(policy, self.claude), [])
-
-    def test_claude_composes_on_a_pending_settings_change(self):
-        path = self.claude / 'settings.json'
-        path.write_text('{"a": 1}')
-        before = {'text': path.read_text(), 'mode': 0o600}
-        pending = (path, before, {'text': '{"a": 1, "permissions": {"allow": ["x"]}}', 'mode': 0o600})
-        [(_, got_before, after)] = compact.compose_claude(self.policy(), self.claude, [pending])
-        self.assertEqual(got_before, before)
-        self.assertEqual(json.loads(after['text']), {'a': 1, 'permissions': {'allow': ['x']},
-                                                     'env': {compact.CLAUDE_KEY: '170000'}})
-
-    def test_claude_refuses_disabled_compaction_symlink_and_bad_containers(self):
-        path = self.claude / 'settings.json'
-        for text in ('{"env": {"DISABLE_COMPACT": "1"}}', '{"env": []}', '[]', '{'):
-            path.write_text(text)
-            with self.assertRaises(ValueError, msg=text):
-                compact.compose_claude(self.policy(), self.claude)
-        path.unlink()
-        target = self.claude.parent / 'elsewhere.json'
-        target.write_text('{}')
-        path.symlink_to(target)
-        with self.assertRaises(ValueError):
-            compact.compose_claude(self.policy(), self.claude)
-
-    def test_codex_replaces_top_level_key_and_preserves_the_rest(self):
-        original = 'model = "gpt"\nmodel_auto_compact_token_limit = 150000 # mine\n\n[tui]\nmodel_auto_compact_token_limit = 1\n'
-        self.assertEqual(self.codex_text(original), original.replace('150000 # mine', '145000 # mine'))
-
-    def test_codex_removes_only_the_top_level_window(self):
-        original = ('model = "gpt"\nmodel_context_window = 872000\nmodel_auto_compact_token_limit = 1\n'
-                    '[profiles.x]\nmodel_context_window = 123\n')
-        self.assertEqual(self.codex_text(original),
-                         'model = "gpt"\nmodel_auto_compact_token_limit = 145000\n[profiles.x]\nmodel_context_window = 123\n')
-
-    def test_codex_inserts_key_before_first_table(self):
-        self.assertTrue(self.codex_text('[tui]\nx = 1\n').startswith('model_auto_compact_token_limit = 145000\n[tui]'))
-
-    def test_codex_up_to_date_has_no_change(self):
-        (self.codex / 'config.toml').write_text('model_auto_compact_token_limit = 145000\n')
-        self.assertEqual(compact.prepare_codex(self.policy(), self.codex), [])
-
-    def test_codex_rejects_duplicate_key_and_refuses_symlink(self):
-        (self.codex / 'config.toml').write_text('model_auto_compact_token_limit = 1\nmodel_auto_compact_token_limit = 2\n')
-        with self.assertRaises(ValueError):
-            compact.prepare_codex(self.policy(), self.codex)
-        (self.codex / 'config.toml').unlink()
-        target = self.codex.parent / 'elsewhere.toml'
-        target.write_text('')
-        (self.codex / 'config.toml').symlink_to(target)
-        with self.assertRaises(ValueError):
-            compact.prepare_codex(self.policy(), self.codex)
-
-    def test_codex_ignores_key_text_inside_strings_and_arrays(self):
-        original = ('a = [\n  [1, 2],\n]\nmodel_auto_compact_token_limit = 5\n'
-                    'b = """\nmodel_auto_compact_token_limit = 7\n"""\n[tui]\nx = 1\n')
-        self.assertEqual(self.codex_text(original), original.replace('= 5\n', '= 145000\n'))
-
-    def test_codex_handles_indented_and_quoted_keys(self):
-        for original in ('  model_auto_compact_token_limit = 5\n', '"model_auto_compact_token_limit" = 5\n'):
-            self.assertIn('model_auto_compact_token_limit = 145000', self.codex_text(original))
-
-    def test_codex_refuses_ambiguous_syntax(self):
-        with self.assertRaises(Exception):
-            self.codex_text('model_auto_compact_token_limit = 5 ; junk\n')
-        with self.assertRaises(ValueError):
-            self.codex_text('model_context_window = [\n  1,\n]\n')
-
-    def test_codex_requires_tomllib(self):
-        from unittest.mock import patch
-        with patch.dict('sys.modules', {'tomllib': None}), self.assertRaises(ValueError):
-            compact.prepare_codex(self.policy(), self.codex)
 
     def test_pi_sets_reserves_and_aligns_only_listed_windows(self):
         (self.pi / 'settings.json').write_text(json.dumps({
@@ -347,7 +244,7 @@ class CompactLimitTests(unittest.TestCase):
     def test_main_check_and_apply_manage_kiro(self):
         self.write_policy({**POLICY, 'kiroContextWindow': 1000000})
         command = [sys.executable, str(ROOT / 'scripts/sync-compact-limit.py'), '--source', str(self.engine),
-                   '--source', str(self.private), '--claude-home', str(self.claude), '--codex-home', str(self.codex),
+                   '--source', str(self.private),
                    '--kiro-home', str(self.kiro)]
         check = subprocess.run(command + ['--check'], capture_output=True, text=True)
         self.assertEqual(check.returncode, 1)

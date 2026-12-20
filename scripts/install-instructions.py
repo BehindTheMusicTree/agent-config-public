@@ -66,14 +66,12 @@ def reject_workflow_policies(root):
 
 
 def entry_name(agent):
-    return {'claude': 'CLAUDE.md', 'kiro': 'steering/AGENTS.md'}.get(agent, 'AGENTS.md')
+    return 'steering/AGENTS.md' if agent == 'kiro' else 'AGENTS.md'
 
 
 def native_rule(agent, relative, rule, notice, body):
     """Return a rule file the client loads itself, or None when the rule must be routed from the entrypoint."""
-    if agent == 'claude' and 'paths' in rule:
-        header = '---\npaths: ' + json.dumps(rule['paths']) + '\n---\n\n'
-    elif agent == 'kiro' and 'paths' in rule:
+    if agent == 'kiro' and 'paths' in rule:
         header = '---\ninclusion: fileMatch\nfileMatchPattern: ' + json.dumps(rule['paths']) + '\n---\n\n'
     elif agent == 'kiro':
         name = Path(relative).stem
@@ -155,15 +153,13 @@ def render_sources(sources, agent):
 
 
 AGENT_PATHS = {
-    'claude': re.compile(r'CLAUDE\.md|rules/agent-config-[a-z0-9-]+\.md'),
-    'codex': re.compile(r'AGENTS\.md'),
     'kiro': re.compile(r'steering/(?:AGENTS|agent-config-[a-z0-9-]+)\.md'),
     'pi': re.compile(r'AGENTS\.md'),
 }
 
 
 def safe_target(home, relative, legacy=False):
-    if (relative not in ('CLAUDE.md', 'AGENTS.md', 'steering/AGENTS.md', STATE)
+    if (relative not in ('AGENTS.md', 'steering/AGENTS.md', STATE)
             and not re.fullmatch(r'(?:rules|steering)/agent-config-[a-z0-9-]+\.md', relative)
             and not (legacy and LEGACY_POLICY.fullmatch(relative))):
         raise ValueError(f'Unexpected managed path: {relative}')
@@ -277,10 +273,7 @@ def apply(changes):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--agent', choices=['claude', 'codex', 'kiro', 'pi', 'all'], default='all',
-                        help='all means claude and codex; kiro and pi are installed only on request')
-    parser.add_argument('--claude-home', type=Path, default=Path(os.environ.get('CLAUDE_CONFIG_DIR', Path.home() / '.claude')))
-    parser.add_argument('--codex-home', type=Path, default=Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')))
+    parser.add_argument('--agent', choices=['kiro', 'pi', 'all'], default='all', help='all means kiro and pi')
     parser.add_argument('--kiro-home', type=Path, default=Path.home() / '.kiro')
     parser.add_argument('--pi-home', type=Path, default=Path(os.environ.get('PI_CODING_AGENT_DIR', Path.home() / '.pi/agent')))
     mode = parser.add_mutually_exclusive_group()
@@ -289,13 +282,8 @@ def main():
     mode.add_argument('--check', action='store_true', help='exit nonzero if installation differs')
     args = parser.parse_args()
     changes = []
-    for agent in ('claude', 'codex') if args.agent == 'all' else (args.agent,):
+    for agent in ('kiro', 'pi') if args.agent == 'all' else (args.agent,):
         home = getattr(args, f'{agent}_home').expanduser().resolve()
-        override = home / 'AGENTS.override.md'
-        if agent == 'codex' and override.is_file() and override.read_text().strip():
-            print(f'WARNING: {override} masks AGENTS.md; it will not be modified.', file=sys.stderr)
-            if not args.restore:
-                raise ValueError('Resolve the active Codex global override before installation')
         changes.extend(prepare(home, render(ROOT, agent), args.restore, agent))
     if not args.restore:
         changes.extend(prepare_git_ignore())

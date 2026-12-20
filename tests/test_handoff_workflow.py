@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ADAPTERS = ('skills/handoff/SKILL.md', 'commands/handoff.md')
+ADAPTERS = ('skills/handoff/SKILL.md',)
 
 
 def pi_section(text):
@@ -84,7 +84,7 @@ class HandoffWorkflowTests(unittest.TestCase):
         for path in ADAPTERS:
             with self.subTest(path=path):
                 text = (ROOT / path).read_text()
-                for phrase in ('`claude`, `codex`, `pi` or `kiro`', 'the active Pi model family',
+                for phrase in ('A leading `pi` or `kiro` names the target client', 'the active Pi model family',
                                '`openai-codex`', '`anthropic`', 'optional `kiro` column',
                                "&& pi --provider <provider> --model <model>", 'resume from the attached recap',
                                '&& kiro-cli chat <model flags>', '`--thinking <effort>`',

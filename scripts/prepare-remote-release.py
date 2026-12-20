@@ -125,18 +125,10 @@ def synchronization_lock(releases):
         yield
 
 
-def target_arguments(function, **homes):
-    """Pass each optional agent home only to snapshot installers that know it; older releases predate those targets."""
-    parameters = inspect.signature(function).parameters
-    return {name: home for name, home in homes.items() if home and name in parameters}
-
-
-def target_drift(sync, sources, kiro_home, pi_home):
-    """Report drift of the optional targets; snapshots without a target's check skip it."""
-    for agent, home in (('kiro', kiro_home), ('pi', pi_home)):
-        check = getattr(sync, f'{agent}_drift', None)
-        if home and check and check(sources, home):
-            raise ValueError(f'{agent.capitalize()} skills or instructions differ from active sources')
+def require_installer(sync):
+    """Refuse a release snapshot that predates the Pi and Kiro installer; its code must not run against these homes."""
+    if 'homes' not in inspect.signature(sync.synchronize_sources).parameters:
+        raise ValueError('The active release predates the Pi and Kiro-only installer; migrate it manually before synchronizing')
 
 
 ALERT_STATE = 'auto-sync-alert.json'
@@ -206,8 +198,7 @@ def external_gaps(sources, homes):
     return cli_gaps(load_snapshot_sync(sources['public'], 'external_gaps'), homes)
 
 
-def synchronize_profile(profile, releases, claude_home, codex_home, adopt_from=None, kiro_home=None, pi_home=None,
-                        install_cli=False):
+def synchronize_profile(profile, releases, homes, adopt_from=None, install_cli=False):
     with synchronization_lock(releases):
         state = releases.parent / 'active-sources.json'
         if state.is_symlink() or (state.exists() and not state.is_file()):
@@ -224,21 +215,16 @@ def synchronize_profile(profile, releases, claude_home, codex_home, adopt_from=N
         if state.exists() and active.is_symlink():
             # A scheduled run never installs the CLI, so a CLI gap must not force a full re-synchronization on every run.
             try:
-                return check_profile(profile, releases, claude_home, codex_home, kiro_home, pi_home, require_cli=install_cli)
+                return check_profile(profile, releases, homes, require_cli=install_cli)
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
                 pass
         sources = prepare_profile(profile, releases / 'sources')
         sync = load_snapshot_sync(sources['public'], 'sync_profile')
-        if install_cli:
-            if not hasattr(sync, 'external_skills'):
-                raise ValueError('The release predates graphify CLI installation; synchronize a newer release first')
-            if sync.external_skills.cli_gaps({'claude': claude_home, 'codex': codex_home, 'kiro': kiro_home, 'pi': pi_home}):
-                sync.external_skills.install_cli()
-        # Snapshots from before the reload signal cannot notify open Pi sessions, so they publish nothing.
-        notifies = hasattr(sync, 'publish_pi_reload')
-        pi_drift_before = sync.pi_drift(sources, pi_home) if pi_home and notifies else []
-        sync.synchronize_sources(sources, claude_home, codex_home, releases.parent / 'marketplaces-v2', adopt_from,
-                                 **target_arguments(sync.synchronize_sources, kiro_home=kiro_home, pi_home=pi_home))
+        require_installer(sync)
+        if install_cli and sync.external_skills.cli_gaps(homes):
+            sync.external_skills.install_cli()
+        pi_drift_before = sync.pi_drift(sources, homes['pi']) if 'pi' in homes else []
+        sync.synchronize_sources(sources, homes=homes, adopt_from=adopt_from)
         fd, filename = tempfile.mkstemp(prefix='.active-sources-', dir=releases.parent)
         try:
             with os.fdopen(fd, 'w') as stream:
@@ -253,12 +239,11 @@ def synchronize_profile(profile, releases, claude_home, codex_home, adopt_from=N
             raise RuntimeError(f'Sources installed but active profile could not be recorded: {error}') from error
         finally:
             Path(filename).unlink(missing_ok=True)
-        if notifies:
-            sync.publish_pi_reload(pi_home, pi_drift_before)
+        sync.publish_pi_reload(homes.get('pi'), pi_drift_before)
         return sources
 
 
-def check_profile(profile, releases, claude_home, codex_home, kiro_home=None, pi_home=None, require_cli=True):
+def check_profile(profile, releases, homes, require_cli=True):
     state_path = releases.parent / 'active-sources.json'
     if state_path.is_symlink():
         raise ValueError(f'Refusing symlinked profile state: {state_path}')
@@ -281,33 +266,40 @@ def check_profile(profile, releases, claude_home, codex_home, kiro_home=None, pi
             if expected[name].name != source.name or release.tree_digest(expected[name]) != release.tree_digest(source):
                 raise ValueError(f'Active snapshot does not match published release: {name}')
     sync = load_snapshot_sync(sources['public'], 'sync_profile_check')
-    prepared = sync.plugins.prepare_sources(sources, releases.parent / 'marketplaces-v2')
-    sync.plugins.verify_sources(prepared, claude_home)
-    _, links, changes = sync.plan_sources(sources, claude_home, codex_home)
-    if links or changes:
-        raise ValueError('Skills, instructions, global Git ignores, the compaction settings, the Codex permissions or the Codex hooks differ from active sources')
-    target_drift(sync, sources, kiro_home, pi_home)
+    require_installer(sync)
+    targets, changes = sync.plan_sources(sources, homes=homes)
+    if any(links for _, _, links in targets) or changes:
+        raise ValueError('Skills, instructions, global Git ignores, the compaction settings, the Pi packages or the Pi and Kiro hooks differ from active sources')
     if require_cli:
-        gaps = cli_gaps(sync, {'claude': claude_home, 'codex': codex_home, 'kiro': kiro_home, 'pi': pi_home})
+        gaps = cli_gaps(sync, homes)
         if gaps:
             raise ValueError('; '.join(gaps))
     return sources
+
+
+class RetiredFlag(argparse.Action):
+    """Fail during argument parsing, before any write, for the removed Claude Code and Codex homes."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser.error(f'{option_string} was removed with the Claude Code and Codex integrations; '
+                     'pass --kiro-home and --pi-home instead. Retired homes are never managed or '
+                     'modified; remove their links, hooks and plugin registrations by hand.')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', type=Path, required=True, help='JSON profile containing public and private repositories')
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--sync-local', action='store_true', help='synchronize Claude, Codex, Kiro, Pi and global instructions')
+    mode.add_argument('--sync-local', action='store_true', help='synchronize Kiro, Pi and global instructions')
     mode.add_argument('--check', action='store_true', help='verify installation without making changes')
-    parser.add_argument('--claude-home', type=Path, default=Path(os.environ.get('CLAUDE_CONFIG_DIR', Path.home() / '.claude')))
-    parser.add_argument('--codex-home', type=Path, default=Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')))
     parser.add_argument('--kiro-home', type=Path, default=Path.home() / '.kiro', help='Kiro home for skills and steering')
     parser.add_argument('--pi-home', type=Path, default=Path(os.environ.get('PI_CODING_AGENT_DIR', Path.home() / '.pi/agent')), help='Pi home for skills, AGENTS.md and extensions')
     parser.add_argument('--adopt-from', type=Path, default=ROOT if (ROOT / '.git').exists() else None)
     parser.add_argument('--releases', type=Path, default=Path.home() / '.local/share/agent-config/releases')
     parser.add_argument('--alert', choices=('none', 'macos'), default='none', help='with --sync-local or --check: notify failures, incomplete skill synchronization and the recovery through macOS notifications')
     parser.add_argument('--install-missing-cli', action='store_true', help='interactive only, with --sync-local: install the pinned graphify CLI with uv when it is missing or not pinned')
+    parser.add_argument('--claude-home', nargs='?', action=RetiredFlag, help=argparse.SUPPRESS)
+    parser.add_argument('--codex-home', nargs='?', action=RetiredFlag, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.alert == 'macos' and sys.platform != 'darwin':
         parser.error('--alert macos requires macOS')
@@ -316,19 +308,14 @@ def main():
     if args.install_missing_cli and not (args.sync_local and sys.stdin.isatty()):
         parser.error('--install-missing-cli requires --sync-local in an interactive terminal')
     releases = args.releases.expanduser().resolve()
-    claude_home = args.claude_home.expanduser().resolve()
-    codex_home = args.codex_home.expanduser().resolve()
-    kiro_home = args.kiro_home.expanduser().resolve() if args.kiro_home else None
-    pi_home = args.pi_home.expanduser().resolve() if args.pi_home else None
-    homes = {'claude': claude_home, 'codex': codex_home, 'kiro': kiro_home, 'pi': pi_home}
+    homes = {'kiro': args.kiro_home.expanduser().resolve(), 'pi': args.pi_home.expanduser().resolve()}
     incomplete = []
     try:
         profile = json.loads(args.profile.expanduser().read_text())
         if args.check:
-            path = check_profile(profile, releases, claude_home, codex_home, kiro_home, pi_home)
+            path = check_profile(profile, releases, homes)
         elif args.sync_local:
-            path = synchronize_profile(profile, releases, claude_home, codex_home, args.adopt_from, kiro_home, pi_home,
-                                       install_cli=args.install_missing_cli)
+            path = synchronize_profile(profile, releases, homes, args.adopt_from, install_cli=args.install_missing_cli)
             if args.alert == 'macos':
                 incomplete = external_gaps(path, homes)
         else:

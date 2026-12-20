@@ -11,10 +11,43 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from cli_traps import retired_client_traps
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('remote_release', ROOT / 'scripts/prepare-remote-release.py')
 remote = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(remote)
+
+
+class FakeSync:
+    """Stands in for a snapshot's installer with the homes-based API."""
+
+    def __init__(self, drift=(), fail=False):
+        self.drift, self.fail = list(drift), fail
+        self.gaps, self.changes = [], []
+        self.synced, self.installs, self.reloads, self.homes_seen = 0, 0, [], []
+        self.external_skills = SimpleNamespace(cli_gaps=lambda homes: list(self.gaps), install_cli=self.install_cli)
+
+    def install_cli(self):
+        self.installs += 1
+        self.gaps = []
+
+    def synchronize_sources(self, sources, *, homes, adopt_from=None, remove_sources=()):
+        if self.fail:
+            raise RuntimeError('install failed')
+        self.synced += 1
+        self.homes_seen.append(homes)
+        self.changes = []
+        return sources
+
+    def plan_sources(self, sources, *, homes, adopt_from=None, remove_sources=()):
+        return [], list(self.changes)
+
+    def pi_drift(self, sources, pi_home):
+        return list(self.drift)
+
+    def publish_pi_reload(self, pi_home, drift):
+        self.reloads.append((pi_home, drift))
 
 
 class RemoteReleaseTests(unittest.TestCase):
@@ -27,29 +60,6 @@ class RemoteReleaseTests(unittest.TestCase):
         with patch.object(remote.subprocess, 'run', return_value=response):
             with self.assertRaisesRegex(ValueError, 'identity changed'):
                 remote.verify_repository('org/public', 'R_original')
-
-    def test_kiro_home_reaches_only_snapshots_that_support_it(self):
-        home = Path('/kiro')
-        self.assertEqual(remote.target_arguments(lambda a, kiro_home=None: None, kiro_home=home), {'kiro_home': home})
-        self.assertEqual(remote.target_arguments(lambda a: None, kiro_home=home), {})
-        self.assertEqual(remote.target_arguments(lambda a, kiro_home=None: None, kiro_home=None), {})
-
-    def test_pi_home_reaches_only_snapshots_that_support_it(self):
-        home = Path('/pi')
-        self.assertEqual(remote.target_arguments(lambda a, pi_home=None: None, kiro_home=Path('/k'), pi_home=home), {'pi_home': home})
-        self.assertEqual(remote.target_arguments(lambda a, kiro_home=None, pi_home=None: None, kiro_home=Path('/k'), pi_home=home),
-                         {'kiro_home': Path('/k'), 'pi_home': home})
-
-    def test_pi_drift_fails_the_check_only_when_the_snapshot_can_report_it(self):
-        class Fake: pass
-        fake = Fake()
-        remote.target_drift(fake, 'source', None, Path('/pi'))
-        fake.pi_drift = lambda *args: []
-        remote.target_drift(fake, 'source', None, Path('/pi'))
-        fake.pi_drift = lambda *args: [Path('/pi/AGENTS.md')]
-        remote.target_drift(fake, 'source', None, None)
-        with self.assertRaisesRegex(ValueError, 'Pi skills or instructions differ from active sources'):
-            remote.target_drift(fake, 'source', None, Path('/pi'))
 
     def test_requires_a_profile_and_no_longer_installs_a_single_release(self):
         self.assertFalse(hasattr(remote, 'synchronize_remote'))
@@ -89,80 +99,55 @@ class RemoteReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             releases = root / 'releases'
-            sources = {}
-            for name, commit in [('public', 'a' * 40), ('private', 'b' * 40)]:
-                source = releases / 'sources' / name / commit
-                source.mkdir(parents=True)
-                (source / 'scripts').mkdir()
+            sources = {name: releases / 'sources' / name / commit for name, commit in [('public', 'a' * 40), ('private', 'b' * 40)]}
+            for source in sources.values():
+                (source / 'scripts').mkdir(parents=True)
                 (source / 'scripts/sync-local-release.py').write_text('')
-                sources[name] = source
-            signals = []
-            fake = SimpleNamespace(
-                synchronize_sources=lambda *args: None,
-                pi_drift=lambda sources, pi_home: ['changed'],
-                publish_pi_reload=lambda pi_home, drift: signals.append((pi_home, drift)),
-                plan_sources=lambda *args: ({}, [], []),
-                plugins=SimpleNamespace(prepare_sources=lambda *args: {}, verify_sources=lambda *args: None),
-            )
-            fake_spec = SimpleNamespace(loader=SimpleNamespace(exec_module=lambda module: None))
-            with patch.object(remote, 'prepare_profile', return_value=sources), patch.object(
-                    remote.importlib.util, 'spec_from_file_location', return_value=fake_spec), patch.object(
-                    remote.importlib.util, 'module_from_spec', return_value=fake):
-                with patch.object(fake, 'synchronize_sources', side_effect=RuntimeError('install failed')):
-                    with self.assertRaisesRegex(RuntimeError, 'install failed'):
-                        remote.synchronize_profile({}, releases, root / 'claude', root / 'codex', pi_home=root / 'pi')
-                self.assertEqual(signals, [])
-                remote.synchronize_profile({}, releases, root / 'claude', root / 'codex', pi_home=root / 'pi')
-                self.assertEqual(signals, [(root / 'pi', ['changed'])])
+            homes = {'kiro': root / 'kiro', 'pi': root / 'pi'}
+            sync = FakeSync(drift=['changed'], fail=True)
+            with patch.object(remote, 'prepare_profile', return_value=sources), patch.object(remote, 'load_snapshot_sync', return_value=sync):
+                with self.assertRaisesRegex(RuntimeError, 'install failed'):
+                    remote.synchronize_profile({}, releases, homes)
+                self.assertEqual(sync.reloads, [])
+                sync.fail = False
+                remote.synchronize_profile({}, releases, homes)
+                self.assertEqual(sync.reloads, [(root / 'pi', ['changed'])])
+                self.assertEqual(sync.homes_seen, [homes])
 
     def test_profile_activation_and_check_use_same_snapshot_pair(self):
+        retired_calls = self.enterContext(retired_client_traps())
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             releases = root / 'releases'
-            sources = {}
-            for name, commit in [('public', 'a' * 40), ('private', 'b' * 40)]:
-                source = releases / 'sources' / name / commit
-                source.mkdir(parents=True)
+            sources = {name: releases / 'sources' / name / commit for name, commit in [('public', 'a' * 40), ('private', 'b' * 40)]}
+            for name, source in sources.items():
+                (source / 'scripts').mkdir(parents=True)
                 (source / 'content').write_text(name)
-                (source / 'scripts').mkdir()
                 (source / 'scripts/sync-local-release.py').write_text('')
-                sources[name] = source
-            fake = SimpleNamespace(
-                synchronize_sources=lambda *args: None,
-                plan_sources=lambda *args: ({}, [], []),
-                plugins=SimpleNamespace(prepare_sources=lambda *args: {}, verify_sources=lambda *args: None),
-            )
-            fake_spec = SimpleNamespace(loader=SimpleNamespace(exec_module=lambda module: None))
-            with patch.object(remote, 'prepare_profile', return_value=sources), patch.object(
-                    remote.importlib.util, 'spec_from_file_location', return_value=fake_spec), patch.object(
-                    remote.importlib.util, 'module_from_spec', return_value=fake):
-                result = remote.synchronize_profile({}, releases, root / 'claude', root / 'codex')
-                self.assertEqual(result, sources)
+            homes = {'kiro': root / 'kiro', 'pi': root / 'pi'}
+            sync = FakeSync()
+            with patch.object(remote, 'prepare_profile', return_value=sources), patch.object(remote, 'load_snapshot_sync', return_value=sync):
+                self.assertEqual(remote.synchronize_profile({}, releases, homes), sources)
                 self.assertEqual((root / 'current-profile').resolve(), sources['public'])
-                self.assertEqual(remote.check_profile({}, releases, root / 'claude', root / 'codex'), sources)
-                with patch.object(fake, 'synchronize_sources', side_effect=AssertionError('unnecessary reinstall')):
-                    self.assertEqual(remote.synchronize_profile({}, releases, root / 'claude', root / 'codex'), sources)
-                # Kiro is checked only when requested and supported by the snapshot.
-                self.assertEqual(remote.check_profile({}, releases, root / 'claude', root / 'codex', root / 'kiro'), sources)
-                fake.kiro_drift = lambda *args: [root / 'kiro/skills/review']
-                with self.assertRaisesRegex(ValueError, 'Kiro skills or instructions differ'):
-                    remote.check_profile({}, releases, root / 'claude', root / 'codex', root / 'kiro')
-                self.assertEqual(remote.check_profile({}, releases, root / 'claude', root / 'codex'), sources)
-                calls = []
-                fake.synchronize_sources = lambda *args, kiro_home=None: calls.append(kiro_home)
-                remote.synchronize_profile({}, releases, root / 'claude', root / 'codex', kiro_home=root / 'kiro')
-                self.assertEqual(calls, [root / 'kiro'])
-                # A missing CLI fails the check, but a scheduled run keeps its fast path; only --install-missing-cli reinstalls.
-                installs = []
-                fake.external_skills = SimpleNamespace(cli_gaps=lambda homes: ['graphify CLI is missing'],
-                                                       install_cli=lambda: installs.append(1))
+                self.assertEqual(sync.synced, 1)
+                # An active, unchanged pair is checked, not reinstalled.
+                self.assertEqual(remote.synchronize_profile({}, releases, homes), sources)
+                self.assertEqual(sync.synced, 1)
+                self.assertEqual(remote.check_profile({}, releases, homes), sources)
+                sync.changes = [(root / 'kiro/steering/agent-config-default-rule.md', None, 'x')]
+                with self.assertRaisesRegex(ValueError, 'differ from active sources'):
+                    remote.check_profile({}, releases, homes)
+                self.assertEqual(remote.synchronize_profile({}, releases, homes), sources)
+                self.assertEqual(sync.synced, 2)
+                # A missing graphify CLI fails the check, but a scheduled run keeps its fast path; only --install-missing-cli installs it.
+                sync.gaps = ['graphify CLI is missing']
                 with self.assertRaisesRegex(ValueError, 'graphify CLI is missing'):
-                    remote.check_profile({}, releases, root / 'claude', root / 'codex')
-                with patch.object(fake, 'synchronize_sources', side_effect=AssertionError('unnecessary reinstall')):
-                    self.assertEqual(remote.synchronize_profile({}, releases, root / 'claude', root / 'codex'), sources)
-                self.assertEqual(installs, [])
-                remote.synchronize_profile({}, releases, root / 'claude', root / 'codex', install_cli=True)
-                self.assertEqual(installs, [1])
+                    remote.check_profile({}, releases, homes)
+                self.assertEqual(remote.synchronize_profile({}, releases, homes), sources)
+                self.assertEqual((sync.synced, sync.installs), (2, 0))
+                self.assertEqual(remote.synchronize_profile({}, releases, homes, install_cli=True), sources)
+                self.assertEqual((sync.synced, sync.installs), (3, 1))
+        self.assertEqual(retired_calls(), [])
 
     def test_installer_is_loaded_from_the_snapshot_not_the_checkout(self):
         with tempfile.TemporaryDirectory(prefix='snapshot-test-') as directory:
@@ -210,8 +195,7 @@ class RemoteReleaseTests(unittest.TestCase):
             git('init', '-q')
             git('config', 'user.name', 'Test')
             git('config', 'user.email', 'test@example.invalid')
-            (source / '.claude-plugin').mkdir()
-            (source / '.claude-plugin/plugin.json').write_text('{"version":"1.0.0"}')
+            (source / 'version.json').write_text('{"version":"1.0.0"}')
             (source / 'code').write_text('published')
             git('add', '.')
             git('commit', '-qm', 'release')
@@ -264,6 +248,15 @@ class RemoteReleaseTests(unittest.TestCase):
         self.assertEqual(arguments[-1], 'agent-config')
         self.assertEqual(arguments[-2], ('line one "quoted" $x ' + 'a' * 300)[:200])
         self.assertNotIn('quoted', ' '.join(arguments[:-2]))
+
+    def test_retired_homes_fail_before_any_command_runs(self):
+        for flag in ('--claude-home', '--codex-home'):
+            with self.subTest(flag=flag), patch.object(remote.subprocess, 'run') as run:
+                with patch.object(sys, 'argv', ['prepare-remote-release.py', '--profile', '/x.json', '--sync-local', flag, '/home']):
+                    with patch('sys.stderr', new_callable=io.StringIO) as stderr, self.assertRaises(SystemExit):
+                        remote.main()
+                self.assertIn('was removed', stderr.getvalue())
+                run.assert_not_called()
 
     def test_rejects_invalid_input_before_running_commands(self):
         with patch.object(remote.subprocess, 'run') as run:

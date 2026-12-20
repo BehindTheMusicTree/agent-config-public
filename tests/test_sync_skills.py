@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('sync_skills', ROOT / 'scripts/sync-codex-skills.py')
+spec = importlib.util.spec_from_file_location('sync_skills', ROOT / 'scripts/sync-skills.py')
 sync = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sync)
 

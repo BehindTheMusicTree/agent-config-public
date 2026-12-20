@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# PreToolUse hook: keep graphify graphs fresh at read time. Never blocks, always exits 0.
-# Usage: graphify-fresh.sh [--client claude|codex|pi]. The codex and pi clients only seed and refresh
-# the graph, in silence: Codex Desktop rejects additionalContext on PreToolUse, and the Pi extension
-# tells its sessions about the graph itself. The claude client also tells each session once how to use
-# the graph, with the advice in graphify-notice.txt, which the Pi extension embeds too. It does not delegate to
-# `graphify hook-guard`, whose per-call nudge is ignored after the first few calls and contradicts
+# PreToolUse hook for the Pi extension: keep graphify graphs fresh at read time. Never blocks, always exits 0.
+# Usage: graphify-fresh.sh --client pi. The hook only seeds and refreshes the graph, in silence: the Pi
+# extension tells its sessions about the graph itself, with the advice in graphify-notice.txt. It does not
+# delegate to `graphify hook-guard`, whose per-call nudge is ignored after the first few calls and contradicts
 # the refresh notice while the agent edits.
 set -u
 trap 'exit 0' ERR
@@ -223,15 +221,7 @@ case "${1:-}" in
   --ensure) graph_ensure "${2:?usage: --ensure <path>}"; exit 0 ;;
 esac
 
-client=claude
-if [ $# -gt 0 ]; then
-  [ "$1" = "--client" ] || exit 0
-  client=${2:-}
-fi
-case "$client" in
-  claude|codex|pi) ;;
-  *) exit 0 ;;
-esac
+[ "${1:-}" = "--client" ] && [ "${2:-}" = pi ] || exit 0
 
 input=$(cat)
 command -v graphify >/dev/null 2>&1 || exit 0
@@ -253,13 +243,11 @@ if isinstance(p, str) and p:
         target = os.path.dirname(target)
 print(cwd)
 print(tool)
-print(d.get("session_id") or "")
 print(target)
 ' 2>/dev/null) || exit 0
 cwd=$(printf '%s\n' "$parsed" | sed -n 1p)
 tool=$(printf '%s\n' "$parsed" | sed -n 2p)
-session=$(printf '%s\n' "$parsed" | sed -n 3p)
-target=$(printf '%s\n' "$parsed" | sed -n 4p)
+target=$(printf '%s\n' "$parsed" | sed -n 3p)
 [ -n "$cwd" ] || exit 0
 
 case "$tool" in
@@ -280,12 +268,6 @@ fi
 mkdir -p "$out"
 
 key=$(freshness_key "$top") || exit 0
-# Snapshot before a refresh starts, so the notice below reflects the graph the session will read.
-fresh=0
-has_graph=0
-[ -f "$out/graph.json" ] && has_graph=1
-[ "$has_graph" = 1 ] && [ "$(cat "$out/.fresh-key" 2>/dev/null)" = "$key" ] && fresh=1
-
 if [ -n "$seed_from" ] || [ "$(cat "$out/.fresh-key" 2>/dev/null)" != "$key" ]; then
   lock="$out/.refresh.lock"
   if { [ -n "$seed_from" ] || [ "$(cat "$out/.failed-key" 2>/dev/null)" != "$key" ]; } && lock_acquire "$lock"; then
@@ -312,31 +294,4 @@ if [ -n "$seed_from" ] || [ "$(cat "$out/.fresh-key" 2>/dev/null)" != "$key" ]; 
   fi
 fi
 
-[ "$client" = claude ] || exit 0
-[ -n "$session" ] || exit 0
-
-# One notice per session and graph state: a session that starts during the first build is told
-# again once the graph exists.
-# A stale graph stays silent: the refresh it triggers announces nothing, and the session keeps the earlier note.
-if [ "$fresh" = 1 ]; then
-  state=ready
-elif [ "$has_graph" = 0 ]; then
-  state=building
-else
-  exit 0
-fi
-marker="$session:$state"
-[ "$(cat "$out/.notified-session" 2>/dev/null)" = "$marker" ] && exit 0
-printf '%s' "$marker" >"$out/.notified-session"
-
-if [ "$state" = building ]; then
-  msg="The repository at $top has its graphify graph built for the first time (or seeded from the main checkout) in the background; use rg/Read for now."
-else
-  notice=$(cat "$(cd "$(dirname "$0")" && pwd)/graphify-notice.txt")
-  msg="The repository at $top has a graphify knowledge graph in graphify-out/, refreshed in the background after edits; run graphify with the repository root as the working directory, not graphify-out/. $notice This note is shown once per session."
-fi
-MSG="$msg" python3 -c '
-import json, os
-print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": os.environ["MSG"]}}), end="")
-'
 exit 0

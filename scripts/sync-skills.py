@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reconcile managed Codex skill links with a versioned agent-config checkout."""
+"""Reconcile managed skill links of one agent home (Pi or Kiro) with a versioned agent-config checkout."""
 import argparse
 import json
 import os
@@ -158,7 +158,7 @@ def main():
     parser.add_argument('--source-name', help='stable identifier for the primary source')
     parser.add_argument('--extra-source', action='append', default=[], metavar='NAME=PATH')
     parser.add_argument('--remove-source', action='append', default=[], metavar='NAME')
-    parser.add_argument('--destination', type=Path, default=Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')) / 'skills')
+    parser.add_argument('--destination', type=Path, required=True)
     parser.add_argument('--adopt-from', type=Path, help='migrate links created from this legacy checkout')
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
