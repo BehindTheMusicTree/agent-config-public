@@ -64,10 +64,6 @@ def load(roots):
     return {'maxEffort': cap, 'models': matrix}
 
 
-def claude_alias(model):
-    return CLAUDE_FAMILY.fullmatch(model).group(1)
-
-
 def kiro_model(model):
     """Kiro catalog ID of a Claude model: the version separator is a dot (claude-sonnet-5-5 -> claude-sonnet-5.5)."""
     match = CLAUDE_FAMILY.fullmatch(model)
@@ -93,8 +89,6 @@ def render(matrix):
         lines.append(f'| {provider} | ' + ' | '.join(f'{model}/{effort}' for model, effort in cells.values()) + ' |')
     if 'anthropic' in matrix['models']:
         anthropic = matrix['models']['anthropic'].items()
-        aliases = ', '.join(f'{depth} `{claude_alias(model)}`' for depth, (model, _) in anthropic)
         kiro_ids = ', '.join(f'{depth} `{kiro_model(model)}`' for depth, (model, _) in anthropic)
-        lines += ['', f'Claude Code agent aliases for the anthropic row: {aliases}.',
-                  f'Kiro model IDs for the anthropic row: {kiro_ids}.']
+        lines += ['', f'Kiro model IDs for the anthropic row: {kiro_ids}.']
     return '\n'.join(lines)

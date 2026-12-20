@@ -18,11 +18,6 @@ def write(path, rows):
     path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
 
 
-def assistant(model, inp, read, write_, **extra):
-    return {'type': 'assistant', **extra, 'message': {'model': model, 'usage': {
-        'input_tokens': inp, 'cache_read_input_tokens': read, 'cache_creation_input_tokens': write_}}}
-
-
 def pi_entry(entry_id, parent_id, entry_type='message', **extra):
     return {'type': entry_type, 'id': entry_id, 'parentId': parent_id, **extra}
 
@@ -47,26 +42,6 @@ class ContextSizeTests(unittest.TestCase):
         self.assertIn('opus', heavy)
         self.assertIn('astra', heavy)
         self.assertEqual(ctx.load_pi_settings(), (77000, 130000, 60))
-
-    def test_claude_uses_last_main_chain_usage(self):
-        write(self.home / '.claude/projects/-a-b/sid.jsonl', [
-            assistant('claude-opus-5-5', 2, 1000, 500),
-            assistant('claude-haiku-5-5', 9, 9, 9, isSidechain=True),
-            assistant('<synthetic>', 0, 0, 0),
-            {'type': 'user'},
-            assistant('claude-opus-5-5', 4, 70000, 1200),
-        ])
-        tokens, model = ctx.measure('claude', {'CLAUDE_CODE_SESSION_ID': 'sid'}, self.home)
-        self.assertEqual((tokens, model), (71204, 'claude-opus-5-5'))
-
-    def test_codex_uses_last_token_count_and_turn_model(self):
-        count = lambda n: {'type': 'event_msg', 'payload': {'type': 'token_count', 'info': {'last_token_usage': {'input_tokens': n}}}}
-        write(self.home / '.codex/sessions/2026/12/04/rollout-x-tid.jsonl', [
-            {'type': 'turn_context', 'payload': {'model': 'gpt-6.1-terra'}}, count(10),
-            {'type': 'turn_context', 'payload': {'model': 'gpt-6.3-astra'}}, count(33000),
-            {'type': 'event_msg', 'payload': {'type': 'token_count', 'info': None}},
-        ])
-        self.assertEqual(ctx.measure('codex', {'CODEX_THREAD_ID': 'tid'}, self.home), (33000, 'gpt-6.3-astra'))
 
     def write_pi(self, rows):
         path = self.home / 'Pi session.jsonl'
@@ -104,7 +79,7 @@ class ContextSizeTests(unittest.TestCase):
         ])
         with Path(env['PI_SESSION_FILE']).open('a') as handle:
             handle.write('{"type":"message"')
-        self.assertEqual(ctx.measure('pi', env, self.home), (1500, 'gpt-6.3-astra'))
+        self.assertEqual(ctx.measure('pi', env), (1500, 'gpt-6.3-astra'))
 
     def test_pi_cli_rejects_missing_or_mismatched_session_and_model(self):
         env = self.write_pi([pi_assistant('a', None, 71000)])
@@ -128,14 +103,6 @@ class ContextSizeTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(result.stdout, '')
 
-    def test_missing_session_fails(self):
-        with self.assertRaises(ValueError):
-            ctx.measure('claude', {}, self.home)
-        with self.assertRaises(ValueError):
-            ctx.measure('claude', {'CLAUDE_CODE_SESSION_ID': 'nope'}, self.home)
-        with self.assertRaises(ValueError):
-            ctx.measure('codex', {'CODEX_THREAD_ID': 'nope'}, self.home)
-
     def test_decision(self):
         heavy = ['opus', 'gpt-6.3-astra']
         self.assertEqual(ctx.decide(71000, 'claude-sonnet-5-5', 71000, heavy), 'offer_handoff')
@@ -156,21 +123,13 @@ class ContextSizeTests(unittest.TestCase):
                     ctx.load_settings(self.home)
         with self.assertRaises(ValueError):
             ctx.load_settings(self.home / 'missing')
-
-    def test_newest_transcript_wins_and_bad_lines_are_skipped(self):
-        old = self.home / '.claude/projects/-a/sid.jsonl'
-        new = self.home / '.claude/projects/-b/sid.jsonl'
-        write(old, [assistant('claude-opus-5-5', 1, 1, 1)])
-        write(new, [assistant('claude-sonnet-5-5', 5, 0, None)])
-        new.write_text('not json\n' + new.read_text())
-        os.utime(old, (1, 1))
-        self.assertEqual(ctx.measure('claude', {'CLAUDE_CODE_SESSION_ID': 'sid'}, self.home), (5, 'claude-sonnet-5-5'))
-
-    def test_transcript_without_usage_reports_no_tokens(self):
-        write(self.home / '.claude/projects/-a/sid.jsonl', [{'type': 'user'}])
-        write(self.home / '.codex/sessions/2026/12/04/rollout-x-tid.jsonl', [{'type': 'turn_context', 'payload': {'model': 'm'}}])
-        self.assertEqual(ctx.measure('claude', {'CLAUDE_CODE_SESSION_ID': 'sid'}, self.home), (None, None))
-        self.assertEqual(ctx.measure('codex', {'CODEX_THREAD_ID': 'tid'}, self.home), (None, 'm'))
+    def test_retired_clients_are_rejected(self):
+        for client in ('claude', 'codex'):
+            with self.subTest(client=client):
+                result = subprocess.run([sys.executable, str(ROOT / 'scripts/context-size.py'), '--client', client],
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('invalid choice', result.stderr)
 
 
 if __name__ == '__main__':

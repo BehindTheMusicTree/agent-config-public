@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Write a self-contained recap of the current session, save it to a file outside the working tree so a fresh session can resume after /clear or in a new session.
+description: Write a self-contained recap of the current session, save it to a file outside the working tree so a fresh session can resume in a new session.
 ---
 
 Produce a handoff recap so the user can drop this session's context and continue in a fresh one. While generating this recap, only write the recap file; do not commit or edit the repository. This restriction applies only to recap generation, not to work resumed from it.
@@ -104,7 +104,7 @@ The path after `written:` is the one Step 5 uses. A recap of the same task is ov
 
 ## Step 5 — Report
 
-When the file was written, do not print the recap: the file already holds it, and printing would generate it a second time. When the path after `written:` is a task path on a branch that is not an integration branch (the guard diverted it), first say in one line that another task's recap holds the branch path. For `pi`, the writer applies the same rule, and the launch command is the line it printed, copied verbatim; when it was not run or failed, print no launch command, which replaces the no-file fallback below. Reply with only the instruction below, plus the note when it applies (after the block). A restart command (`/exit` or new-session branch) goes alone in a fenced `sh` block, on its own lines, so the user copies it in one selection; the `/clear` branch has no command and stays inline:
+When the file was written, do not print the recap: the file already holds it, and printing would generate it a second time. When the path after `written:` is a task path on a branch that is not an integration branch (the guard diverted it), first say in one line that another task's recap holds the branch path. For `pi`, the writer applies the same rule, and the launch command is the line it printed, copied verbatim; when it was not run or failed, print no launch command, which replaces the no-file fallback below. Reply with only the instruction below, plus the note when it applies (after the block). A restart command goes alone in a fenced `sh` block, on its own lines, so the user copies it in one selection:
 
 - "Start a new session with:" followed by the fenced block holding the launch command.
 

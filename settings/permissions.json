@@ -1,6 +1,0 @@
-{
-  "allow": [
-    "Read(~/.local/share/agent-config/repos/**)",
-    "Edit(~/.local/share/agent-config/repos/**)"
-  ]
-}

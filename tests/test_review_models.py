@@ -63,6 +63,7 @@ class ReviewModelsTests(unittest.TestCase):
                 self.assertIn('Kiro model IDs for the anthropic row: standard `claude-sonnet-5.5`, '
                               'deep `claude-opus-5.5`.', text)
                 self.assertIn('above `medium`', text)
+                self.assertNotIn('Claude Code', text)
 
     def test_kiro_model_ids_use_catalog_dots(self):
         self.assertEqual(review_models.kiro_model('claude-sonnet-5-5'), 'claude-sonnet-5.5')

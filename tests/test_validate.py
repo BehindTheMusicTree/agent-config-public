@@ -54,15 +54,6 @@ class ValidationTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('command files are retired', result.stderr)
 
-    def test_retired_plugin_and_hook_files_are_not_validated(self):
-        (self.root / '.claude-plugin').mkdir()
-        (self.root / '.claude-plugin/plugin.json').write_text('{not json')
-        (self.root / 'hooks').mkdir()
-        (self.root / 'hooks/hooks.json').write_text('{"command": "${CLAUDE_PLUGIN_ROOT}/scripts/missing.sh"}')
-        (self.root / 'newdir').mkdir()
-        result = self.validate()
-        self.assertEqual(result.returncode, 0, result.stderr)
-
     def test_evaluations_directory_is_accepted_without_packaging(self):
         (self.root / 'evaluations/model-bench').mkdir(parents=True)
         (self.root / 'evaluations/model-bench/results.md').write_text('results')
