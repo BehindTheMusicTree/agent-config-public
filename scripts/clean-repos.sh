@@ -1240,8 +1240,8 @@ for repo in "$git_root"/*/; do
     path_excluded "${worktree_paths[$i]}" && repo_excludes+=("${worktree_branches[$i]}")
   done
 
-  # Linked worktrees outside the managed layouts are reported, never selected: a checkout made by hand or by a raw
-  # `git worktree add` is not one this cleanup owns, so its removal decision stays with the user.
+  # Linked worktrees outside the managed layouts are reported as discovery only: the report neither selects nor protects
+  # them. The removal rules below decide each one as for any linked worktree.
   candidate_worktrees=()
   [[ ${#worktree_paths[@]} -eq 0 ]] || candidate_worktrees+=("${worktree_paths[@]}")
   [[ ${#detached_paths[@]} -eq 0 ]] || candidate_worktrees+=("${detached_paths[@]}")

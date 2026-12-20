@@ -204,6 +204,18 @@ BLOCKED_WORKTREE_COMMANDS = [
     'echo `git worktree add x`',
     'x=$(git worktree add x)',
     'git worktree add x # note',
+    'for b in a b; do git worktree add ../$b $b; done',
+    'while read b; do git worktree add ../$b; done',
+    'if true; then git worktree add x; fi',
+    'if a; then b; else git worktree add x; fi',
+    '{ git worktree add x; }',
+    '! git worktree add x',
+    'f() { git worktree add x; }; f',
+    'env -u FOO git worktree add x',
+    'env -C /tmp git worktree add x',
+    'env --chdir=/tmp git worktree add x',
+    'exec -a name git worktree add x',
+    "echo $'it\\'s'; git worktree add x",
 ]
 
 ALLOWED_WORKTREE_COMMANDS = [
@@ -219,6 +231,11 @@ ALLOWED_WORKTREE_COMMANDS = [
     'cat <<EOF\ngit worktree add x\nEOF',
     "cat <<'EOF'\n$(git worktree add x)\nEOF",
     'bash -c \'echo "git worktree add x"\'',
+    'echo then git worktree add x',
+    'for b in git worktree add; do echo "$b"; done',
+    'env -u git worktree add x',
+    'command -v git worktree add x',
+    'x=$(cat <<\'EOF\'\n1) git worktree add is blocked\nEOF\n)',
 ]
 
 

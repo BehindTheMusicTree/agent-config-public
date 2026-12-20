@@ -170,6 +170,14 @@ const REASON = "Blocked: create task worktrees with the new-worktree skill (scri
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const HEREDOC = /<<(-?)[ \t]*(["']?)([^\s"'<>;&|()]+)\2/y;
 const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "builtin"]);
+// Options that take a separate operand, so the next word is not the wrapped command.
+const OPERAND_OPTIONS: Record<string, Set<string>> = {
+  env: new Set(["-u", "--unset", "-C", "--chdir"]),
+  exec: new Set(["-a"]),
+  time: new Set(["-f", "--format", "-o", "--output"]),
+};
+// Words that start a compound command when they are unquoted and first in a command.
+const RESERVED = new Set(["if", "then", "elif", "else", "while", "until", "do", "{", "!"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 // Git global options that take their value as the next word (the `--opt=value` forms take none).
 const GIT_OPTIONS_WITH_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
@@ -184,32 +192,34 @@ function substitution(text: string, i: number): { body: string; next: number } {
     while (j < text.length && text[j] !== "`") j += text[j] === "\\" ? 2 : 1;
     return { body: text.slice(i + 1, j), next: j + 1 };
   }
-  let depth = 1;
-  let quote: string | null = null;
-  let j = i + 2;
-  for (; j < text.length; j++) {
-    const c = text[j];
-    if (c === "\\") { j++; continue; }
-    if (quote) { if (c === quote) quote = null; continue; }
-    if (c === "'" || c === '"') quote = c;
-    else if (c === "(") depth++;
-    else if (c === ")" && --depth === 0) break;
-  }
-  return { body: text.slice(i + 2, j), next: j + 1 };
+  const end = scan(text, false, i + 2, true).end;
+  return { body: text.slice(i + 2, end), next: end + 1 };
 }
 
 // Splits shell text into simple commands (their words, with quotes and escapes removed). Comments, heredoc bodies and
 // the text of quoted words are not commands. Command substitutions and unquoted heredoc bodies (which the shell
-// expands) are returned in nested. An inert text is only scanned for nested substitutions.
-function scan(text: string, inert: boolean): { commands: string[][]; nested: Nested[] } {
+// expands) are returned in nested. An inert text is only scanned for nested substitutions. A scan with untilParen
+// starts at `from` and ends at the `)` closing a `$(`, reading heredoc bodies on the way as the shell does.
+function scan(
+  text: string,
+  inert: boolean,
+  from = 0,
+  untilParen = false,
+): { commands: string[][]; nested: Nested[]; end: number } {
   const commands: string[][] = [];
   const nested: Nested[] = [];
   let words: string[] = [];
   let word: string | null = null;
+  let quoted = false;
+  let depth = 0;
   let pending: Heredoc[] = [];
-  let i = 0;
+  let i = from;
   const append = (value: string) => { word = (word ?? "") + value; };
-  const endWord = () => { if (word !== null) { words.push(word); word = null; } };
+  const endWord = () => {
+    if (word !== null && !(words.length === 0 && !quoted && RESERVED.has(word))) words.push(word);
+    word = null;
+    quoted = false;
+  };
   const endCommand = () => {
     endWord();
     if (words.length > 0 && !inert) commands.push(words);
@@ -218,14 +228,24 @@ function scan(text: string, inert: boolean): { commands: string[][]; nested: Nes
   while (i < text.length) {
     const c = text[i];
     if (c === "\\") {
+      quoted = true;
       if (text[i + 1] !== "\n") append(text[i + 1] ?? "");
       i += 2;
+    } else if (text.startsWith("$'", i)) {
+      // ANSI-C quoting: a backslash escapes the next character, so `\'` does not close the quote.
+      let j = i + 2;
+      while (j < text.length && text[j] !== "'") j += text[j] === "\\" ? 2 : 1;
+      quoted = true;
+      append(text.slice(i + 2, j).replace(/\\(.)/g, "$1"));
+      i = j + 1;
     } else if (c === "'") {
       const end = text.indexOf("'", i + 1);
       const stop = end < 0 ? text.length : end;
+      quoted = true;
       append(text.slice(i + 1, stop));
       i = stop + 1;
     } else if (c === '"') {
+      quoted = true;
       append("");
       i++;
       while (i < text.length && text[i] !== '"') {
@@ -255,7 +275,12 @@ function scan(text: string, inert: boolean): { commands: string[][]; nested: Nes
         i = body.next;
       }
       pending = [];
+    } else if (c === ")" && untilParen && depth === 0) {
+      endCommand();
+      return { commands, nested, end: i };
     } else if (c === ";" || c === "&" || c === "|" || c === "(" || c === ")") {
+      if (c === "(") depth++;
+      if (c === ")") depth--;
       endCommand();
       i++;
     } else if (c === "#" && word === null) {
@@ -277,7 +302,7 @@ function scan(text: string, inert: boolean): { commands: string[][]; nested: Nes
     }
   }
   endCommand();
-  return { commands, nested };
+  return { commands, nested, end: text.length };
 }
 
 // The body of a heredoc whose operator ends on the line before start, and the index after its delimiter line.
@@ -309,13 +334,30 @@ function isGitWorktreeAdd(args: string[]): boolean {
 }
 
 // Whether one simple command runs `git worktree add`, directly, through a wrapper or through a shell's -c or eval.
+function splitWords(text: string): string[] {
+  return text.trim().split(/\s+/).filter(Boolean);
+}
+
 function runsWorktreeAdd(words: string[]): boolean {
   let k = 0;
   for (;;) {
     while (k < words.length && ASSIGNMENT.test(words[k])) k++;
     if (k >= words.length || !WRAPPERS.has(base(words[k]))) break;
+    const wrapper = base(words[k]);
     k++;
-    while (k < words.length && (ASSIGNMENT.test(words[k]) || words[k].startsWith("-"))) k++;
+    const operands: Set<string> = OPERAND_OPTIONS[wrapper] ?? new Set();
+    while (k < words.length) {
+      const word = words[k];
+      if (wrapper === "env" && ASSIGNMENT.test(word)) { k++; continue; }
+      if (word === "--") { k++; break; }
+      if (!word.startsWith("-")) break;
+      // `command -v` and `command -V` only look a name up; nothing runs.
+      if (wrapper === "command" && /^-[A-Za-z]*[vV]/.test(word)) return false;
+      if (wrapper === "env" && (word === "-S" || word === "--split-string")) return runsWorktreeAdd(splitWords(words[k + 1] ?? ""));
+      if (wrapper === "env" && /^(-S|--split-string=)/.test(word)) return runsWorktreeAdd(splitWords(word.replace(/^(-S|--split-string=)/, "")));
+      k++;
+      if (operands.has(word)) k++;
+    }
   }
   if (k >= words.length) return false;
   const name = base(words[k]);
