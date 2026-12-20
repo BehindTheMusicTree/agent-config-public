@@ -18,6 +18,11 @@ the full context. On acceptance the handoff skill writes the recap, and the exte
 the recap's resume directory, with the model and effort the recap names. It also registers a tool that switches the
 session to the model the global Handoff models table gives a phase; that table comes from whichever source ships it.
 
+agent-config-worktree-guard.ts blocks a bash call that runs `git worktree add`, directly, through a wrapper, a shell's -c
+or a command substitution, before it runs. Task worktrees come from scripts/new-worktree-setup.sh, which places them under
+<main>/.worktrees and sets them up; the block names that command. It matches the command text only, so a script or an
+expanded variable that runs git is not seen.
+
 agent-config-sync-reload.ts reloads its session after a sync that changed Pi's files. The sync writes a new token
 to RELOAD_TOKEN in the Pi home; an idle session reloads when it changes, and a busy one once its run settles.
 """
@@ -37,6 +42,8 @@ NOTICE = 'scripts/graphify-notice.txt'
 NAME = 'agent-config-graphify-fresh.ts'
 MARKER = '// Managed by agent-config: graphify freshness. Do not edit.'
 HANDOFF_NAME = 'agent-config-handoff.ts'
+WORKTREE_GUARD_NAME = 'agent-config-worktree-guard.ts'
+WORKTREE_GUARD_MARKER = '// Managed by agent-config: worktree creation guard. Do not edit.'
 HANDOFF_MARKER = '// Managed by agent-config: automatic handoff. Do not edit.'
 RELOAD_NAME = 'agent-config-sync-reload.ts'
 RELOAD_MARKER = '// Managed by agent-config: sync reload. Do not edit.'
@@ -152,6 +159,264 @@ export default function (pi: ExtensionAPI) {
 }
 '''
 
+
+WORKTREE_GUARD_TEMPLATE = r'''%(marker)s
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+// Task worktrees come from scripts/new-worktree-setup.sh, which places them under <main>/.worktrees and sets them up.
+// A raw `git worktree add` skips that and is refused before it runs; the reason names the supported path.
+const REASON = "Blocked: create task worktrees with the new-worktree skill (scripts/new-worktree-setup.sh <branch> [<base>]), not git worktree add.";
+
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const HEREDOC = /<<(-?)[ \t]*((?:"(?:\\[^\n]|[^"\\\n])*"|'[^'\n]*'|\\[^\n]|[^\s"'\\<>;&|()])+)/y;
+const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "builtin"]);
+// Options that take a separate operand, so the next word is not the wrapped command.
+const OPERAND_OPTIONS: Record<string, Set<string>> = {
+  env: new Set(["-u", "--unset", "-C", "--chdir", "-P", "-a", "--argv0"]),
+  exec: new Set(["-a"]),
+  time: new Set(["-f", "--format", "-o", "--output"]),
+};
+// Words that start a compound command when they are unquoted and first in a command.
+const RESERVED = new Set(["if", "then", "elif", "else", "while", "until", "do", "{", "!"]);
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+// Git global options that take their value as the next word (the `--opt=value` forms take none).
+const GIT_OPTIONS_WITH_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source"]);
+
+interface Heredoc { delimiter: string; strip: boolean; quoted: boolean }
+interface Nested { text: string; inert: boolean }
+
+// Returns where a command substitution (`$(...)` or backticks) starting at i ends, and its body.
+function substitution(text: string, i: number): { body: string; next: number } {
+  if (text[i] === "`") {
+    let j = i + 1;
+    while (j < text.length && text[j] !== "`") j += text[j] === "\\" ? 2 : 1;
+    return { body: text.slice(i + 1, j), next: j + 1 };
+  }
+  const end = scan(text, false, i + 2, true).end;
+  return { body: text.slice(i + 2, end), next: end + 1 };
+}
+
+// Splits shell text into simple commands (their words, with quotes and escapes removed). Comments, heredoc bodies and
+// the text of quoted words are not commands. Command substitutions and unquoted heredoc bodies (which the shell
+// expands) are returned in nested. An inert text is only scanned for nested substitutions. A scan with untilParen
+// starts at `from` and ends at the `)` closing a `$(`, reading heredoc bodies on the way as the shell does.
+function scan(
+  text: string,
+  inert: boolean,
+  from = 0,
+  untilParen = false,
+): { commands: string[][]; nested: Nested[]; end: number } {
+  const commands: string[][] = [];
+  const nested: Nested[] = [];
+  let words: string[] = [];
+  let word: string | null = null;
+  let quoted = false;
+  let depth = 0;
+  // Open `case` statements: their `)` ends a pattern, not the substitution.
+  let caseDepth = 0;
+  let pending: Heredoc[] = [];
+  let i = from;
+  const append = (value: string) => { word = (word ?? "") + value; };
+  const endWord = () => {
+    if (word !== null && !(words.length === 0 && !quoted && RESERVED.has(word))) {
+      // `function name {` opens a compound command: the brace starts a new command, not an argument.
+      if (word === "{" && !quoted && words.length === 2 && words[0] === "function") words = [];
+      else {
+        if (words.length === 0 && !quoted && word === "case") caseDepth++;
+        if (words.length === 0 && !quoted && word === "esac") caseDepth = Math.max(0, caseDepth - 1);
+        words.push(word);
+      }
+    }
+    word = null;
+    quoted = false;
+  };
+  const endCommand = () => {
+    endWord();
+    if (words.length > 0 && !inert) commands.push(words);
+    words = [];
+  };
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "\\") {
+      // A line continuation is removed before the shell reads words, so it does not quote the word.
+      if (text[i + 1] !== "\n") { quoted = true; append(text[i + 1] ?? ""); }
+      i += 2;
+    } else if (text.startsWith("$'", i)) {
+      // ANSI-C quoting: a backslash escapes the next character, so `\'` does not close the quote.
+      let j = i + 2;
+      while (j < text.length && text[j] !== "'") j += text[j] === "\\" ? 2 : 1;
+      quoted = true;
+      append(text.slice(i + 2, j).replace(/\\(.)/g, "$1"));
+      i = j + 1;
+    } else if (c === "'") {
+      const end = text.indexOf("'", i + 1);
+      const stop = end < 0 ? text.length : end;
+      quoted = true;
+      append(text.slice(i + 1, stop));
+      i = stop + 1;
+    } else if (c === '"') {
+      quoted = true;
+      append("");
+      i++;
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === "\\") { append(text[i + 1] ?? ""); i += 2; }
+        else if (text[i] === "`" || text.startsWith("$(", i)) {
+          const sub = substitution(text, i);
+          nested.push({ text: sub.body, inert: false });
+          append("$()");
+          i = sub.next;
+        } else { append(text[i]); i++; }
+      }
+      i++;
+    } else if (c === "`" || text.startsWith("$(", i)) {
+      const sub = substitution(text, i);
+      nested.push({ text: sub.body, inert: false });
+      append("$()");
+      i = sub.next;
+    } else if (c === " " || c === "\t") {
+      endWord();
+      i++;
+    } else if (c === "\n") {
+      endCommand();
+      i++;
+      for (const heredoc of pending) {
+        const body = heredocBody(text, i, heredoc);
+        if (!heredoc.quoted) nested.push({ text: body.text, inert: true });
+        i = body.next;
+      }
+      pending = [];
+    } else if (c === ")" && untilParen && depth === 0 && caseDepth === 0) {
+      endCommand();
+      return { commands, nested, end: i };
+    } else if (c === ";" || c === "&" || c === "|" || c === "(" || c === ")") {
+      if (c === "(") depth++;
+      if (c === ")" && depth > 0) depth--;
+      endCommand();
+      i++;
+    } else if (c === "#" && word === null) {
+      const eol = text.indexOf("\n", i);
+      i = eol < 0 ? text.length : eol;
+    } else if (text.startsWith("<<", i) && text[i + 2] !== "<") {
+      HEREDOC.lastIndex = i;
+      const match = HEREDOC.exec(text);
+      endWord();
+      if (match) {
+        pending.push({ delimiter: heredocWord(match[2]), strip: match[1] === "-", quoted: /["'\\]/.test(match[2]) });
+        i += match[0].length;
+      } else {
+        i += 2;
+      }
+    } else {
+      append(c);
+      i++;
+    }
+  }
+  endCommand();
+  return { commands, nested, end: text.length };
+}
+
+// The delimiter word as the shell reads it: quotes removed, and escapes removed as bash does in each quoting context.
+function heredocWord(raw: string): string {
+  let out = "";
+  for (let k = 0; k < raw.length; k++) {
+    const c = raw[k];
+    if (c === "'") {
+      const end = raw.indexOf("'", k + 1);
+      out += raw.slice(k + 1, end);
+      k = end;
+    } else if (c === '"') {
+      for (k++; raw[k] !== '"'; k++) {
+        if (raw[k] === "\\" && "$`\"\\".includes(raw[k + 1])) k++;
+        out += raw[k];
+      }
+    } else if (c === "\\") {
+      k++;
+      out += raw[k];
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+// The body of a heredoc whose operator ends on the line before start, and the index after its delimiter line.
+function heredocBody(text: string, start: number, heredoc: Heredoc): { text: string; next: number } {
+  let j = start;
+  while (j < text.length) {
+    const eol = text.indexOf("\n", j);
+    const end = eol < 0 ? text.length : eol;
+    const line = text.slice(j, end);
+    if ((heredoc.strip ? line.replace(/^\t+/, "") : line) === heredoc.delimiter) {
+      return { text: text.slice(start, j), next: eol < 0 ? text.length : eol + 1 };
+    }
+    j = end + 1;
+  }
+  return { text: text.slice(start), next: text.length };
+}
+
+function base(word: string): string {
+  return word.slice(word.lastIndexOf("/") + 1);
+}
+
+function isGitWorktreeAdd(args: string[]): boolean {
+  let k = 0;
+  while (k < args.length && args[k].startsWith("-")) k += GIT_OPTIONS_WITH_VALUE.has(args[k]) ? 2 : 1;
+  if (args[k] !== "worktree") return false;
+  let j = k + 1;
+  while (j < args.length && args[j].startsWith("-")) j++;
+  return args[j] === "add";
+}
+
+// Whether one simple command runs `git worktree add`, directly, through a wrapper or through a shell's -c or eval.
+function runsWorktreeAdd(words: string[]): boolean {
+  let k = 0;
+  for (;;) {
+    while (k < words.length && ASSIGNMENT.test(words[k])) k++;
+    if (k >= words.length || !WRAPPERS.has(base(words[k]))) break;
+    const wrapper = base(words[k]);
+    k++;
+    const operands: Set<string> = OPERAND_OPTIONS[wrapper] ?? new Set();
+    while (k < words.length) {
+      const word = words[k];
+      if (wrapper === "env" && ASSIGNMENT.test(word)) { k++; continue; }
+      if (word === "--") { k++; break; }
+      if (!word.startsWith("-")) break;
+      // `command -v` and `command -V` only look a name up; nothing runs.
+      if (wrapper === "command" && /^-[A-Za-z]*[vV]/.test(word)) return false;
+      // `env -S` (also grouped as `-iS`, or `--split-string=`) runs its string as a command line.
+      const split = wrapper === "env" ? /^-[iv0]*S(.*)$/.exec(word) ?? /^--split-string(?:=(.*))?$/.exec(word) : null;
+      if (split) return worktreeAddIn(split[1] || (words[k + 1] ?? ""));
+      k++;
+      if (operands.has(word)) k++;
+    }
+  }
+  if (k >= words.length) return false;
+  const name = base(words[k]);
+  const args = words.slice(k + 1);
+  if (name === "git") return isGitWorktreeAdd(args);
+  if (name === "eval") return worktreeAddIn(args.join(" "));
+  if (SHELLS.has(name)) {
+    const flag = args.findIndex((arg) => /^-[A-Za-z]*c[A-Za-z]*$/.test(arg));
+    return flag >= 0 && worktreeAddIn(args[flag + 1] ?? "");
+  }
+  return false;
+}
+
+function worktreeAddIn(text: string, inert = false): boolean {
+  const { commands, nested } = scan(text, inert);
+  if (commands.some(runsWorktreeAdd)) return true;
+  return nested.some((part) => worktreeAddIn(part.text, part.inert));
+}
+
+export default function (pi: ExtensionAPI) {
+  pi.on("tool_call", (event) => {
+    if (event.toolName !== "bash") return undefined;
+    const command = (event.input as { command?: unknown }).command;
+    if (typeof command !== "string" || !worktreeAddIn(command)) return undefined;
+    return { block: true, reason: REASON };
+  });
+}
+'''
 
 HANDOFF_TEMPLATE = r'''%(marker)s
 import { spawn } from "node:child_process";
@@ -1335,6 +1600,10 @@ def render_handoff(root, table_roots=None):
     }
 
 
+def render_worktree_guard():
+    return WORKTREE_GUARD_TEMPLATE % {'marker': WORKTREE_GUARD_MARKER}
+
+
 def _change(pi_home, name, marker, text):
     """Return the (path, before, after) change for one managed file, or None when it is already up to date."""
     path = pi_home / 'extensions' / name
@@ -1369,6 +1638,7 @@ def prepare(pi_home, root=ROOT, table_roots=None):
         _change(pi_home, NAME, MARKER, render(root)),
         _change(pi_home, HANDOFF_NAME, HANDOFF_MARKER, render_handoff(root, table_roots)),
         _change(pi_home, RELOAD_NAME, RELOAD_MARKER, render_reload(pi_home)),
+        _change(pi_home, WORKTREE_GUARD_NAME, WORKTREE_GUARD_MARKER, render_worktree_guard()),
     ]
     return [change for change in changes if change]
 
