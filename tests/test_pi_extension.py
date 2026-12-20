@@ -215,6 +215,14 @@ BLOCKED_WORKTREE_COMMANDS = [
     'env -C /tmp git worktree add x',
     'env --chdir=/tmp git worktree add x',
     'exec -a name git worktree add x',
+    'if true; then\
+ git worktree add x; fi',
+    'true &&\
+if git worktree add x; then :; fi',
+    'env -P /usr/bin git worktree add x',
+    'env -a foo git worktree add x',
+    'env -iS "git worktree add x"',
+    'env -S "sh -c \'git worktree add x\'"',
     "echo $'it\\'s'; git worktree add x",
 ]
 

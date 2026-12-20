@@ -172,7 +172,7 @@ const HEREDOC = /<<(-?)[ \t]*(["']?)([^\s"'<>;&|()]+)\2/y;
 const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "builtin"]);
 // Options that take a separate operand, so the next word is not the wrapped command.
 const OPERAND_OPTIONS: Record<string, Set<string>> = {
-  env: new Set(["-u", "--unset", "-C", "--chdir"]),
+  env: new Set(["-u", "--unset", "-C", "--chdir", "-P", "-a", "--argv0"]),
   exec: new Set(["-a"]),
   time: new Set(["-f", "--format", "-o", "--output"]),
 };
@@ -228,8 +228,8 @@ function scan(
   while (i < text.length) {
     const c = text[i];
     if (c === "\\") {
-      quoted = true;
-      if (text[i + 1] !== "\n") append(text[i + 1] ?? "");
+      // A line continuation is removed before the shell reads words, so it does not quote the word.
+      if (text[i + 1] !== "\n") { quoted = true; append(text[i + 1] ?? ""); }
       i += 2;
     } else if (text.startsWith("$'", i)) {
       // ANSI-C quoting: a backslash escapes the next character, so `\'` does not close the quote.
@@ -334,10 +334,6 @@ function isGitWorktreeAdd(args: string[]): boolean {
 }
 
 // Whether one simple command runs `git worktree add`, directly, through a wrapper or through a shell's -c or eval.
-function splitWords(text: string): string[] {
-  return text.trim().split(/\s+/).filter(Boolean);
-}
-
 function runsWorktreeAdd(words: string[]): boolean {
   let k = 0;
   for (;;) {
@@ -353,8 +349,9 @@ function runsWorktreeAdd(words: string[]): boolean {
       if (!word.startsWith("-")) break;
       // `command -v` and `command -V` only look a name up; nothing runs.
       if (wrapper === "command" && /^-[A-Za-z]*[vV]/.test(word)) return false;
-      if (wrapper === "env" && (word === "-S" || word === "--split-string")) return runsWorktreeAdd(splitWords(words[k + 1] ?? ""));
-      if (wrapper === "env" && /^(-S|--split-string=)/.test(word)) return runsWorktreeAdd(splitWords(word.replace(/^(-S|--split-string=)/, "")));
+      // `env -S` (also grouped as `-iS`, or `--split-string=`) runs its string as a command line.
+      const split = wrapper === "env" ? /^-[A-Za-z]*S(.*)$/.exec(word) ?? /^--split-string(?:=(.*))?$/.exec(word) : null;
+      if (split) return worktreeAddIn(split[1] || (words[k + 1] ?? ""));
       k++;
       if (operands.has(word)) k++;
     }
