@@ -1240,6 +1240,25 @@ for repo in "$git_root"/*/; do
     path_excluded "${worktree_paths[$i]}" && repo_excludes+=("${worktree_branches[$i]}")
   done
 
+  # Linked worktrees outside the managed layouts are reported, never selected: a checkout made by hand or by a raw
+  # `git worktree add` is not one this cleanup owns, so its removal decision stays with the user.
+  candidate_worktrees=()
+  [[ ${#worktree_paths[@]} -eq 0 ]] || candidate_worktrees+=("${worktree_paths[@]}")
+  [[ ${#detached_paths[@]} -eq 0 ]] || candidate_worktrees+=("${detached_paths[@]}")
+  if [[ ${#candidate_worktrees[@]} -gt 0 ]]; then
+    for p in "${candidate_worktrees[@]}"; do
+      [[ -d "$p" ]] || continue
+      cp="$(canonical_path "$p")"
+      [[ "$cp" != "$main_worktree" ]] || continue
+      case "$cp" in
+        "$main_worktree/.worktrees/"*|"$main_worktree/.claude/worktrees/"*|"$main_worktree/.codex/worktrees/"*) continue ;;
+      esac
+      path_excluded "$p" && continue
+      if [[ ${#only_paths[@]} -gt 0 ]]; then contains "$cp" "${only_paths[@]}" || continue; fi
+      echo "repo=$name misplaced-worktree=$cp"
+    done
+  fi
+
   kept_local=()
   for b in "${local_candidates[@]}"; do
     contains "$b" "${repo_excludes[@]}" || kept_local+=("$b")

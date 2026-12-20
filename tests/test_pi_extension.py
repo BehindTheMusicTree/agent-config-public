@@ -40,6 +40,8 @@ for (const step of steps) {
     await emit("tool_call", base, ctx);
     const content = [{ type: "text", text: "output" }];
     out.push(await emit("tool_result", { ...base, content, structuredContent: { k: 1 }, isError: !!step.isError }, ctx) ?? null);
+  } else if (step.event === "tool_call") {
+    out.push(await emit("tool_call", { toolName: step.tool, toolCallId: "c", input: step.input }, ctx) ?? null);
   } else {
     await emit(step.event, {}, ctx);
     out.push(null);
@@ -181,3 +183,77 @@ class PiExtensionTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+BLOCKED_WORKTREE_COMMANDS = [
+    # The incident: cleanup chained with a raw add, which the helper never sees.
+    'cd repo && git worktree remove ../old && git worktree add -b feature/x ../repo-x origin/develop 2>&1 | tail -1',
+    'git worktree add ../x -b feature/x origin/main',
+    'git -C "/path with space/repo" worktree add .worktrees/x',
+    '/usr/bin/git --no-pager worktree add x',
+    'git -c core.x=1 --git-dir=.git worktree -v add x',
+    'git status; git worktree add x',
+    'git status || git worktree add x',
+    'git status\ngit worktree add x',
+    'env FOO=1 git worktree add x',
+    "bash -c 'git worktree add x'",
+    'eval "git worktree add x"',
+    '(git worktree add x)',
+    'echo $(git worktree add x)',
+    'echo "$(git worktree add x)"',
+    'echo `git worktree add x`',
+    'x=$(git worktree add x)',
+    'git worktree add x # note',
+]
+
+ALLOWED_WORKTREE_COMMANDS = [
+    'git worktree list --porcelain',
+    'git worktree remove ../old',
+    'git worktree prune',
+    '"$ROOT/scripts/new-worktree-setup.sh" fix/x origin/main',
+    "echo 'git worktree add ../x'",
+    'echo "git worktree add ../x"',
+    'rg "git worktree add" scripts',
+    'git status # git worktree add x',
+    'gh pr create --body "$(cat <<\'EOF\'\nUse git worktree add ../x\nEOF\n)"',
+    'cat <<EOF\ngit worktree add x\nEOF',
+    "cat <<'EOF'\n$(git worktree add x)\nEOF",
+    'bash -c \'echo "git worktree add x"\'',
+]
+
+
+class WorktreeGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.node = node_command()
+        if not self.node:
+            self.skipTest('node with TypeScript type stripping (22.6+) is not available')
+        temp = tempfile.TemporaryDirectory(prefix='worktree guard ')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.extension = self.root / 'guard.ts'
+        self.extension.write_text(pi_extension.render_worktree_guard())
+        self.harness = self.root / 'harness.mjs'
+        self.harness.write_text(HARNESS)
+
+    def verdicts(self, *commands, tool='bash'):
+        steps = [{'event': 'tool_call', 'tool': tool, 'input': {'command': c} if isinstance(c, str) else c} for c in commands]
+        result = subprocess.run([*self.node, str(self.harness), str(self.extension), json.dumps(steps)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_raw_worktree_add_is_blocked_before_it_runs(self):
+        for command, verdict in zip(BLOCKED_WORKTREE_COMMANDS, self.verdicts(*BLOCKED_WORKTREE_COMMANDS)):
+            with self.subTest(command=command):
+                self.assertTrue(verdict and verdict.get('block'), verdict)
+                self.assertIn('new-worktree-setup.sh', verdict['reason'])
+
+    def test_listing_removal_helper_and_quoted_mentions_are_allowed(self):
+        for command, verdict in zip(ALLOWED_WORKTREE_COMMANDS, self.verdicts(*ALLOWED_WORKTREE_COMMANDS)):
+            with self.subTest(command=command):
+                self.assertIsNone(verdict)
+
+    def test_only_bash_and_string_commands_are_inspected(self):
+        results = self.verdicts({'command': 'git worktree add x'}, tool='read')
+        self.assertEqual(results, [None])
+        self.assertEqual(self.verdicts({'path': 'x'}, {'command': 7}), [None, None])

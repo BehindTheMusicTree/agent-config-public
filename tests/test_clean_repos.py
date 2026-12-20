@@ -246,6 +246,30 @@ class CleanReposTests(unittest.TestCase):
     def remote_has(self, branch):
         return bool(git(self.repo, 'ls-remote', '--heads', 'origin', branch).strip())
 
+    def test_worktree_outside_the_managed_layouts_is_reported_and_kept(self):
+        # A raw `git worktree add` next to the repository is never reaped; the report names it in scan and apply.
+        sibling = self.root / 'repo sibling'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'feature/sibling', str(sibling), 'main')
+        (sibling / 'work.txt').write_text('sibling\n')
+        git(sibling, 'add', '.')
+        git(sibling, 'commit', '-q', '-m', 'work on sibling')
+        managed = self.add_worktree('feature/managed', merged=False)
+        scan = self.run_script('scan', GH_OPEN_BRANCHES='')
+        applied = self.run_script('apply', GH_OPEN_BRANCHES='')
+        for output in (scan, applied):
+            self.assertEqual(output.count(f'misplaced-worktree={sibling}'), 1, output)
+            self.assertNotIn(f'misplaced-worktree={managed}', output)
+        self.assertTrue(sibling.exists())
+        self.assertTrue(self.branch_exists('feature/sibling'))
+
+    def test_misplaced_worktree_is_not_reported_when_only_path_targets_another(self):
+        sibling = self.root / 'repo-other'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'feature/other', str(sibling), 'main')
+        target = self.add_worktree('feature/a', merged=True)
+        output = self.run_script('apply', '--only-path', str(target), GH_OPEN_BRANCHES='')
+        self.assertNotIn('misplaced-worktree=', output)
+        self.assertTrue(sibling.exists())
+
     def run_script(self, mode, *args, **env):
         full_env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', **env}
         result = subprocess.run(
