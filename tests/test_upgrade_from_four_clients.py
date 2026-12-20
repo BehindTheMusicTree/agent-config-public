@@ -69,6 +69,7 @@ class UpgradeFromFourClientsTests(unittest.TestCase):
         self.kiro = self.base / 'kiro'
         self.pi = self.base / 'pi'
         self.home = self.base / 'home'
+        self.old_snapshot = self.base / 'old-snapshot'
         external = patch.dict(sync.external_skills.PROVIDERS['graphify'], {'command': 'missing-graphify-for-tests'})
         external.start()
         self.addCleanup(external.stop)
@@ -79,54 +80,77 @@ class UpgradeFromFourClientsTests(unittest.TestCase):
     def execute(self):
         return sync.synchronize(self.repo, 'v1.0.0', self.releases, homes={'kiro': self.kiro, 'pi': self.pi})
 
+    def guard_retired(self):
+        """Trap the retired CLIs; return the recorded calls and the retired home overrides, which must stay absent."""
+        calls = self.enterContext(retired_client_traps())
+        sentinels = [Path(os.environ[name]) for name in ('CODEX_HOME', 'CLAUDE_CONFIG_DIR')]
+        return calls, sentinels
+
+    def assert_retired_untouched(self, calls, sentinels):
+        self.assertEqual(calls(), [])
+        for path in sentinels:
+            self.assertFalse(path.exists(), path)
+
+    def managed(self):
+        """Everything a sync may write: the Pi and Kiro homes, the retired homes and the legacy snapshot."""
+        return {'managed': tree(self.kiro) | tree(self.pi), 'retired': tree(self.home), 'legacy': tree(self.old_snapshot)}
+
     def legacy_four_client_state(self):
         """Artifacts a v1 synchronization left in the Claude Code and Codex homes."""
-        old_snapshot = self.base / 'old-snapshot/skills/example'
-        old_snapshot.mkdir(parents=True)
-        (old_snapshot / 'SKILL.md').write_text('# old example\n')
+        (self.old_snapshot / 'skills/example').mkdir(parents=True)
+        (self.old_snapshot / 'skills/example/SKILL.md').write_text('# old example\n')
         for client, instructions in (('.claude', 'CLAUDE.md'), ('.codex', 'AGENTS.md')):
             (self.home / client / 'skills').mkdir(parents=True)
-            (self.home / client / 'skills/example').symlink_to(old_snapshot)
+            (self.home / client / 'skills/example').symlink_to(self.old_snapshot / 'skills/example')
             (self.home / client / instructions).write_text('old four-client instructions\n')
         (self.home / '.claude/settings.json').write_text(json.dumps({'hooks': {'Stop': []}}))
         (self.home / '.codex/hooks.json').write_text(json.dumps({'hooks': []}))
-        return tree(self.home)
 
     def test_upgrade_replaces_pi_and_kiro_and_leaves_retired_homes_untouched(self):
-        before = self.legacy_four_client_state()
-        calls = self.enterContext(retired_client_traps())
+        self.legacy_four_client_state()
+        before = self.managed()
+        calls, sentinels = self.guard_retired()
         source = self.execute()
         self.assertEqual((self.kiro / 'skills/example').resolve(), source / 'skills/example')
         self.assertEqual((self.pi / 'skills/example').resolve(), source / 'skills/example')
         self.assertIn(str(source), (self.kiro / 'steering/AGENTS.md').read_text())
         self.assertIn(str(source), (self.pi / 'AGENTS.md').read_text())
-        self.assertEqual(tree(self.home), before)
-        self.assertEqual(calls(), [])
+        after = self.managed()
+        self.assertEqual(after['retired'], before['retired'])
+        self.assertEqual(after['legacy'], before['legacy'])
+        self.assert_retired_untouched(calls, sentinels)
 
     def test_check_after_upgrade_reports_no_drift_and_writes_nothing(self):
         self.legacy_four_client_state()
         source = self.execute()
         sources = {'default': source}
-        managed = tree(self.kiro), tree(self.pi), tree(self.home)
+        calls, sentinels = self.guard_retired()
+        before = self.managed()
         self.assertEqual(sync.kiro_drift(sources, self.kiro), [])
         self.assertEqual(sync.pi_drift(sources, self.pi), [])
-        self.assertEqual((tree(self.kiro), tree(self.pi), tree(self.home)), managed)
+        # The same planning step that prepare-remote-release.py --check runs.
+        _, changes = sync.plan_sources(sources, homes={'kiro': self.kiro, 'pi': self.pi})
+        self.assertEqual(changes, [])
+        self.assertEqual(self.managed(), before)
+        self.assert_retired_untouched(calls, sentinels)
 
     def test_check_rejects_kiro_drift_without_writing(self):
         self.legacy_four_client_state()
         source = self.execute()
         (self.kiro / 'steering/AGENTS.md').write_text('local edit')
-        managed = tree(self.kiro), tree(self.pi), tree(self.home)
+        calls, sentinels = self.guard_retired()
+        before = self.managed()
         with self.assertRaisesRegex(ValueError, 'Locally modified'):
             sync.kiro_drift({'default': source}, self.kiro)
-        self.assertEqual((tree(self.kiro), tree(self.pi), tree(self.home)), managed)
+        self.assertEqual(self.managed(), before)
+        self.assert_retired_untouched(calls, sentinels)
 
     def test_fresh_install_creates_no_retired_home(self):
-        calls = self.enterContext(retired_client_traps())
+        calls, sentinels = self.guard_retired()
         self.execute()
         self.assertFalse((self.home / '.claude').exists())
         self.assertFalse((self.home / '.codex').exists())
-        self.assertEqual(calls(), [])
+        self.assert_retired_untouched(calls, sentinels)
 
 
 if __name__ == '__main__':
