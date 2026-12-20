@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [8.0.1](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.0.0...v8.0.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **worktrees:** block raw worktree add in Pi and flag misplaced ones ([#350](https://github.com/BehindTheMusicTree/agent-config-public/issues/350)) ([ec5c2c1](https://github.com/BehindTheMusicTree/agent-config-public/commit/ec5c2c1b5c04bacf078539ab33a849c1799120d1))
+
 ## [8.0.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v7.0.2...v8.0.0) (2026-12-20)
 
 
