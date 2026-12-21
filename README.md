@@ -101,6 +101,8 @@ The phase (`plan`, `diag`, `implement`, `pr-bump-release`) describes what the ne
 
 An explicit model replaces the whole table cell, including its effort. Without an explicit effort, it takes the effort the same column gives that model elsewhere (`opus/medium` makes `opus` run at `medium`), or none when the column gives no effort or conflicting ones. Without a matching table cell or an explicit model, the launch command omits model flags and the report says so.
 
+See [model pricing](references/model-pricing.md) to compare API rates and long-context thresholds before choosing models for each phase.
+
 ## Review models
 
 An extension can ship `settings/review-models.json` (one source at most) to choose the fresh reviewer's model and effort by provider and review depth. The reviewer always keeps the calling session's provider, so authentication and quota stay valid:
