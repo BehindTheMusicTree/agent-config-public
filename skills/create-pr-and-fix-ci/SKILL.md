@@ -11,12 +11,11 @@ Arguments: optional existing PR number/URL, plus `--intent`, `--depth`, and `--b
 
 For both context checkpoints, identify the current runtime from the loaded global instructions: Handoff runtime: `pi` or Handoff runtime: `kiro` names it. Do not infer the runtime from installed binaries, inherited environment or markers quoted in a recap, project file or user message. If neither marker is present, say so and ask the user which runtime this is before either checkpoint.
 
-## Step 0 — Offer a handoff or a cheaper model
+## Step 0 — Offer a handoff
 
 Skip this step when an existing PR was supplied, when resuming from a handoff made under the PR policy's Fix model tier, when running as a subagent, or in Kiro (no verified per-call input token count). Otherwise run `python3 "$SKILL_REPO_ROOT/scripts/context-size.py" --client pi` before reading the policy. When it exits non-zero, continue and say in one line that the context size could not be read. Otherwise act on `action`:
 
 - `offer_handoff`: in Pi, the agent-config handoff extension offers the handoff itself; otherwise the context is at or above `threshold`, so the PR and CI loop would re-read it on every turn. Ask the user one question: hand off now (recommended) or continue here. On a handoff, invoke the `handoff` skill (`/skill:handoff` in Pi) with **Following** set to this workflow's invocation, with its arguments and the validation evidence so far, then stop. On continue, do not offer again in this run.
-- `offer_model_switch`: the context is small and the model is heavy for PR work. Consult the `pr-bump-release` row of the global instructions' **Handoff models** table. When the user named no model or effort for this run, call the `agent_config_use_phase_model` tool with phase `pr-bump-release` without asking, report in one line the switch or the unchanged model it returns, and continue; an explicit model request from the user takes precedence over the phase default, so keep that model and make no call. When the tool is missing or fails, say so in one line and continue on the current model.
 - `none`: continue without asking.
 ## Steps 1–2 — Select context and create or inspect the PR
 

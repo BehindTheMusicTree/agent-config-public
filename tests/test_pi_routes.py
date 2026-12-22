@@ -10,10 +10,16 @@ pi_routes = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pi_routes)
 
 VALID = {'routes': {
-    'plan': ['openai-codex/gpt-6.3-astra:medium', 'anthropic/claude-opus-5-5:medium'],
+    'plan': ['openai-codex/gpt-6.3-astra:medium', 'anthropic/claude-opus-5-6:medium'],
     'implement': ['anthropic/claude-haiku-5-5:high', 'openai-codex/gpt-6.2-sol:medium'],
     'pr-bump-release': ['anthropic/claude-haiku-5-5:medium', 'openai-codex/gpt-6.1-terra:medium'],
 }}
+
+
+BOOST = {
+    'boostRoutes': {'anthropic': {'implement': ['anthropic/claude-sonnet-5-6:medium', 'openai-codex/gpt-6.2-sol:medium']}},
+    'activeBoost': {'provider': 'anthropic', 'until': '2027-01-03T16:00:00-08:00'},
+}
 
 
 class PiRoutesTests(unittest.TestCase):
@@ -45,6 +51,47 @@ class PiRoutesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Exactly one source'):
             pi_routes.load([first, second])
 
+    def test_boost_keys_leave_the_normal_routes_unchanged(self):
+        root = self.source('a', json.dumps({**VALID, **BOOST}))
+        self.assertEqual(pi_routes.load([root]), pi_routes.load([self.source('b', json.dumps(VALID))]))
+
+    def test_active_boost_is_parsed_with_its_end_in_epoch_milliseconds(self):
+        boost = pi_routes.load_boost([self.source('a', json.dumps({**VALID, **BOOST}))])
+        self.assertEqual((boost['provider'], boost['until']), ('anthropic', 1799020800000))
+        self.assertEqual(boost['routes']['implement'][0],
+                         {'provider': 'anthropic', 'id': 'claude-sonnet-5-6', 'effort': 'medium'})
+
+    def test_no_active_boost_means_none(self):
+        profiles_only = {**VALID, 'boostRoutes': BOOST['boostRoutes']}
+        self.assertIsNone(pi_routes.load_boost([self.base / 'empty']))
+        self.assertIsNone(pi_routes.load_boost([self.source('a', json.dumps(VALID))]))
+        self.assertIsNone(pi_routes.load_boost([self.source('b', json.dumps(profiles_only))]))
+
+    def test_expired_boost_stays_valid(self):
+        data = {**VALID, **BOOST, 'activeBoost': {'provider': 'anthropic', 'until': '2000-01-01T00:00:00+00:00'}}
+        self.assertEqual(pi_routes.load_boost([self.source('a', json.dumps(data))])['until'], 946684800000)
+
+    def test_invalid_boosts_fail_fast(self):
+        cell = BOOST['boostRoutes']['anthropic']['implement']
+        profiles = lambda value: {**VALID, 'boostRoutes': value}
+        active = lambda **value: {**VALID, **BOOST, 'activeBoost': value}
+        bad = {
+            'unknown boost provider': (profiles({'mistral': {'implement': cell}}), 'unknown provider'),
+            'empty profile': (profiles({'anthropic': {}}), 'must map phases'),
+            'empty profiles': (profiles({}), 'boostRoutes'),
+            'unrouted phase': (profiles({'anthropic': {'diag': cell}}), 'not routed'),
+            'preferred on another provider': (profiles({'openai-codex': {'implement': cell}}), 'must prefer'),
+            'missing profile': (active(provider='openai-codex', until='2027-01-01T00:00:00+00:00'), 'no boostRoutes'),
+            'active without profiles': ({**VALID, 'activeBoost': BOOST['activeBoost']}, 'no boostRoutes'),
+            'no offset': (active(provider='anthropic', until='2027-01-03T16:00:00'), 'offset'),
+            'unreadable date': (active(provider='anthropic', until='soon'), 'offset'),
+            'non-string date': (active(provider='anthropic', until=1), 'offset'),
+            'extra key': (active(provider='anthropic', until='2027-01-01T00:00:00+00:00', note='x'), 'activeBoost'),
+        }
+        for name, (data, message) in bad.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, message):
+                pi_routes.load([self.source(name.replace(' ', '-'), json.dumps(data))])
+
     def test_invalid_files_fail_fast(self):
         bad = {
             'unknown phase': {'routes': {'ship': VALID['routes']['plan']}},
@@ -52,8 +99,8 @@ class PiRoutesTests(unittest.TestCase):
             'same provider fallback': {'routes': {'plan': [
                 'openai-codex/gpt-6.3-astra:medium', 'openai-codex/gpt-6.2-sol:medium']}},
             'codex effort max rejected': {'routes': {'plan': [
-                'openai-codex/gpt-6.3-astra:max', 'anthropic/claude-opus-5-5:medium']}},
-            'unknown provider': {'routes': {'plan': ['mistral/m1:low', 'anthropic/claude-opus-5-5:low']}},
+                'openai-codex/gpt-6.3-astra:max', 'anthropic/claude-opus-5-6:medium']}},
+            'unknown provider': {'routes': {'plan': ['mistral/m1:low', 'anthropic/claude-opus-5-6:low']}},
             'extra key': {'routes': VALID['routes'], 'note': 'x'},
         }
         for name, data in bad.items():

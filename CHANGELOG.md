@@ -4,6 +4,76 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [8.4.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.3.3...v8.4.0) (2026-12-22)
+
+
+### Features
+
+* **installer:** publish a stable runtime link to the active release pair ([#388](https://github.com/BehindTheMusicTree/agent-config-public/issues/388)) ([a99da91](https://github.com/BehindTheMusicTree/agent-config-public/commit/a99da9170ec9e4492c0f1e1ef2075fb0987d0c25))
+
+## [8.3.3](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.3.2...v8.3.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* **pi:** offer routed execution phases a handoff only when idle ([#385](https://github.com/BehindTheMusicTree/agent-config-public/issues/385)) ([f12ae7a](https://github.com/BehindTheMusicTree/agent-config-public/commit/f12ae7a67fd14277608dd7f8e292ad190e1c1e59))
+
+## [8.3.2](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.3.1...v8.3.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **pi:** show a 20s countdown on the mid-run handoff offer ([#382](https://github.com/BehindTheMusicTree/agent-config-public/issues/382)) ([65b7561](https://github.com/BehindTheMusicTree/agent-config-public/commit/65b75612dd07cf60cfae20fce69cfefce78c36f2))
+
+## [8.3.1](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.3.0...v8.3.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **instructions:** keep light plans to 3 to 6 lines ([#379](https://github.com/BehindTheMusicTree/agent-config-public/issues/379)) ([90cb204](https://github.com/BehindTheMusicTree/agent-config-public/commit/90cb204a56045d431e8cff69c71415bb6445bf74))
+
+## [8.3.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.2.0...v8.3.0) (2026-12-22)
+
+
+### Features
+
+* **pi:** support time-limited provider boosts in quota routes ([#376](https://github.com/BehindTheMusicTree/agent-config-public/issues/376)) ([fd8c609](https://github.com/BehindTheMusicTree/agent-config-public/commit/fd8c609b310255818db3f61914957e3c1b65ed6d))
+
+## [8.2.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.1.0...v8.2.0) (2026-12-22)
+
+
+### Features
+
+* **instructions:** scale plans by light, normal and complex levels ([#371](https://github.com/BehindTheMusicTree/agent-config-public/issues/371)) ([6abcbb0](https://github.com/BehindTheMusicTree/agent-config-public/commit/6abcbb026d329a4fe6351801def89b44ffa53573))
+
+## [8.1.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.0.3...v8.1.0) (2026-12-22)
+
+
+### Features
+
+* **pr:** run PR skills on the pr-bump-release phase from any model ([#368](https://github.com/BehindTheMusicTree/agent-config-public/issues/368)) ([c9d6793](https://github.com/BehindTheMusicTree/agent-config-public/commit/c9d67931da38f1016133cf9258fde49a3e760a2a))
+
+## [8.0.3](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.0.2...v8.0.3) (2026-12-20)
+
+
+### Bug Fixes
+
+* **worktrees:** close env and ANSI-C worktree guard bypasses ([#363](https://github.com/BehindTheMusicTree/agent-config-public/issues/363)) ([268739f](https://github.com/BehindTheMusicTree/agent-config-public/commit/268739f4bb0c5088eaec185039b61355b4d9a68a))
+
+## [8.0.2](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.0.1...v8.0.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **worktrees:** close guard bypasses for env -S, grouped env options, ANSI-C and double-quote continuations ([#358](https://github.com/BehindTheMusicTree/agent-config-public/issues/358)) ([0478211](https://github.com/BehindTheMusicTree/agent-config-public/commit/047821125b96e207b283958259039289096bd90a))
+
+## [8.0.1](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.0.0...v8.0.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **worktrees:** block raw worktree add in Pi and flag misplaced ones ([#350](https://github.com/BehindTheMusicTree/agent-config-public/issues/350)) ([ec5c2c1](https://github.com/BehindTheMusicTree/agent-config-public/commit/ec5c2c1b5c04bacf078539ab33a849c1799120d1))
+
 ## [8.0.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v7.0.2...v8.0.0) (2026-12-20)
 
 

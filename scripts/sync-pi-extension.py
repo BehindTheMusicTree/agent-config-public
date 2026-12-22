@@ -18,6 +18,11 @@ the full context. On acceptance the handoff skill writes the recap, and the exte
 the recap's resume directory, with the model and effort the recap names. It also registers a tool that switches the
 session to the model the global Handoff models table gives a phase; that table comes from whichever source ships it.
 
+agent-config-worktree-guard.ts blocks a bash call that runs `git worktree add`, directly, through a wrapper, a shell's -c
+or a command substitution, before it runs. Task worktrees come from scripts/new-worktree-setup.sh, which places them under
+<main>/.worktrees and sets them up; the block names that command. It matches the command text only, so a script or an
+expanded variable that runs git is not seen.
+
 agent-config-sync-reload.ts reloads its session after a sync that changed Pi's files. The sync writes a new token
 to RELOAD_TOKEN in the Pi home; an idle session reloads when it changes, and a busy one once its run settles.
 """
@@ -37,6 +42,8 @@ NOTICE = 'scripts/graphify-notice.txt'
 NAME = 'agent-config-graphify-fresh.ts'
 MARKER = '// Managed by agent-config: graphify freshness. Do not edit.'
 HANDOFF_NAME = 'agent-config-handoff.ts'
+WORKTREE_GUARD_NAME = 'agent-config-worktree-guard.ts'
+WORKTREE_GUARD_MARKER = '// Managed by agent-config: worktree creation guard. Do not edit.'
 HANDOFF_MARKER = '// Managed by agent-config: automatic handoff. Do not edit.'
 RELOAD_NAME = 'agent-config-sync-reload.ts'
 RELOAD_MARKER = '// Managed by agent-config: sync reload. Do not edit.'
@@ -153,6 +160,383 @@ export default function (pi: ExtensionAPI) {
 '''
 
 
+WORKTREE_GUARD_TEMPLATE = r'''%(marker)s
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+// Task worktrees come from scripts/new-worktree-setup.sh, which places them under <main>/.worktrees and sets them up.
+// A raw `git worktree add` skips that and is refused before it runs; the reason names the supported path.
+const REASON = "Blocked: create task worktrees with the new-worktree skill (scripts/new-worktree-setup.sh <branch> [<base>]), not git worktree add.";
+
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const HEREDOC = /<<(-?)[ \t]*((?:\$?"(?:\\[^\n]|[^"\\\n])*"|\$'(?:\\[^\n]|[^'\\\n])*'|'[^'\n]*'|\\[^\n]|[^\s"'\\<>;&|()])+)/y;
+const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "builtin"]);
+// Short options (letters, possibly grouped as in `-iu FOO`) and long options that take an operand, so the operand is
+// not the wrapped command. A short operand is the rest of its group, or the next word when the letter ends the group.
+const SHORT_OPERANDS: Record<string, string> = { env: "uCPa", exec: "a", time: "fo" };
+// Long options as GNU getopt_long matches them: a unique prefix of one of these names is that option.
+const LONG_NAMES: Record<string, string[]> = {
+  env: ["--ignore-environment", "--null", "--unset", "--chdir", "--debug", "--default-signal", "--ignore-signal", "--block-signal", "--list-signal-handling", "--split-string", "--argv0", "--help", "--version"],
+  time: ["--append", "--format", "--output", "--portability", "--verbose", "--quiet", "--help", "--version"],
+};
+const LONG_OPERANDS: Record<string, Set<string>> = {
+  env: new Set(["--unset", "--chdir", "--argv0"]),
+  time: new Set(["--format", "--output"]),
+};
+const ANSI_C_ESCAPES: Record<string, string> = {
+  a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v",
+};
+// Words that start a compound command when they are unquoted and first in a command.
+const RESERVED = new Set(["if", "then", "elif", "else", "while", "until", "do", "{", "!"]);
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+// Git global options that take their value as the next word (the `--opt=value` forms take none).
+const GIT_OPTIONS_WITH_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source"]);
+
+interface Heredoc { delimiter: string; strip: boolean; quoted: boolean }
+interface Nested { text: string; inert: boolean }
+
+// The value of the body of an ANSI-C quoted word (`$'...'`), escapes decoded as bash does.
+function ansiC(body: string): string {
+  // Bash ends the word at the first NUL, so a NUL escape truncates it.
+  return body.replace(/\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c.|[\s\S])/g, (_, esc: string) => {
+    if (/^[xuU]/.test(esc) && esc.length > 1) return String.fromCodePoint(parseInt(esc.slice(1), 16));
+    if (/^[0-7]/.test(esc)) return String.fromCharCode(parseInt(esc, 8));
+    if (esc[0] === "c" && esc.length > 1) return String.fromCharCode(esc.charCodeAt(1) & 31);
+    // An unknown escape keeps its backslash, as bash does.
+    return esc in ANSI_C_ESCAPES ? ANSI_C_ESCAPES[esc] : esc.length === 1 && "\\'\"?".includes(esc) ? esc : "\\" + esc;
+  }).split("\x00")[0];
+}
+
+// The words of a `env -S` string, split as GNU env does: unquoted whitespace and `\_` separate words, `\c` ends the
+// string, quotes group, and the escapes of a quoted or unquoted word are decoded. Expansions are not performed.
+function splitEnvString(text: string): string[] {
+  const words: string[] = [];
+  let word: string | null = null;
+  const add = (value: string) => { word = (word ?? "") + value; };
+  const end = () => { if (word !== null) words.push(word); word = null; };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "'") {
+      // Inside single quotes only \' and \\ are escapes.
+      add("");
+      for (i++; i < text.length && text[i] !== "'"; i++) {
+        if (text[i] === "\\" && (text[i + 1] === "'" || text[i + 1] === "\\")) { add(text[i + 1]); i++; }
+        else add(text[i]);
+      }
+    } else if (c === '"') {
+      add("");
+      for (i++; i < text.length && text[i] !== '"'; i++) {
+        if (text[i] !== "\\") { add(text[i]); continue; }
+        const next = text[i + 1] ?? "";
+        if (next === "_") add(" ");
+        else if (next && "$`\"\\".includes(next)) add(next);
+        else if (next && "tnrfv".includes(next)) add(ANSI_C_ESCAPES[next]);
+        else add("\\" + next);
+        i++;
+      }
+    } else if (c === "\\") {
+      const next = text[i + 1] ?? "";
+      i++;
+      if (next === "c") { end(); return words; }
+      if (next === "_") end();
+      else add(next && "tnrfv".includes(next) ? ANSI_C_ESCAPES[next] : next);
+    } else if (c === " " || c === "\t" || c === "\n") {
+      end();
+    } else if (c === "#" && word === null) {
+      // An unquoted # that starts a word comments out the rest of the string; the words after it still run.
+      break;
+    } else {
+      add(c);
+    }
+  }
+  end();
+  return words;
+}
+
+// The index of the quote closing an ANSI-C quoted word whose body starts at i: `\'` does not close it.
+function ansiCEnd(text: string, i: number): number {
+  while (i < text.length && text[i] !== "'") i += text[i] === "\\" ? 2 : 1;
+  return i;
+}
+
+// Returns where a command substitution (`$(...)` or backticks) starting at i ends, and its body.
+function substitution(text: string, i: number): { body: string; next: number } {
+  if (text[i] === "`") {
+    let j = i + 1;
+    while (j < text.length && text[j] !== "`") j += text[j] === "\\" ? 2 : 1;
+    return { body: text.slice(i + 1, j), next: j + 1 };
+  }
+  const end = scan(text, false, i + 2, true).end;
+  return { body: text.slice(i + 2, end), next: end + 1 };
+}
+
+// Splits shell text into simple commands (their words, with quotes and escapes removed). Comments, heredoc bodies and
+// the text of quoted words are not commands. Command substitutions and unquoted heredoc bodies (which the shell
+// expands) are returned in nested. An inert text is only scanned for nested substitutions. A scan with untilParen
+// starts at `from` and ends at the `)` closing a `$(`, reading heredoc bodies on the way as the shell does.
+function scan(
+  text: string,
+  inert: boolean,
+  from = 0,
+  untilParen = false,
+): { commands: string[][]; nested: Nested[]; end: number } {
+  const commands: string[][] = [];
+  const nested: Nested[] = [];
+  let words: string[] = [];
+  let word: string | null = null;
+  let quoted = false;
+  let depth = 0;
+  // Open `case` statements: their `)` ends a pattern, not the substitution.
+  let caseDepth = 0;
+  let pending: Heredoc[] = [];
+  let i = from;
+  const append = (value: string) => { word = (word ?? "") + value; };
+  const endWord = () => {
+    if (word !== null && !(words.length === 0 && !quoted && RESERVED.has(word))) {
+      // `function name {` opens a compound command: the brace starts a new command, not an argument.
+      if (word === "{" && !quoted && words.length === 2 && words[0] === "function") words = [];
+      else {
+        if (words.length === 0 && !quoted && word === "case") caseDepth++;
+        if (words.length === 0 && !quoted && word === "esac") caseDepth = Math.max(0, caseDepth - 1);
+        words.push(word);
+      }
+    }
+    word = null;
+    quoted = false;
+  };
+  const endCommand = () => {
+    endWord();
+    if (words.length > 0 && !inert) commands.push(words);
+    words = [];
+  };
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "\\") {
+      // A line continuation is removed before the shell reads words, so it does not quote the word.
+      if (text[i + 1] !== "\n") { quoted = true; append(text[i + 1] ?? ""); }
+      i += 2;
+    } else if (text.startsWith("$'", i)) {
+      const j = ansiCEnd(text, i + 2);
+      quoted = true;
+      append(ansiC(text.slice(i + 2, j)));
+      i = j + 1;
+    } else if (text.startsWith('$"', i)) {
+      // A locale-translated string reads as its double-quoted text.
+      i++;
+    } else if (c === "'") {
+      const end = text.indexOf("'", i + 1);
+      const stop = end < 0 ? text.length : end;
+      quoted = true;
+      append(text.slice(i + 1, stop));
+      i = stop + 1;
+    } else if (c === '"') {
+      quoted = true;
+      append("");
+      i++;
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === "\\") {
+          // Within double quotes, a backslash escapes only $ ` " \ and a newline (a line continuation); before any
+          // other character it stays.
+          const next = text[i + 1] ?? "";
+          if (next !== "\n") append("$`\"\\".includes(next) && next ? next : "\\" + next);
+          i += 2;
+        } else if (text[i] === "`" || text.startsWith("$(", i)) {
+          const sub = substitution(text, i);
+          nested.push({ text: sub.body, inert: false });
+          append("$()");
+          i = sub.next;
+        } else { append(text[i]); i++; }
+      }
+      i++;
+    } else if (c === "`" || text.startsWith("$(", i)) {
+      const sub = substitution(text, i);
+      nested.push({ text: sub.body, inert: false });
+      append("$()");
+      i = sub.next;
+    } else if (c === " " || c === "\t") {
+      endWord();
+      i++;
+    } else if (c === "\n") {
+      endCommand();
+      i++;
+      for (const heredoc of pending) {
+        const body = heredocBody(text, i, heredoc);
+        if (!heredoc.quoted) nested.push({ text: body.text, inert: true });
+        i = body.next;
+      }
+      pending = [];
+    } else if (c === ")" && untilParen && depth === 0 && caseDepth === 0) {
+      endCommand();
+      return { commands, nested, end: i };
+    } else if (c === ";" || c === "&" || c === "|" || c === "(" || c === ")") {
+      if (c === "(") depth++;
+      if (c === ")" && depth > 0) depth--;
+      endCommand();
+      i++;
+    } else if (c === "#" && word === null) {
+      const eol = text.indexOf("\n", i);
+      i = eol < 0 ? text.length : eol;
+    } else if (text.startsWith("<<", i) && text[i + 2] !== "<") {
+      HEREDOC.lastIndex = i;
+      const match = HEREDOC.exec(text);
+      endWord();
+      if (match) {
+        pending.push({ delimiter: heredocWord(match[2]), strip: match[1] === "-", quoted: /["'\\]/.test(match[2]) });
+        i += match[0].length;
+      } else {
+        i += 2;
+      }
+    } else {
+      append(c);
+      i++;
+    }
+  }
+  endCommand();
+  return { commands, nested, end: text.length };
+}
+
+// The delimiter word as the shell reads it: quotes removed, and escapes removed as bash does in each quoting context.
+function heredocWord(raw: string): string {
+  let out = "";
+  for (let k = 0; k < raw.length; k++) {
+    const c = raw[k];
+    if (c === "$" && raw[k + 1] === "'") {
+      const end = ansiCEnd(raw, k + 2);
+      out += ansiC(raw.slice(k + 2, end));
+      k = end;
+    } else if (c === "$" && raw[k + 1] === '"') {
+      // A locale-translated string (`$"..."`) delimits as its double-quoted text.
+      continue;
+    } else if (c === "'") {
+      const end = raw.indexOf("'", k + 1);
+      out += raw.slice(k + 1, end);
+      k = end;
+    } else if (c === '"') {
+      for (k++; raw[k] !== '"'; k++) {
+        if (raw[k] === "\\" && "$`\"\\".includes(raw[k + 1])) k++;
+        out += raw[k];
+      }
+    } else if (c === "\\") {
+      k++;
+      out += raw[k];
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+// The body of a heredoc whose operator ends on the line before start, and the index after its delimiter line.
+function heredocBody(text: string, start: number, heredoc: Heredoc): { text: string; next: number } {
+  let j = start;
+  while (j < text.length) {
+    const eol = text.indexOf("\n", j);
+    const end = eol < 0 ? text.length : eol;
+    const line = text.slice(j, end);
+    if ((heredoc.strip ? line.replace(/^\t+/, "") : line) === heredoc.delimiter) {
+      return { text: text.slice(start, j), next: eol < 0 ? text.length : eol + 1 };
+    }
+    j = end + 1;
+  }
+  return { text: text.slice(start), next: text.length };
+}
+
+function base(word: string): string {
+  return word.slice(word.lastIndexOf("/") + 1);
+}
+
+function isGitWorktreeAdd(args: string[]): boolean {
+  let k = 0;
+  while (k < args.length && args[k].startsWith("-")) k += GIT_OPTIONS_WITH_VALUE.has(args[k]) ? 2 : 1;
+  if (args[k] !== "worktree") return false;
+  let j = k + 1;
+  while (j < args.length && args[j].startsWith("-")) j++;
+  return args[j] === "add";
+}
+
+// The long option a word names: an exact name or its only prefix; an ambiguous word is GNU's error, so it stays as is.
+function longOption(wrapper: string, given: string): string {
+  const names = LONG_NAMES[wrapper] ?? [];
+  if (names.includes(given)) return given;
+  const matches = names.filter((name) => name.startsWith(given));
+  return matches.length === 1 ? matches[0] : given;
+}
+
+// Whether one simple command runs `git worktree add`, directly, through a wrapper or through a shell's -c or eval.
+function runsWorktreeAdd(command: string[]): boolean {
+  let words = command;
+  let k = 0;
+  for (;;) {
+    while (k < words.length && ASSIGNMENT.test(words[k])) k++;
+    if (k >= words.length || !WRAPPERS.has(base(words[k]))) break;
+    const wrapper = base(words[k]);
+    k++;
+    const shortOperands = SHORT_OPERANDS[wrapper] ?? "";
+    const longOperands = LONG_OPERANDS[wrapper] ?? new Set<string>();
+    while (k < words.length) {
+      const word = words[k];
+      if (wrapper === "env" && ASSIGNMENT.test(word)) { k++; continue; }
+      if (word === "--") { k++; break; }
+      if (!word.startsWith("-")) break;
+      // `env -S STRING` (also `-iS`, `-SSTRING`, `--split-string[=]STRING`) splits its string into words that take
+      // its place, followed by the remaining words; env then reads them as options, assignments and the command.
+      let split: string | null = null;
+      let next = k + 1;
+      if (word.startsWith("--")) {
+        const [given, value] = word.split(/=(.*)/s, 2);
+        const name = longOption(wrapper, given);
+        if (wrapper === "env" && name === "--split-string") split = value ?? words[next++] ?? "";
+        else if (value === undefined && longOperands.has(name)) next++;
+      } else {
+        for (let p = 1; p < word.length; p++) {
+          const letter = word[p];
+          // `command -v` and `command -V` only look a name up; nothing runs.
+          if (wrapper === "command" && (letter === "v" || letter === "V")) return false;
+          if (wrapper === "env" && letter === "S") {
+            split = p + 1 < word.length ? word.slice(p + 1) : words[next++] ?? "";
+            break;
+          }
+          if (shortOperands.includes(letter)) {
+            if (p + 1 === word.length) next++;
+            break;
+          }
+        }
+      }
+      if (split !== null) {
+        words = [...splitEnvString(split), ...words.slice(next)];
+        k = 0;
+      } else {
+        k = next;
+      }
+    }
+  }
+  if (k >= words.length) return false;
+  const name = base(words[k]);
+  const args = words.slice(k + 1);
+  if (name === "git") return isGitWorktreeAdd(args);
+  if (name === "eval") return worktreeAddIn(args.join(" "));
+  if (SHELLS.has(name)) {
+    const flag = args.findIndex((arg) => /^-[A-Za-z]*c[A-Za-z]*$/.test(arg));
+    return flag >= 0 && worktreeAddIn(args[flag + 1] ?? "");
+  }
+  return false;
+}
+
+function worktreeAddIn(text: string, inert = false): boolean {
+  const { commands, nested } = scan(text, inert);
+  if (commands.some(runsWorktreeAdd)) return true;
+  return nested.some((part) => worktreeAddIn(part.text, part.inert));
+}
+
+export default function (pi: ExtensionAPI) {
+  pi.on("tool_call", (event) => {
+    if (event.toolName !== "bash") return undefined;
+    const command = (event.input as { command?: unknown }).command;
+    if (typeof command !== "string" || !worktreeAddIn(command)) return undefined;
+    return { block: true, reason: REASON };
+  });
+}
+'''
+
 HANDOFF_TEMPLATE = r'''%(marker)s
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -170,14 +554,20 @@ const OFFER_TIMEOUT_MS = %(offer_timeout_ms)d;
 // the recap starts: the recap then sees the full context, and a handoff that never starts cannot hold compaction off.
 const MAX_CANCELS = 3;
 // The global Handoff models table per column and phase (null without the table), and the execution models: those
-// of implement or pr-bump-release that no reasoning phase uses. A run on an execution model is offered only when idle.
+// of implement or pr-bump-release that no reasoning phase uses. A run of a routed execution phase, or without a route
+// a run on an execution model, is offered only when idle.
 const PHASE_MODELS: Record<string, Record<string, { model: string; effort: string | null }>> | null = %(phase_models)s;
 const EXECUTION_MODELS: Record<string, string[]> = %(execution_models)s;
+const EXECUTION_PHASES: string[] = %(execution_phases)s;
 // Phase -> [preferred, fallback] cells of the quota routes (null without settings/pi-routes.json).
 type RouteCell = { provider: string; id: string; effort: ThinkingLevel };
 // The cell in use (index) for a routed phase; failedOver is set once the other cell took over.
 type ActiveRoute = { phase: string; cells: [RouteCell, RouteCell]; index: 0 | 1; failedOver: boolean };
 const ROUTES: Record<string, [RouteCell, RouteCell]> | null = %(routes)s;
+// Routes that replace ROUTES for their phases while a provider's limits are boosted, until `until` (epoch ms).
+const BOOST: { provider: string; until: number; routes: Record<string, [RouteCell, RouteCell]> } | null = %(boost)s;
+const activeBoost = (phase: string) => (BOOST && Date.now() < BOOST.until && BOOST.routes[phase] ? BOOST : null);
+const routeOf = (phase: string) => activeBoost(phase)?.routes[phase] ?? ROUTES?.[phase];
 // Pi provider -> Handoff models column.
 const COLUMNS: Record<string, string> = { anthropic: "claude", "openai-codex": "codex" };
 const CLAUDE_TIERS = new Set(["opus", "sonnet", "haiku"]);
@@ -593,7 +983,7 @@ export default function (pi: ExtensionAPI) {
   };
   const routeLaunch = async (ctx: ExtensionContext, phase: string) => {
     try {
-      const route = ROUTES?.[phase];
+      const route = routeOf(phase);
       if (!route) throw new Error(`phase ${phase} has no quota route`);
       report(ctx, `--${PHASE_FLAG} ${phase}: ${await routePhase(ctx, phase, route)}`, "info");
     } catch (error) {
@@ -668,7 +1058,12 @@ export default function (pi: ExtensionAPI) {
     const relay = () => controller.abort();
     ctx.signal?.addEventListener("abort", relay, { once: true });
     try {
-      const answer = await ctx.ui.input(offerTitle(tokens), undefined, { signal: controller.signal });
+      // timeout only draws Pi's countdown: our timer, created first with the same delay, still fires first, so an
+      // expiry is not read as Escape.
+      const answer = await ctx.ui.input(offerTitle(tokens), undefined, {
+        signal: controller.signal,
+        timeout: OFFER_TIMEOUT_MS,
+      });
       return { answer, timedOut };
     } finally {
       clearTimeout(timer);
@@ -703,7 +1098,8 @@ export default function (pi: ExtensionAPI) {
         return { entries: [...event.entries, { type: "custom", customType: TYPE, data: { state: "auto", tokens } }] };
       }
       if (offered) return;
-      if (!continues || midRunAsked || isExecutionModel(ctx.model)) {
+      if (!continues || midRunAsked ||
+          (activeRoute ? EXECUTION_PHASES.includes(activeRoute.phase) : isExecutionModel(ctx.model))) {
         deferred = true;
         return;
       }
@@ -863,7 +1259,7 @@ export default function (pi: ExtensionAPI) {
       return fallback("unknown-model", `${provider ?? "no provider"}/${launch.model} is unavailable; ${resume}`);
     }
     if (launch.phase) {
-      const route = ROUTES?.[launch.phase];
+      const route = routeOf(launch.phase);
       if (!route) return fallback("unrouted-phase", `phase ${launch.phase} has no quota route; ${resume}`);
       // Chosen before any session exists, so a route that cannot run keeps this session and its resume line.
       let cell: RouteCell;
@@ -1020,12 +1416,17 @@ export default function (pi: ExtensionAPI) {
 
   // A phase with a quota route runs on its preferred cell unless that provider's quota is exhausted; then on the
   // fallback, which must not be exhausted too. The reason is reported with the change.
-  const chooseRoute = async (phase: string, [preferred, fallback]: [RouteCell, RouteCell]) => {
+  const chooseRoute = async (phase: string, cells: [RouteCell, RouteCell]) => {
+    const [preferred, fallback] = cells;
     const exhausted = (await quotaOf(preferred)) === "exhausted";
     if (exhausted && (await quotaOf(fallback)) === "exhausted") {
       throw new Error(`both ${preferred.provider} and ${fallback.provider} quotas are exhausted for phase ${phase}`);
     }
-    const reason = exhausted ? `${preferred.provider} quota exhausted` : `${preferred.provider} preferred for ${phase}`;
+    // The cells were picked before the probe: only name the boost when they are its own.
+    const boost = BOOST?.routes[phase] === cells ? `, limit boost until ${new Date(BOOST.until).toISOString()}` : "";
+    const reason = exhausted
+      ? `${preferred.provider} quota exhausted`
+      : `${preferred.provider} preferred for ${phase}${boost}`;
     return { index: (exhausted ? 1 : 0) as 0 | 1, cell: exhausted ? fallback : preferred, reason };
   };
   const routePhase = async (ctx: ExtensionContext, phase: string, route: [RouteCell, RouteCell]) => {
@@ -1107,7 +1508,7 @@ export default function (pi: ExtensionAPI) {
   // Switches this session to its phase's model: the quota route's choice for a routed phase, otherwise the Handoff
   // models table's cell, so a session moves to its execution model without a handoff.
   const usePhaseModel = async (ctx: ExtensionContext, phase: string): Promise<string> => {
-    const route = ROUTES?.[phase];
+    const route = routeOf(phase);
     if (route) return routePhase(ctx, phase, route);
     const { before, after } = await applyModel(ctx, tableCell(ctx, phase));
     activeRoute = null;
@@ -1119,7 +1520,7 @@ export default function (pi: ExtensionAPI) {
   const previewPhase = async (ctx: ExtensionContext, phase: string): Promise<string> => {
     const named = (c: { provider: string; id: string; effort: string | null }) =>
       `${c.provider}/${c.id}${c.effort ? ` at ${c.effort}` : ""}`;
-    const route = ROUTES?.[phase];
+    const route = routeOf(phase);
     if (route) {
       const { cell, reason } = await chooseRoute(phase, route);
       return `Phase ${phase} is routed by quota: preferred ${named(route[0])}, fallback ${named(route[1])}. ` +
@@ -1207,6 +1608,12 @@ def _routes_json(routes):
         return None
     cell = lambda c: {'provider': c['provider'], 'id': c['id'], 'effort': c['effort']}
     return {phase: [cell(preferred), cell(fallback)] for phase, (preferred, fallback) in routes.items()}
+
+
+def _boost_json(boost):
+    if boost is None:
+        return None
+    return {**boost, 'routes': _routes_json(boost['routes'])}
 
 
 RELOAD_TEMPLATE = """%(marker)s
@@ -1324,6 +1731,7 @@ def render_handoff(root, table_roots=None):
     handoff_models = _load('handoff_models', 'handoff_models.py')
     pi_routes = _load('pi_routes', 'pi_routes.py')
     table = handoff_models.load(table_roots if table_roots is not None else [root])
+    route_roots = table_roots if table_roots is not None else [root]
     return HANDOFF_TEMPLATE % {
         'marker': HANDOFF_MARKER,
         'threshold': threshold,
@@ -1331,8 +1739,14 @@ def render_handoff(root, table_roots=None):
         'offer_timeout_ms': timeout * 1000,
         'phase_models': json.dumps(handoff_models.phase_models(table)) if table else 'null',
         'execution_models': json.dumps(handoff_models.execution_models(table) if table else {}),
-        'routes': json.dumps(_routes_json(pi_routes.load(table_roots if table_roots is not None else [root]))),
+        'execution_phases': json.dumps(handoff_models.EXECUTION_PHASES),
+        'routes': json.dumps(_routes_json(pi_routes.load(route_roots))),
+        'boost': json.dumps(_boost_json(pi_routes.load_boost(route_roots))),
     }
+
+
+def render_worktree_guard():
+    return WORKTREE_GUARD_TEMPLATE % {'marker': WORKTREE_GUARD_MARKER}
 
 
 def _change(pi_home, name, marker, text):
@@ -1369,6 +1783,7 @@ def prepare(pi_home, root=ROOT, table_roots=None):
         _change(pi_home, NAME, MARKER, render(root)),
         _change(pi_home, HANDOFF_NAME, HANDOFF_MARKER, render_handoff(root, table_roots)),
         _change(pi_home, RELOAD_NAME, RELOAD_MARKER, render_reload(pi_home)),
+        _change(pi_home, WORKTREE_GUARD_NAME, WORKTREE_GUARD_MARKER, render_worktree_guard()),
     ]
     return [change for change in changes if change]
 

@@ -262,6 +262,46 @@ class CleanReposTests(unittest.TestCase):
     def remote_has(self, branch):
         return bool(git(self.repo, 'ls-remote', '--heads', 'origin', branch).strip())
 
+    def test_worktree_outside_the_managed_layouts_is_reported_and_kept(self):
+        # An unmerged raw `git worktree add` sibling is kept; the report names it in scan and apply.
+        sibling = self.root / 'repo sibling'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'feature/sibling', str(sibling), 'main')
+        (sibling / 'work.txt').write_text('sibling\n')
+        git(sibling, 'add', '.')
+        git(sibling, 'commit', '-q', '-m', 'work on sibling')
+        managed = self.add_worktree('feature/managed', merged=False)
+        scan = self.run_script('scan', GH_OPEN_BRANCHES='')
+        applied = self.run_script('apply', GH_OPEN_BRANCHES='')
+        for output in (scan, applied):
+            self.assertEqual(output.count(f'misplaced-worktree={sibling}'), 1, output)
+            self.assertNotIn(f'misplaced-worktree={managed}', output)
+        self.assertTrue(sibling.exists())
+        self.assertTrue(self.branch_exists('feature/sibling'))
+
+    def test_merged_sibling_is_reported_then_removed_by_the_unchanged_rules(self):
+        # The report is discovery only: a merged sibling still goes through the existing removal rules.
+        sibling = self.root / 'repo-merged-sibling'
+        branch = 'feature/merged-sibling'
+        git(self.repo, 'worktree', 'add', '-q', '-b', branch, str(sibling), 'main')
+        (sibling / 'work.txt').write_text(f'{branch}\n')
+        git(sibling, 'add', '.')
+        git(sibling, 'commit', '-q', '-m', f'work on {branch}')
+        git(self.repo, 'merge', '-q', '--ff-only', branch)
+        git(self.repo, 'push', '-q', 'origin', 'main')
+        git(self.repo, 'push', '-q', 'origin', branch)
+        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertEqual(output.count(f'misplaced-worktree={sibling}'), 1, output)
+        self.assertIn(f'removed-worktree={sibling}', output)
+        self.assertFalse(sibling.exists())
+
+    def test_misplaced_worktree_is_not_reported_when_only_path_targets_another(self):
+        sibling = self.root / 'repo-other'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'feature/other', str(sibling), 'main')
+        target = self.add_worktree('feature/a', merged=True)
+        output = self.run_script('apply', '--only-path', str(target), GH_OPEN_BRANCHES='')
+        self.assertNotIn('misplaced-worktree=', output)
+        self.assertTrue(sibling.exists())
+
     def run_script(self, mode, *args, **env):
         full_env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', **env}
         result = subprocess.run(

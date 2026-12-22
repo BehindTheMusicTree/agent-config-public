@@ -68,6 +68,8 @@ class HandoffWorkflowTests(unittest.TestCase):
         for path in ADAPTERS:
             with self.subTest(path=path):
                 text = (ROOT / path).read_text()
+                self.assertIn('For a planning or implementation handoff, read', text)
+                self.assertIn('a light plan in **Following** is enough for light work', text)
                 self.assertIn('implementation-plans.md', text)
                 self.assertIn('otherwise **Following** is completing the plan', text)
 
@@ -76,9 +78,10 @@ class HandoffWorkflowTests(unittest.TestCase):
             with self.subTest(path=path):
                 text = (ROOT / path).read_text()
                 for phrase in ('use the `plan-complex` row when the table has one; otherwise use the `plan` row',
-                               'requires a migration, or is performance work',
+                               'complex by the guide\'s levels',
                                'resolve `opus`/`sonnet`/`haiku`'):
                     self.assertIn(phrase, text)
+                self.assertNotIn('changes a contract (API, schema, data format)', text)
 
     def test_all_targets_share_model_selection_and_launch_contract(self):
         for path in ADAPTERS:

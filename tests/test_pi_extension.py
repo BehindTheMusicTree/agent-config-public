@@ -40,6 +40,8 @@ for (const step of steps) {
     await emit("tool_call", base, ctx);
     const content = [{ type: "text", text: "output" }];
     out.push(await emit("tool_result", { ...base, content, structuredContent: { k: 1 }, isError: !!step.isError }, ctx) ?? null);
+  } else if (step.event === "tool_call") {
+    out.push(await emit("tool_call", { toolName: step.tool, toolCallId: "c", input: step.input }, ctx) ?? null);
   } else {
     await emit(step.event, {}, ctx);
     out.push(null);
@@ -63,6 +65,28 @@ def node_command():
     if (major, minor) >= (22, 6):
         return [node, '--experimental-strip-types', '--no-warnings']
     return None
+
+
+class PiExtensionAcrossReleasesTests(unittest.TestCase):
+    # A session keeps the loaded extension until it reloads; its hook path must survive the release that rendered it.
+    @unittest.expectedFailure  # the rendered path still names the release snapshot, not the runtime link
+    def test_the_graphify_hook_path_survives_the_removal_of_the_rendering_release(self):
+        directory = tempfile.TemporaryDirectory(prefix='pi releases ')
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name).resolve()
+        sources = {}
+        for name, owner, digit in [('old', 'public', 'a'), ('new', 'public', 'b'), ('private', 'private', 'c')]:
+            sources[name] = base / 'releases/sources' / owner / (digit * 40)
+            shutil.copytree(ROOT / 'scripts', sources[name] / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
+        spec = importlib.util.spec_from_file_location('remote_release_for_pi', ROOT / 'scripts/prepare-remote-release.py')
+        remote = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(remote)
+        remote.publish_runtime(base, {'public': sources['old'], 'private': sources['private']})
+        rendered = pi_extension.render(remote.runtime_roots(base)['public'])
+        [line] = [line for line in rendered.splitlines() if line.startswith('const SCRIPT = ')]
+        remote.publish_runtime(base, {'public': sources['new'], 'private': sources['private']})
+        shutil.rmtree(sources['old'])
+        self.assertTrue(Path(json.loads(line.removeprefix('const SCRIPT = ').rstrip(';'))).is_file())
 
 
 class PiExtensionTests(unittest.TestCase):
@@ -181,3 +205,175 @@ class PiExtensionTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+BLOCKED_WORKTREE_COMMANDS = [
+    # The incident: cleanup chained with a raw add, which the helper never sees.
+    'cd repo && git worktree remove ../old && git worktree add -b feature/x ../repo-x origin/develop 2>&1 | tail -1',
+    'git worktree add ../x -b feature/x origin/main',
+    'git -C "/path with space/repo" worktree add .worktrees/x',
+    '/usr/bin/git --no-pager worktree add x',
+    'git -c core.x=1 --git-dir=.git worktree -v add x',
+    'git status; git worktree add x',
+    'git status || git worktree add x',
+    'git status\ngit worktree add x',
+    'env FOO=1 git worktree add x',
+    "bash -c 'git worktree add x'",
+    'eval "git worktree add x"',
+    '(git worktree add x)',
+    'echo $(git worktree add x)',
+    'echo "$(git worktree add x)"',
+    'echo `git worktree add x`',
+    'x=$(git worktree add x)',
+    'git worktree add x # note',
+    'for b in a b; do git worktree add ../$b $b; done',
+    'while read b; do git worktree add ../$b; done',
+    'if true; then git worktree add x; fi',
+    'if a; then b; else git worktree add x; fi',
+    '{ git worktree add x; }',
+    '! git worktree add x',
+    'f() { git worktree add x; }; f',
+    'env -u FOO git worktree add x',
+    'env -C /tmp git worktree add x',
+    'env --chdir=/tmp git worktree add x',
+    'exec -a name git worktree add x',
+    'if true; then\
+ git worktree add x; fi',
+    'true &&\
+if git worktree add x; then :; fi',
+    'env -P /usr/bin git worktree add x',
+    'env -a foo git worktree add x',
+    'env -uSHELL git worktree add x',
+    'env -uS git worktree add x',
+    'env -CSrc git worktree add x',
+    "cat <<\\EOF\nfoo\nEOF\ngit worktree add x",
+    "cat <<E'O'F\nfoo\nEOF\ngit worktree add x",
+    'cat <<"a\\\\b"\nx\na\\b\ngit worktree add y',
+    "cat <<\"a'b\"\nx\na'b\ngit worktree add y",
+    'echo $(case x in x) git worktree add y;; esac)',
+    'function f { git worktree add y; }',
+    'git --attr-source x worktree add p',
+    'env -iS "git worktree add x"',
+    'env -S "sh -c \'git worktree add x\'"',
+    "echo $'it\\'s'; git worktree add x",
+    # env -S: the words after its string follow the split words (#352).
+    "env -S 'git worktree' add x",
+    "env -S'git' worktree add x",
+    "env --split-string 'git worktree' add x",
+    "env --split-string='-i git' worktree add x",
+    "env -S 'FOO=1 -u BAR' git worktree add x",
+    # Grouped env options whose last letter takes the next word (#353).
+    'env -iu FOO git worktree add x',
+    'env -0iC /tmp git worktree add x',
+    'env - git worktree add x',
+    'time -pf %e git worktree add x',
+    # A line continuation inside double quotes (#354).
+    'bash -c "git worktree \\\nadd x"',
+    'eval "git \\\nworktree add x"',
+    # ANSI-C and locale-translated heredoc delimiters and words (#355).
+    "cat <<$'EOF'\nfoo\nEOF\ngit worktree add x",
+    "cat <<$'E\\x4fF'\nfoo\nEOF\ngit worktree add x",
+    'cat <<$"EOF"\nfoo\nEOF\ngit worktree add x',
+    '$"git" worktree add x',
+    "$'\\x67it' worktree add x",
+    "$'\\u0067it' worktree add x",
+    # Abbreviated GNU long options hide no wrapped command (#360).
+    "env --split='git worktree add x'",
+    "env --spl 'git worktree' add x",
+    'env --un FOO git worktree add x',
+    'env --chd /tmp git worktree add x',
+    'env --arg foo git worktree add x',
+    'time --o f git worktree add x',
+    # env -S escapes: \\_ separates words and \\c ends the string (#361).
+    "env -S 'git\\_worktree\\_add\\_x'",
+    "env -S 'git worktree\\_add x'",
+    "env -S 'git\\cignored' worktree add x",
+    # A NUL ends an ANSI-C word, so the word is git (#362).
+    "$'git\\0x' worktree add x",
+    "$'gi\\0x't worktree add x",
+    "cat <<$'EOF\\0x'\nfoo\nEOF\ngit worktree add x",
+    # An unquoted # that starts a word comments out the rest of env -S; the words after -S still run.
+    "env -S '#c' git worktree add x",
+    "env -S'# c' git worktree add x",
+    "env -S 'FOO=1 #c' git worktree add x",
+    # Double quotes decode \\n, and inside single quotes only \\' and \\\\ are escapes.
+    "env -S 'sh -c \"true\\ngit worktree add x\"'",
+    "env -S 'sh -c \"true\\n#c\\ngit worktree add x\"'",
+    "env -S \"FOO='\\\\'' git worktree add x\"",
+    "$'\\U00000067it' worktree add x",
+    "cat <<$'E\\u004fF'\nfoo\nEOF\ngit worktree add x",
+]
+
+ALLOWED_WORKTREE_COMMANDS = [
+    'git worktree list --porcelain',
+    'git worktree remove ../old',
+    'git worktree prune',
+    '"$ROOT/scripts/new-worktree-setup.sh" fix/x origin/main',
+    "echo 'git worktree add ../x'",
+    'echo "git worktree add ../x"',
+    'rg "git worktree add" scripts',
+    'git status # git worktree add x',
+    'gh pr create --body "$(cat <<\'EOF\'\nUse git worktree add ../x\nEOF\n)"',
+    'cat <<EOF\ngit worktree add x\nEOF',
+    "cat <<'EOF'\n$(git worktree add x)\nEOF",
+    'bash -c \'echo "git worktree add x"\'',
+    'echo then git worktree add x',
+    'for b in git worktree add; do echo "$b"; done',
+    'env -u git worktree add x',
+    'env -iu git worktree add x',
+    "env -S 'echo' git worktree add x",
+    'bash -c "echo \\\\\ngit worktree add x"',
+    "cat <<$'EOF'\ngit worktree add x\nEOF",
+    'command -v git worktree add x',
+    'x=$(cat <<\'EOF\'\n1) git worktree add is blocked\nEOF\n)',
+    # Unknown ANSI-C escapes keep their backslash, so the word is not git.
+    "$'g\\it' worktree add x",
+    # Abbreviated long options followed by a non-git command (#360).
+    "env --split='echo git worktree add' x",
+    'env --arg=foo echo ok',
+    'time --o f echo git worktree add x',
+    # A quoted \\_ stays one word, which is not git (#361).
+    "env -S '\"git\\_worktree\" add x'",
+    # A NUL ends the ANSI-C word, but the following text joins it (#362).
+    "$'git\\0x'other worktree add x",
+    # A # inside a word is literal, and \\n is a character, not a separator (#361).
+    "env -S 'x#y' git worktree add x",
+    "env -S 'git\\nworktree add x'",
+]
+
+
+class WorktreeGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.node = node_command()
+        if not self.node:
+            self.skipTest('node with TypeScript type stripping (22.6+) is not available')
+        temp = tempfile.TemporaryDirectory(prefix='worktree guard ')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.extension = self.root / 'guard.ts'
+        self.extension.write_text(pi_extension.render_worktree_guard())
+        self.harness = self.root / 'harness.mjs'
+        self.harness.write_text(HARNESS)
+
+    def verdicts(self, *commands, tool='bash'):
+        steps = [{'event': 'tool_call', 'tool': tool, 'input': {'command': c} if isinstance(c, str) else c} for c in commands]
+        result = subprocess.run([*self.node, str(self.harness), str(self.extension), json.dumps(steps)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_raw_worktree_add_is_blocked_before_it_runs(self):
+        for command, verdict in zip(BLOCKED_WORKTREE_COMMANDS, self.verdicts(*BLOCKED_WORKTREE_COMMANDS)):
+            with self.subTest(command=command):
+                self.assertTrue(verdict and verdict.get('block'), verdict)
+                self.assertIn('new-worktree-setup.sh', verdict['reason'])
+
+    def test_listing_removal_helper_and_quoted_mentions_are_allowed(self):
+        for command, verdict in zip(ALLOWED_WORKTREE_COMMANDS, self.verdicts(*ALLOWED_WORKTREE_COMMANDS)):
+            with self.subTest(command=command):
+                self.assertIsNone(verdict)
+
+    def test_only_bash_and_string_commands_are_inspected(self):
+        results = self.verdicts({'command': 'git worktree add x'}, tool='read')
+        self.assertEqual(results, [None])
+        self.assertEqual(self.verdicts({'path': 'x'}, {'command': 7}), [None, None])
