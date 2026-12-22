@@ -60,8 +60,18 @@ add_target() {
     "$main/.claude/worktrees/"*|"$main/.codex/worktrees/"*) ;;
     # .worktrees is also a manual location: only checkouts created by new-worktree-setup.sh qualify.
     "$main/.worktrees/"*)
-      marker="$(git -C "$physical" rev-parse --absolute-git-dir 2>/dev/null)/agent-config-managed" || return 0
-      [[ -f "$marker" && ! -L "$marker" && "$(cat "$marker")" == v1 ]] || return 0
+      # Each skip is logged: a silent skip looks identical to a reaper that never ran.
+      gitdir="$(git -C "$physical" rev-parse --absolute-git-dir 2>/dev/null)" || gitdir=""
+      if [[ -z "$gitdir" ]]; then
+        emit "repo=$(basename "$main") skip-worktree=$path reason=managed-marker-unreadable"; return 0
+      fi
+      marker="$gitdir/agent-config-managed"
+      if [[ ! -e "$marker" && ! -L "$marker" ]]; then
+        emit "repo=$(basename "$main") skip-worktree=$path reason=managed-marker-missing"; return 0
+      fi
+      if [[ ! -f "$marker" || -L "$marker" || "$(cat "$marker" 2>/dev/null)" != v1 ]]; then
+        emit "repo=$(basename "$main") skip-worktree=$path reason=managed-marker-invalid"; return 0
+      fi
       ;;
     *) return 0 ;;
   esac
@@ -112,7 +122,7 @@ sweep() {
   while IFS= read -r line; do
     if (( status )); then
       emit "$line"
-    elif [[ "$line" =~ ^repo=.*keep-worktree=.*\ reason=(agent-session|recent|process-churn|caller-worktree) ]] ||
+    elif [[ "$line" =~ ^repo=.*keep-worktree=.*\ reason=(agent-session|recent|process-churn|caller-worktree|equivalent-not-enabled) ]] ||
          [[ "$line" =~ ^repo=.*(removed-worktree=|deleted-local=|deleted-remote=|deleted-handoff|skip-worktree=|skip-local=|skip-remote=|status=) ]]; then
       emit "$line"
     fi

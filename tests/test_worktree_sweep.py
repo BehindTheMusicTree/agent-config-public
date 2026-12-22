@@ -68,11 +68,11 @@ class WorktreeSweepTests(unittest.TestCase):
         git(self.repo, 'push', '-q', 'origin', 'main')
         return path
 
-    def sweep(self, *args, min_idle='0'):
+    def sweep(self, *args, min_idle='0', extra_env=None):
         result = subprocess.run(
             [shutil.which('bash'), str(SCRIPT), '--git-root', str(self.root), '--min-idle-minutes', min_idle, *args],
             cwd=self.base, text=True, capture_output=True,
-            env={**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}'})
+            env={**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', **(extra_env or {})})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
 
@@ -108,8 +108,36 @@ class WorktreeSweepTests(unittest.TestCase):
         self.mark_managed(unknown, content='v2\n')
         output = self.sweep()
         self.assertNotIn('removed-worktree=', output)
+        self.assertIn(f'skip-worktree={manual} reason=managed-marker-missing', output)
+        self.assertIn(f'skip-worktree={unknown} reason=managed-marker-invalid', output)
         self.assertTrue(manual.exists())
         self.assertTrue(unknown.exists())
+
+    def test_squash_merged_managed_worktree_with_ignored_dependencies_is_removed(self):
+        path = self.repo / '.worktrees/feat-x'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'feat/x', str(path), 'main')
+        for name in ('a.txt', 'b.txt'):
+            (path / name).write_text(f'{name}\n')
+            git(path, 'add', '.')
+            git(path, 'commit', '-q', '-m', name)
+        tip = git(path, 'rev-parse', 'HEAD').strip()
+        self.mark_managed(path)
+        Path(self.repo, '.git/info/exclude').write_text(
+            '.claude/\n.codex/\n.agent-tmp/\nnode_modules/\n.next/\n', encoding='utf-8')
+        (path / 'node_modules/pkg').mkdir(parents=True)
+        (path / 'node_modules/pkg/index.js').write_text('module.exports = 1\n')
+        (path / '.next').mkdir()
+        (path / '.next/build.txt').write_text('built\n')
+        self.assertEqual(git(path, 'status', '--porcelain').strip(), '')
+        git(self.repo, 'merge', '-q', '--squash', 'feat/x')
+        git(self.repo, 'commit', '-q', '-m', 'feat: squash feat/x (#346)')
+        git(self.repo, 'push', '-q', 'origin', 'main')
+        merge = git(self.repo, 'rev-parse', 'HEAD').strip()
+        output = self.sweep(extra_env={'GH_MERGED_PRS': f'feat/x\x1f{tip}\x1f{merge}\x1f346\x1ffeat: squash feat/x'})
+        self.assertIn(f'removed-worktree={path}', output)
+        self.assertIn('deleted-local=feat/x reason=squash-merged-verified', output)
+        self.assertFalse(path.exists())
+        self.assertFalse(self.branch_exists('feat/x'))
 
     def test_leaves_worktrees_outside_the_agent_directories(self):
         inside = self.merged_worktree('.claude/worktrees/feat-x')

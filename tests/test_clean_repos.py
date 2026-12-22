@@ -32,6 +32,22 @@ exit 0
 # Keeps the `ps -axo` rows of this test run: its own processes, their ancestors and
 # anything whose command mentions its temporary directory. Other sessions on the host
 # (agents, sibling test runs) are dropped so their churn cannot change the fixture.
+def agent_above_this_process():
+    pid = os.getpid()
+    for _ in range(64):
+        row = subprocess.run(['ps', '-o', 'ppid=,command=', '-p', str(pid)], text=True, capture_output=True).stdout.split(None, 1)
+        if len(row) < 2:
+            return False
+        ppid, command = row[0], row[1]
+        name = os.path.basename(command.split()[0])
+        if name in ('claude', 'codex', 'pi', 'kiro', 'kiro-cli', 'kiro-cli-chat'):
+            return True
+        if ppid in ('0', '1'):
+            return False
+        pid = int(ppid)
+    return False
+
+
 PS_FILTER_AWK = """
 {
   n++; line[n] = $0; pid[n] = $1; parent[$1] = $2
@@ -507,6 +523,26 @@ class CleanReposTests(unittest.TestCase):
         output = self.run_as_codex(path, 'apply', '--remote-only', cwd=self.root)
         self.assertIn('reason=caller-worktree', output)
         self.assertTrue(self.remote_has(branch))
+
+    def test_shell_mentioning_the_path_from_outside_is_not_a_caller(self):
+        if agent_above_this_process():
+            # An agent above the wrapper is a real caller, which this test cannot remove from the process tree.
+            self.skipTest('an agent is an ancestor of the test process')
+        branch = 'feature/argv'
+        path = self.add_worktree(branch, merged=True)
+        # The wrapper keeps the path in its argv while its cwd stays at the repository root, and no agent is above it.
+        proc = subprocess.Popen(
+            ['bash', '-c', '"$@"; exit "$?"', 'wrapper', str(SCRIPT), 'apply', str(self.root),
+             '--only-path', str(path), '--min-idle-minutes', '0'],
+            cwd=self.root, start_new_session=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'GH_OPEN_BRANCHES': ''},
+        )
+        self.procs.append(proc)
+        stdout, stderr = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, stdout + stderr)
+        self.assertNotIn('caller-worktree', stdout)
+        self.assertIn(f'removed-worktree={path}', stdout)
+        self.assertFalse(path.exists())
 
     def test_primary_checkout_keeps_active_callers_remote(self):
         branch = 'feature/caller'
