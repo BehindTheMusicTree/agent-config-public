@@ -211,7 +211,10 @@ for (const step of steps) {
     }
   } else {
     for (const handler of handlers[step.event] ?? []) {
-      const result = await handler(step.payload ?? {}, ctx);
+      const running = handler(step.payload ?? {}, ctx);
+      // A /model choice made while the handler is still waiting.
+      if (step.selectDuring) for (const select of handlers.model_select ?? []) await select({ model: step.selectDuring }, ctx);
+      const result = await running;
       if (result !== undefined) log.push(["result", result]);
     }
   }
@@ -889,6 +892,16 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertIn(['notify', 'Switched from openai-codex/gpt-6.3-astra at medium to anthropic/claude-opus-5-6 at '
                        'medium (openai-codex quota exhausted mid-run, anthropic quota unknown: no usage reading)',
                        'warning'], settle)
+
+    def test_model_chosen_during_the_failover_probes_is_kept(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['available', 'exhausted'], 'anthropic': ['available']})
+        chosen = {'provider': 'anthropic', 'id': 'claude-haiku-5-5'}
+        *_, settle = self.run_steps(
+            self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
+            self.message_end('openai-codex', 'gpt-6.3-astra'),
+            {**self.settle('openai-codex/gpt-6.3-astra'), 'selectDuring': chosen})
+        self.assertEqual(settle, [])
 
     def test_quota_error_is_cleared_by_a_new_run_and_by_any_other_message(self):
         self.use_routes(self.ROUTED)

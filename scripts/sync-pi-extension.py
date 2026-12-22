@@ -1480,6 +1480,8 @@ export default function (pi: ExtensionAPI) {
       const otherIndex = route.index === 0 ? 1 : 0;
       const other = route.cells[otherIndex];
       const otherQuota = await quotaOf(other);
+      // The probes can take a minute: a model or phase chosen in the meantime wins.
+      if (activeRoute !== route || route.cells[route.index] !== active) return;
       if (otherQuota.state === "exhausted") {
         report(ctx, `both ${active.provider} and ${other.provider} quotas are exhausted for phase ${route.phase}`, "error");
         return;
