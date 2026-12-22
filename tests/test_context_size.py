@@ -105,11 +105,11 @@ class ContextSizeTests(unittest.TestCase):
 
     def test_decision(self):
         heavy = ['opus', 'gpt-6.3-astra']
-        self.assertEqual(ctx.decide(71000, 'claude-sonnet-5-5', 71000, heavy), 'offer_handoff')
-        self.assertEqual(ctx.decide(90000, 'claude-opus-5-5', 71000, heavy), 'offer_handoff')
-        self.assertEqual(ctx.decide(30000, 'claude-opus-5-5', 71000, heavy), 'offer_model_switch')
+        self.assertEqual(ctx.decide(71000, 'claude-sonnet-5-6', 71000, heavy), 'offer_handoff')
+        self.assertEqual(ctx.decide(90000, 'claude-opus-5-6', 71000, heavy), 'offer_handoff')
+        self.assertEqual(ctx.decide(30000, 'claude-opus-5-6', 71000, heavy), 'offer_model_switch')
         self.assertEqual(ctx.decide(30000, 'gpt-6.3-astra', 71000, heavy), 'offer_model_switch')
-        self.assertEqual(ctx.decide(30000, 'claude-sonnet-5-5', 71000, heavy), 'none')
+        self.assertEqual(ctx.decide(30000, 'claude-sonnet-5-6', 71000, heavy), 'none')
 
     def test_invalid_settings_are_rejected(self):
         for body in ('{"handoffOfferContextTokens": true, "heavyModels": ["opus"]}',

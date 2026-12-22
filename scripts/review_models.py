@@ -65,7 +65,7 @@ def load(roots):
 
 
 def kiro_model(model):
-    """Kiro catalog ID of a Claude model: the version separator is a dot (claude-sonnet-5-5 -> claude-sonnet-5.5)."""
+    """Kiro catalog ID of a Claude model: the version separator is a dot (claude-sonnet-5-6 -> claude-sonnet-5.6)."""
     match = CLAUDE_FAMILY.fullmatch(model)
     return f'claude-{match.group(1)}-' + re.sub(r'(?<=\d)-(?=\d)', '.', match.group(2))
 
