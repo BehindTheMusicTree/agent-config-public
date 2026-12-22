@@ -881,7 +881,10 @@ class CleanReposTests(unittest.TestCase):
         git(self.repo, 'push', '-q', 'origin', branch)
         self.simulate_worker_churn_after_idle_check()
         output = self.run_script('apply')
-        self.assertIn(f'skip-worktree={path} branch={branch} reason=process-churn', output)
+        self.assertIn(
+            f'skip-worktree={path} branch={branch} reason=process-churn [980000000:codex<980000000:codex]', output,
+        )
+        self.assertNotIn('secret', output)
         self.assert_worktree_kept(path, branch)
         self.assertTrue(self.remote_has(branch))
 
@@ -890,7 +893,10 @@ class CleanReposTests(unittest.TestCase):
         path = self.add_cherry_picked(branch)
         self.simulate_worker_churn_after_idle_check()
         output = self.run_script('apply', '--remove-equivalent')
-        self.assertIn(f'skip-worktree={path} branch={branch} reason=process-churn', output)
+        self.assertIn(
+            f'skip-worktree={path} branch={branch} reason=process-churn [980000000:codex<980000000:codex]', output,
+        )
+        self.assertNotIn('secret', output)
         self.assert_worktree_kept(path, branch)
 
     def test_removes_merged_worktree_with_colon_in_path(self):
