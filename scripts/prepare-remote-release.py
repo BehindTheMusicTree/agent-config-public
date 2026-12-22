@@ -291,12 +291,16 @@ def synchronize_profile(profile, releases, homes, adopt_from=None, install_cli=F
                 link = Path(temporary) / 'current-profile'
                 link.symlink_to(sources['public'], target_is_directory=True)
                 os.replace(link, active)
-            publish_runtime(releases.parent, sources)
-        except (OSError, ValueError) as error:
+        except OSError as error:
             raise RuntimeError(f'Sources installed but active profile could not be recorded: {error}') from error
         finally:
             Path(filename).unlink(missing_ok=True)
         sync.publish_pi_reload(homes.get('pi'), pi_drift_before)
+        # After the notice: a retry computes no drift, so a failure here must not swallow the reload.
+        try:
+            publish_runtime(releases.parent, sources)
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f'Sources installed but runtime links could not be published: {error}') from error
         return sources
 
 

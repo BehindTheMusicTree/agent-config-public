@@ -166,9 +166,9 @@ class RemoteReleaseTests(unittest.TestCase):
 
         return root, pair
 
-    def synchronize(self, root, sources):
+    def synchronize(self, root, sources, sync=None):
         with patch.object(remote, 'prepare_profile', return_value=sources), \
-                patch.object(remote, 'load_snapshot_sync', return_value=FakeSync()):
+                patch.object(remote, 'load_snapshot_sync', return_value=sync or FakeSync()):
             return remote.synchronize_profile({}, root / 'releases', {'kiro': root / 'kiro', 'pi': root / 'pi'})
 
     def runtime_content(self, root):
@@ -214,6 +214,15 @@ class RemoteReleaseTests(unittest.TestCase):
         self.assertEqual(self.runtime_content(root)[0], f'public {"a" * 40}')
         self.synchronize(root, second)
         self.assertEqual(self.runtime_content(root)[0], f'public {"c" * 40}')
+
+    def test_a_failed_runtime_publication_still_sends_the_pi_reload_notice(self):
+        root, pair = self.runtime_fixture()
+        sources = pair('a', 'b')
+        sync = FakeSync(drift=['extension'])
+        with patch.object(remote, 'publish_runtime', side_effect=OSError('disk full')):
+            with self.assertRaisesRegex(RuntimeError, 'runtime links could not be published'):
+                self.synchronize(root, sources, sync)
+        self.assertEqual(sync.reloads, [(root / 'pi', ['extension'])])
 
     def test_unmanaged_runtime_paths_are_refused_before_installing(self):
         for create in (lambda root: (root / 'runtime').mkdir(),

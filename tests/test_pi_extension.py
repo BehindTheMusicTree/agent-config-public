@@ -73,11 +73,19 @@ class PiExtensionAcrossReleasesTests(unittest.TestCase):
     def test_the_graphify_hook_path_survives_the_removal_of_the_rendering_release(self):
         directory = tempfile.TemporaryDirectory(prefix='pi releases ')
         self.addCleanup(directory.cleanup)
-        release = Path(directory.name).resolve() / 'releases/sources/public' / ('a' * 40)
-        shutil.copytree(ROOT / 'scripts', release / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
-        rendered = pi_extension.render(release)
+        base = Path(directory.name).resolve()
+        sources = {}
+        for name, digit in [('old', 'a'), ('new', 'b'), ('private', 'c')]:
+            sources[name] = base / 'releases/sources' / name / (digit * 40)
+            shutil.copytree(ROOT / 'scripts', sources[name] / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
+        spec = importlib.util.spec_from_file_location('remote_release_for_pi', ROOT / 'scripts/prepare-remote-release.py')
+        remote = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(remote)
+        remote.publish_runtime(base, {'public': sources['old'], 'private': sources['private']})
+        rendered = pi_extension.render(sources['old'])
         [line] = [line for line in rendered.splitlines() if line.startswith('const SCRIPT = ')]
-        shutil.rmtree(release)
+        remote.publish_runtime(base, {'public': sources['new'], 'private': sources['private']})
+        shutil.rmtree(sources['old'])
         self.assertTrue(Path(json.loads(line.removeprefix('const SCRIPT = ').rstrip(';'))).is_file())
 
 
