@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [8.4.5](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.4.4...v8.4.5) (2026-12-22)
+
+
+### Bug Fixes
+
+* **clean-repos:** don't kill a concurrent cleanup run ([#402](https://github.com/BehindTheMusicTree/agent-config-public/issues/402)) ([398be52](https://github.com/BehindTheMusicTree/agent-config-public/commit/398be52c9d5316c77a84038ad19ecb0de23cdc14))
+
 ## [8.4.4](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.4.3...v8.4.4) (2026-12-22)
 
 
