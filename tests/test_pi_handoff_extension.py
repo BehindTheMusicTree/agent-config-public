@@ -27,9 +27,9 @@ HANDOFF_TABLE = '''# Global
 
 | phase | claude | codex | kiro |
 | --- | --- | --- | --- |
-| plan | opus/medium | gpt-6.2-sol/medium | claude-opus-5.5 |
-| plan-complex | opus/medium | gpt-6.3-astra/medium | claude-opus-5.5 |
-| diag | opus/medium | gpt-6.2-sol/medium | claude-opus-5.5 |
+| plan | opus/medium | gpt-6.2-sol/medium | claude-opus-5.6 |
+| plan-complex | opus/medium | gpt-6.3-astra/medium | claude-opus-5.6 |
+| diag | opus/medium | gpt-6.2-sol/medium | claude-opus-5.6 |
 | implement | haiku/xhigh | gpt-6.2-sol/medium | auto |
 | pr-bump-release | haiku/medium | gpt-6.1-terra/medium | auto |
 
@@ -122,7 +122,7 @@ extensionModule.default(pi);
 function context(step) {
   const branch = step.branch ?? [];
   const models = step.models ?? [MODEL_DEFAULT];
-  const [provider, id] = (step.model ?? "anthropic/claude-opus-5-5").split("/");
+  const [provider, id] = (step.model ?? "anthropic/claude-opus-5-6").split("/");
   state.model = { provider, id };
   return {
     cwd: step.cwd,
@@ -358,10 +358,10 @@ class PiHandoffExtensionTests(unittest.TestCase):
         payload = {'text': text, 'source': 'interactive', **extra.pop('payload', {})}
         return self.session_step(event='input', payload=payload, tokens=tokens, branch=[user_entry(1)], **extra)
 
-    ROUTED = {'plan': ['openai-codex/gpt-6.3-astra:medium', 'anthropic/claude-opus-5-5:medium'],
-              'diag': ['openai-codex/gpt-6.3-astra:medium', 'anthropic/claude-opus-5-5:medium'],
+    ROUTED = {'plan': ['openai-codex/gpt-6.3-astra:medium', 'anthropic/claude-opus-5-6:medium'],
+              'diag': ['openai-codex/gpt-6.3-astra:medium', 'anthropic/claude-opus-5-6:medium'],
               'implement': ['anthropic/claude-haiku-5-5:high', 'openai-codex/gpt-6.2-sol:medium']}
-    ROUTE_MODELS = ['openai-codex/gpt-6.3-astra', 'anthropic/claude-opus-5-5', 'anthropic/claude-haiku-5-5',
+    ROUTE_MODELS = ['openai-codex/gpt-6.3-astra', 'anthropic/claude-opus-5-6', 'anthropic/claude-haiku-5-5',
                     'openai-codex/gpt-6.2-sol']
     USAGE_LIMIT = 'You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min.'
 
@@ -561,7 +561,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
 
     def test_phase_model_tool_switches_within_the_current_family(self):
         claude = ['anthropic/claude-haiku-4-5', 'anthropic/claude-haiku-5-5', 'anthropic/claude-haiku-5-5-20261001',
-                  'anthropic/claude-opus-5-5']
+                  'anthropic/claude-opus-5-6']
         codex = ['openai-codex/gpt-6.2-sol', 'openai-codex/gpt-6.1-terra']
         tool = 'agent_config_use_phase_model'
         implement, pr, same, unknown_phase, other, no_auth = self.run_steps(
@@ -575,7 +575,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
             {'tool': tool, 'params': {'phase': 'implement'}, 'models': claude, 'setModelOk': False})
         self.assertEqual(implement, [
             ['setModel', 'anthropic/claude-haiku-5-5'], ['setThinkingLevel', 'xhigh'],
-            ['toolResult', 'Switched from anthropic/claude-opus-5-5 at medium to anthropic/claude-haiku-5-5 at xhigh.']])
+            ['toolResult', 'Switched from anthropic/claude-opus-5-6 at medium to anthropic/claude-haiku-5-5 at xhigh.']])
         self.assertEqual(pr[0], ['setModel', 'openai-codex/gpt-6.1-terra'])
         self.assertEqual(same, [['setThinkingLevel', 'medium'],
                                 ['toolResult', 'Unchanged: openai-codex/gpt-6.2-sol at medium.']])
@@ -631,36 +631,36 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertEqual(clamped[-1], ['toolError', 'anthropic/shared-model at xhigh was requested but anthropic/shared-model at high is in effect; the switch may be partial'])
 
     def test_phase_model_tool_reports_the_level_pi_keeps_without_failing(self):
-        claude = ['anthropic/claude-haiku-5-5', 'anthropic/claude-opus-5-5']
+        claude = ['anthropic/claude-haiku-5-5', 'anthropic/claude-opus-5-6']
         clamped, = self.run_steps(
             {'tool': 'agent_config_use_phase_model', 'params': {'phase': 'implement'}, 'models': claude,
-             'model': 'anthropic/claude-opus-5-5', 'thinking': 'medium', 'clamp': 'high'})
+             'model': 'anthropic/claude-opus-5-6', 'thinking': 'medium', 'clamp': 'high'})
         self.assertEqual(clamped, [['setModel', 'anthropic/claude-haiku-5-5'], ['setThinkingLevel', 'xhigh'],
-                                   ['toolResult', 'Switched from anthropic/claude-opus-5-5 at medium to anthropic/claude-haiku-5-5 at high.']])
+                                   ['toolResult', 'Switched from anthropic/claude-opus-5-6 at medium to anthropic/claude-haiku-5-5 at high.']])
 
     def test_phase_model_tool_prefers_the_latest_version_and_its_alias_over_snapshots(self):
         tool = 'agent_config_use_phase_model'
         for models, expected in (
-            (['anthropic/claude-haiku-4-20250514', 'anthropic/claude-haiku-4-5', 'anthropic/claude-opus-5-5'],
+            (['anthropic/claude-haiku-4-20250514', 'anthropic/claude-haiku-4-5', 'anthropic/claude-opus-5-6'],
              'anthropic/claude-haiku-4-5'),
-            (['anthropic/claude-haiku-4-20250514', 'anthropic/claude-haiku-4', 'anthropic/claude-opus-5-5'],
+            (['anthropic/claude-haiku-4-20250514', 'anthropic/claude-haiku-4', 'anthropic/claude-opus-5-6'],
              'anthropic/claude-haiku-4'),
         ):
             with self.subTest(expected=expected):
                 result, = self.run_steps({'tool': tool, 'params': {'phase': 'implement'}, 'models': models})
                 self.assertEqual(result[0], ['setModel', expected])
         ambiguous, = self.run_steps({'tool': tool, 'params': {'phase': 'implement'}, 'models': [
-            'anthropic/claude-haiku-4-20250514', 'anthropic/claude-haiku-4-20250601', 'anthropic/claude-opus-5-5']})
+            'anthropic/claude-haiku-4-20250514', 'anthropic/claude-haiku-4-20250601', 'anthropic/claude-opus-5-6']})
         self.assertEqual(ambiguous[0][0], 'toolError')
         self.assertIn('ambiguous', ambiguous[0][1])
 
     def test_pi_route_plan_from_anthropic(self):
         self.use_routes(self.ROUTED)
         self.with_quota_probe({'openai-codex': ['available'], 'anthropic': ['available']})
-        plan, = self.run_steps(self.use_phase('plan', 'anthropic/claude-opus-5-5'))
+        plan, = self.run_steps(self.use_phase('plan', 'anthropic/claude-opus-5-6'))
         self.assertEqual(plan, [
             ['setModel', 'openai-codex/gpt-6.3-astra'], ['setThinkingLevel', 'medium'],
-            ['toolResult', 'Switched from anthropic/claude-opus-5-5 at medium to openai-codex/gpt-6.3-astra at medium '
+            ['toolResult', 'Switched from anthropic/claude-opus-5-6 at medium to openai-codex/gpt-6.3-astra at medium '
                            '(openai-codex preferred for plan).']])
 
     def test_pi_route_falls_back_when_the_preferred_quota_is_exhausted(self):
@@ -668,18 +668,18 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': ['available']})
         fallback, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5', thinking='high'))
         self.assertEqual(fallback, [
-            ['setModel', 'anthropic/claude-opus-5-5'], ['setThinkingLevel', 'medium'],
-            ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at high to anthropic/claude-opus-5-5 at medium '
+            ['setModel', 'anthropic/claude-opus-5-6'], ['setThinkingLevel', 'medium'],
+            ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at high to anthropic/claude-opus-5-6 at medium '
                            '(openai-codex quota exhausted).']])
 
     def test_pi_route_pr_bump_release_falls_back_to_terra_when_anthropic_is_exhausted(self):
         self.use_routes({**self.ROUTED, 'pr-bump-release': ['anthropic/claude-haiku-5-5:medium', 'openai-codex/gpt-6.1-terra:medium']})
         self.with_quota_probe({'anthropic': ['exhausted'], 'openai-codex': ['available']})
-        fallback, = self.run_steps({**self.use_phase('pr-bump-release', 'anthropic/claude-opus-5-5'),
+        fallback, = self.run_steps({**self.use_phase('pr-bump-release', 'anthropic/claude-opus-5-6'),
                                     'models': self.ROUTE_MODELS + ['openai-codex/gpt-6.1-terra']})
         self.assertEqual(fallback, [
             ['setModel', 'openai-codex/gpt-6.1-terra'], ['setThinkingLevel', 'medium'],
-            ['toolResult', 'Switched from anthropic/claude-opus-5-5 at medium to openai-codex/gpt-6.1-terra at medium '
+            ['toolResult', 'Switched from anthropic/claude-opus-5-6 at medium to openai-codex/gpt-6.1-terra at medium '
                            '(anthropic quota exhausted).']])
 
     def test_pi_route_stops_when_both_quotas_are_exhausted(self):
@@ -715,14 +715,14 @@ class PiHandoffExtensionTests(unittest.TestCase):
             with self.subTest(reading=reading):
                 self.with_quota_probe({'openai-codex': [reading], 'anthropic': ['available']})
                 chosen, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
-                expected = 'anthropic/claude-opus-5-5' if exhausted else 'openai-codex/gpt-6.3-astra'
+                expected = 'anthropic/claude-opus-5-6' if exhausted else 'openai-codex/gpt-6.3-astra'
                 self.assertIn(['setModel', expected], chosen)
 
     def test_stale_fallback_reading_does_not_block_the_route(self):
         self.use_routes(self.ROUTED)
         self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': [self.STALE]})
         fallback, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
-        self.assertIn(['setModel', 'anthropic/claude-opus-5-5'], fallback)
+        self.assertIn(['setModel', 'anthropic/claude-opus-5-6'], fallback)
 
     def test_quota_error_on_the_routed_cell_fails_over_once_mid_run(self):
         self.use_routes(self.ROUTED)
@@ -731,18 +731,18 @@ class PiHandoffExtensionTests(unittest.TestCase):
             self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
             self.message_end('openai-codex', 'gpt-6.3-astra'),
             self.settle('openai-codex/gpt-6.3-astra'),
-            self.message_end('anthropic', 'claude-opus-5-5'),
-            self.settle('anthropic/claude-opus-5-5'))
+            self.message_end('anthropic', 'claude-opus-5-6'),
+            self.settle('anthropic/claude-opus-5-6'))
         self.assertEqual(routed[-1][0], 'toolResult')
         self.assertEqual((error, fallback_error), ([], []))
         self.assertEqual(switched, [
-            ['setModel', 'anthropic/claude-opus-5-5'], ['setThinkingLevel', 'medium'],
-            ['notify', 'Switched from openai-codex/gpt-6.3-astra at medium to anthropic/claude-opus-5-5 at medium '
+            ['setModel', 'anthropic/claude-opus-5-6'], ['setThinkingLevel', 'medium'],
+            ['notify', 'Switched from openai-codex/gpt-6.3-astra at medium to anthropic/claude-opus-5-6 at medium '
                        '(openai-codex quota exhausted mid-run)', 'warning'],
             ['result', {'entries': [
                 {'type': 'custom', 'customType': TYPE, 'data': {'state': 'quota-failover',
                                                                'from': 'openai-codex/gpt-6.3-astra',
-                                                               'to': 'anthropic/claude-opus-5-5'}},
+                                                               'to': 'anthropic/claude-opus-5-6'}},
                 {'type': 'custom_message', 'customType': 'agent-config-quota-failover',
                  'content': 'The previous model hit its subscription quota; continue the task from where it stopped.',
                  'display': False}], 'continue': True}]])
@@ -760,7 +760,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
             choose, error, settle)
         self.assertEqual(manual, [])
         for switched in (first, rearmed):
-            self.assertIn(['setModel', 'anthropic/claude-opus-5-5'], switched)
+            self.assertIn(['setModel', 'anthropic/claude-opus-5-6'], switched)
 
     def test_quota_failover_stops_when_both_quotas_are_exhausted(self):
         self.use_routes(self.ROUTED)
@@ -775,9 +775,9 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.use_routes({'review-deep': self.ROUTED['plan']})
         model = 'openai-codex/gpt-6.3-astra'
         cases = [
-            ('available', True, 'anthropic/claude-opus-5-5 at medium (openai-codex quota exhausted mid-run)'),
+            ('available', True, 'anthropic/claude-opus-5-6 at medium (openai-codex quota exhausted mid-run)'),
             ('exhausted', True, 'both openai-codex and anthropic quotas are exhausted for phase review-deep'),
-            ('available', False, 'anthropic/claude-opus-5-5 has no configured authentication'),
+            ('available', False, 'anthropic/claude-opus-5-6 has no configured authentication'),
         ]
         for quota, auth, message in cases:
             with self.subTest(quota=quota, auth=auth):
@@ -796,7 +796,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
             'quota unknown': ({'openai-codex': ['available', 'unknown']},
                               [self.message_end('openai-codex', 'gpt-6.3-astra')]),
             'error from another cell': ({'openai-codex': ['available', 'exhausted']},
-                                        [self.message_end('anthropic', 'claude-opus-5-5')]),
+                                        [self.message_end('anthropic', 'claude-opus-5-6')]),
             'message ended normally': ({'openai-codex': ['available', 'exhausted']},
                                        [self.message_end('openai-codex', 'gpt-6.3-astra', stop='stop')]),
         }
@@ -839,9 +839,9 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.with_quota_probe({'openai-codex': ['available'], 'anthropic': ['exhausted']})
         *_, settle = self.run_steps(
             self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
-            self.selected('anthropic', 'claude-opus-5-5'),
-            self.message_end('anthropic', 'claude-opus-5-5'),
-            self.settle('anthropic/claude-opus-5-5'))
+            self.selected('anthropic', 'claude-opus-5-6'),
+            self.message_end('anthropic', 'claude-opus-5-6'),
+            self.settle('anthropic/claude-opus-5-6'))
         self.assertIn(['setModel', 'openai-codex/gpt-6.3-astra'], settle)
 
     def test_quota_probe_that_prints_too_much_reads_as_unknown(self):
@@ -876,7 +876,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertIn(['abort'], handoff)
         self.assertEqual(settle, [])
 
-    def preview(self, phase, model='anthropic/claude-opus-5-5'):
+    def preview(self, phase, model='anthropic/claude-opus-5-6'):
         return {**self.use_phase(phase, model), 'params': {'phase': phase, 'preview': True}}
 
     def launch(self, phase, model, has_ui=False, thinking='medium', **extra):
@@ -893,13 +893,13 @@ class PiHandoffExtensionTests(unittest.TestCase):
         plan, diag = self.run_steps(self.preview('plan'), self.preview('diag'))
         self.assertEqual(plan, [['toolResult',
             'Phase plan is routed by quota: preferred openai-codex/gpt-6.3-astra at medium, fallback '
-            'anthropic/claude-opus-5-5 at medium. Current choice: anthropic/claude-opus-5-5 at medium (openai-codex quota '
-            'exhausted). Launch flags: --provider anthropic --model claude-opus-5-5 --thinking medium '
+            'anthropic/claude-opus-5-6 at medium. Current choice: anthropic/claude-opus-5-6 at medium (openai-codex quota '
+            'exhausted). Launch flags: --provider anthropic --model claude-opus-5-6 --thinking medium '
             '--agent-config-phase plan']])
         self.assertEqual(diag, [['toolResult',
             'Phase diag is routed by quota: preferred openai-codex/gpt-6.3-astra at medium, fallback '
-            'anthropic/claude-opus-5-5 at medium. Current choice: anthropic/claude-opus-5-5 at medium (openai-codex quota '
-            'exhausted). Launch flags: --provider anthropic --model claude-opus-5-5 --thinking medium '
+            'anthropic/claude-opus-5-6 at medium. Current choice: anthropic/claude-opus-5-6 at medium (openai-codex quota '
+            'exhausted). Launch flags: --provider anthropic --model claude-opus-5-6 --thinking medium '
             '--agent-config-phase diag']])
 
     def test_unrouted_review_preview_defers_to_the_review_table_without_probing(self):
@@ -948,7 +948,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.use_routes(self.ROUTED)
         self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': ['exhausted']})
         named, both = self.run_steps(
-            {**self.use_phase('plan', 'anthropic/claude-opus-5-5'), 'params': {'model': 'opus', 'preview': True}},
+            {**self.use_phase('plan', 'anthropic/claude-opus-5-6'), 'params': {'model': 'opus', 'preview': True}},
             self.preview('plan'))
         self.assertEqual(named, [['toolError', 'preview needs a phase']])
         self.assertEqual(both, [['toolError', 'both openai-codex and anthropic quotas are exhausted for phase plan']])
@@ -957,13 +957,13 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.use_routes(self.ROUTED)
         self.with_quota_probe({'openai-codex': ['available', 'exhausted'], 'anthropic': ['available']})
         start, prompt, _, settle = self.run_steps(
-            self.launch('plan', 'anthropic/claude-opus-5-5'),
+            self.launch('plan', 'anthropic/claude-opus-5-6'),
             self.prompt('openai-codex/gpt-6.3-astra'),
             self.message_end('openai-codex', 'gpt-6.3-astra'),
             self.settle('openai-codex/gpt-6.3-astra'))
         self.assertEqual(start, [
             ['setModel', 'openai-codex/gpt-6.3-astra'], ['setThinkingLevel', 'medium'],
-            ['stderr', '--agent-config-phase plan: Switched from anthropic/claude-opus-5-5 at medium to '
+            ['stderr', '--agent-config-phase plan: Switched from anthropic/claude-opus-5-6 at medium to '
                        'openai-codex/gpt-6.3-astra at medium (openai-codex preferred for plan).\n']])
         self.assertEqual(prompt, [])
         self.assertEqual(settle[-1][1]['continue'], True)
@@ -976,8 +976,8 @@ class PiHandoffExtensionTests(unittest.TestCase):
         for phase, reason in cases.items():
             with self.subTest(phase):
                 message = f'--agent-config-phase {phase}: {reason}; nothing was sent'
-                start, prompt = self.run_steps(self.launch(phase, 'anthropic/claude-opus-5-5'),
-                                               self.prompt('anthropic/claude-opus-5-5'))
+                start, prompt = self.run_steps(self.launch(phase, 'anthropic/claude-opus-5-6'),
+                                               self.prompt('anthropic/claude-opus-5-6'))
                 self.assertEqual(start, [])
                 self.assertEqual(prompt, [['stderr', message + '\n'], ['result', {'action': 'handled'}],
                                           ['exitCode', 1]])
@@ -986,10 +986,10 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.use_routes(self.ROUTED)
         self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': ['exhausted']})
         _, blocked, _, after = self.run_steps(
-            self.launch('plan', 'anthropic/claude-opus-5-5', has_ui=True),
-            self.prompt('anthropic/claude-opus-5-5', has_ui=True),
+            self.launch('plan', 'anthropic/claude-opus-5-6', has_ui=True),
+            self.prompt('anthropic/claude-opus-5-6', has_ui=True),
             self.session_step(event='model_select', payload={'source': 'set'}),
-            self.prompt('anthropic/claude-opus-5-5', has_ui=True))
+            self.prompt('anthropic/claude-opus-5-6', has_ui=True))
         self.assertEqual(blocked, [
             ['notify', '--agent-config-phase plan: both openai-codex and anthropic quotas are exhausted for phase plan; '
                        'nothing was sent', 'error'],
@@ -1000,9 +1000,9 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.use_routes(self.ROUTED)
         self.with_quota_probe({'openai-codex': ['available'], 'anthropic': ['available']})
         usage, plain, resumed = self.run_steps(
-            self.launch('plan', 'anthropic/claude-opus-5-5', argv=['--usage']),
-            {**self.launch('plan', 'anthropic/claude-opus-5-5'), 'flags': {}},
-            {**self.launch('plan', 'anthropic/claude-opus-5-5'), 'payload': {'reason': 'new'}})
+            self.launch('plan', 'anthropic/claude-opus-5-6', argv=['--usage']),
+            {**self.launch('plan', 'anthropic/claude-opus-5-6'), 'flags': {}},
+            {**self.launch('plan', 'anthropic/claude-opus-5-6'), 'payload': {'reason': 'new'}})
         self.assertEqual((usage, plain, resumed), ([], [], []))
         self.assertFalse((self.root / 'probes.log').exists())
 
@@ -1499,11 +1499,11 @@ class PiHandoffGeneratorTests(unittest.TestCase):
             pi_extension.render_handoff(self.source, [self.source, private])
 
     def test_quota_routes_come_from_the_single_source_that_ships_them(self):
-        routes = {'routes': {'plan': ['openai-codex/gpt-6.3-astra:medium', 'anthropic/claude-opus-5-5:medium']}}
+        routes = {'routes': {'plan': ['openai-codex/gpt-6.3-astra:medium', 'anthropic/claude-opus-5-6:medium']}}
         (self.source / 'settings').mkdir(exist_ok=True)
         (self.source / 'settings/pi-routes.json').write_text(json.dumps(routes))
         text = pi_extension.render_handoff(self.source)
-        self.assertIn('const ROUTES: Record<string, [RouteCell, RouteCell]> | null = {"plan": [{"provider": "openai-codex", "id": "gpt-6.3-astra", "effort": "medium"}, {"provider": "anthropic", "id": "claude-opus-5-5", "effort": "medium"}]};', text)
+        self.assertIn('const ROUTES: Record<string, [RouteCell, RouteCell]> | null = {"plan": [{"provider": "openai-codex", "id": "gpt-6.3-astra", "effort": "medium"}, {"provider": "anthropic", "id": "claude-opus-5-6", "effort": "medium"}]};', text)
         (self.source / 'settings/pi-routes.json').unlink()
         self.assertIn('const ROUTES: Record<string, [RouteCell, RouteCell]> | null = null;', pi_extension.render_handoff(self.source))
 

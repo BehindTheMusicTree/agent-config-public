@@ -15,7 +15,7 @@ installer_spec.loader.exec_module(installer)
 MATRIX = {
     'maxEffort': 'medium',
     'models': {
-        'anthropic': {'standard': 'claude-sonnet-5-5/medium', 'deep': 'claude-opus-5-5/medium'},
+        'anthropic': {'standard': 'claude-sonnet-5-6/medium', 'deep': 'claude-opus-5-6/medium'},
         'openai-codex': {'standard': 'gpt-6.2-sol/medium', 'deep': 'gpt-6.3-astra/medium'},
     },
 }
@@ -58,15 +58,15 @@ class ReviewModelsTests(unittest.TestCase):
         for agent, entry in (('pi', 'AGENTS.md'), ('kiro', 'steering/AGENTS.md')):
             with self.subTest(agent=agent):
                 text = installer.render_sources(sources, agent)[entry]
-                self.assertIn('| anthropic | claude-sonnet-5-5/medium | claude-opus-5-5/medium |', text)
+                self.assertIn('| anthropic | claude-sonnet-5-6/medium | claude-opus-5-6/medium |', text)
                 self.assertIn('| openai-codex | gpt-6.2-sol/medium | gpt-6.3-astra/medium |', text)
-                self.assertIn('Kiro model IDs for the anthropic row: standard `claude-sonnet-5.5`, '
-                              'deep `claude-opus-5.5`.', text)
+                self.assertIn('Kiro model IDs for the anthropic row: standard `claude-sonnet-5.6`, '
+                              'deep `claude-opus-5.6`.', text)
                 self.assertIn('above `medium`', text)
                 self.assertNotIn('Claude Code', text)
 
     def test_kiro_model_ids_use_catalog_dots(self):
-        self.assertEqual(review_models.kiro_model('claude-sonnet-5-5'), 'claude-sonnet-5.5')
+        self.assertEqual(review_models.kiro_model('claude-sonnet-5-6'), 'claude-sonnet-5.6')
         self.assertEqual(review_models.kiro_model('claude-opus-4-8'), 'claude-opus-4.8')
         self.assertEqual(review_models.kiro_model('claude-haiku-5'), 'claude-haiku-5')
 
@@ -78,12 +78,12 @@ class ReviewModelsTests(unittest.TestCase):
 
     def test_invalid_matrices_are_rejected(self):
         cases = {
-            'missing depth': self.variant(anthropic={'standard': 'claude-sonnet-5-5/medium'}),
+            'missing depth': self.variant(anthropic={'standard': 'claude-sonnet-5-6/medium'}),
             'unknown provider': self.variant(kiro={'standard': 'a/low', 'deep': 'b/low'}),
-            'unknown effort': self.variant(anthropic={'standard': 'claude-sonnet-5-5/huge', 'deep': 'claude-opus-5-5/low'}),
+            'unknown effort': self.variant(anthropic={'standard': 'claude-sonnet-5-6/huge', 'deep': 'claude-opus-5-6/low'}),
             'codex effort unknown to Codex': self.variant(**{'openai-codex': {'standard': 'gpt-6.2-sol/off', 'deep': 'gpt-6.3-astra/low'}}),
-            'missing effort': self.variant(anthropic={'standard': 'claude-sonnet-5-5', 'deep': 'claude-opus-5-5/low'}),
-            'non-claude anthropic model': self.variant(anthropic={'standard': 'sonnet/low', 'deep': 'claude-opus-5-5/low'}),
+            'missing effort': self.variant(anthropic={'standard': 'claude-sonnet-5-6', 'deep': 'claude-opus-5-6/low'}),
+            'non-claude anthropic model': self.variant(anthropic={'standard': 'sonnet/low', 'deep': 'claude-opus-5-6/low'}),
             'unknown cap': dict(MATRIX, maxEffort='extreme'),
             'extra key': dict(MATRIX, extra=True),
         }

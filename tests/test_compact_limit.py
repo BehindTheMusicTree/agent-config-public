@@ -16,7 +16,7 @@ spec.loader.exec_module(compact)
 POLICY = {
     'targetTokens': 145000,
     'piContextWindows': {'openai-codex/gpt-6.2-sol': 500000, 'openai-codex/gpt-6.1-terra': 500000,
-                         'anthropic/claude-opus-5-5': 1000000},
+                         'anthropic/claude-opus-5-6': 1000000},
     'alignPiWindows': ['openai-codex/gpt-6.2-sol', 'openai-codex/gpt-6.1-terra'],
 }
 
@@ -81,16 +81,16 @@ class CompactLimitTests(unittest.TestCase):
         (self.private / 'instructions/global.md').write_text(text)
 
     def test_policy_must_cover_pi_models_named_by_handoff_and_review_tables(self):
-        self.write_policy({**POLICY, 'piContextWindows': {**POLICY['piContextWindows'], 'anthropic/claude-sonnet-5-5': 1000000}})
+        self.write_policy({**POLICY, 'piContextWindows': {**POLICY['piContextWindows'], 'anthropic/claude-sonnet-5-6': 1000000}})
         self.write_handoff('## Handoff models\n\n'
                            '| phase | claude | codex | kiro |\n| --- | --- | --- | --- |\n'
-                           '| plan | opus/medium | gpt-6.2-sol/medium | claude-opus-5.5 |\n'
-                           '| plan-complex | opus/medium | gpt-6.3-astra/medium | claude-opus-5.5 |\n'
+                           '| plan | opus/medium | gpt-6.2-sol/medium | claude-opus-5.6 |\n'
+                           '| plan-complex | opus/medium | gpt-6.3-astra/medium | claude-opus-5.6 |\n'
                            '| implement | haiku/xhigh | gpt-6.2-sol/medium | auto |\n'
                            '| pr-bump-release | haiku/medium | gpt-6.1-terra/medium | auto |\n')
         (self.private / 'settings/review-models.json').write_text(json.dumps({
             'maxEffort': 'medium', 'models': {
-                'anthropic': {'standard': 'claude-sonnet-5-5/medium', 'deep': 'claude-opus-5-5/medium'},
+                'anthropic': {'standard': 'claude-sonnet-5-6/medium', 'deep': 'claude-opus-5-6/medium'},
                 'openai-codex': {'standard': 'gpt-6.2-sol/medium', 'deep': 'gpt-6.3-astra/medium'}}}))
         with self.assertRaises(ValueError) as caught:
             self.policy()
@@ -98,7 +98,7 @@ class CompactLimitTests(unittest.TestCase):
                          'anthropic/claude-haiku-* (Handoff models implement, pr-bump-release), '
                          'openai-codex/gpt-6.3-astra (Handoff models plan-complex; review-models openai-codex.deep)')
         self.write_policy({**POLICY, 'piContextWindows': {
-            **POLICY['piContextWindows'], 'anthropic/claude-sonnet-5-5': 1000000,
+            **POLICY['piContextWindows'], 'anthropic/claude-sonnet-5-6': 1000000,
             'anthropic/claude-haiku-5-5': 1000000, 'openai-codex/gpt-6.3-astra': 272000}})
         self.assertEqual(self.policy()['pi_windows']['openai-codex/gpt-6.3-astra'], 272000)
 
@@ -139,7 +139,7 @@ class CompactLimitTests(unittest.TestCase):
         self.assertEqual(compaction['modelOverrides'], {
             'openai-codex/gpt-6.2-sol': {'reserveTokens': 355000, 'note': 'x'},
             'openai-codex/gpt-6.1-terra': {'reserveTokens': 355000},
-            'anthropic/claude-opus-5-5': {'reserveTokens': 855000},
+            'anthropic/claude-opus-5-6': {'reserveTokens': 855000},
             'other/m': {'reserveTokens': 9}})
         self.assertEqual(changes['models.json']['providers'], {
             'openai-codex': {'baseUrl': 'u', 'modelOverrides': {
@@ -187,13 +187,13 @@ class CompactLimitTests(unittest.TestCase):
         self.write_policy({**POLICY, 'kiroContextWindow': 1000000})
         (self.kiro / 'settings').mkdir()
         (self.kiro / 'settings/cli.json').write_text(json.dumps({
-            'chat.defaultModel': 'claude-opus-5.5', 'compaction.autoCompactionThreshold': 80,
+            'chat.defaultModel': 'claude-opus-5.6', 'compaction.autoCompactionThreshold': 80,
             'chat.disableAutoCompaction': True}))
         self.assertEqual(self.policy()['kiro_threshold'], Decimal('12.00'))
         [(path, _, after)] = compact.prepare_kiro(self.policy(), self.kiro)
         self.assertEqual(path, self.kiro / 'settings/cli.json')
         self.assertEqual(json.loads(after['text']), {
-            'chat.defaultModel': 'claude-opus-5.5', 'compaction.autoCompactionThreshold': 12,
+            'chat.defaultModel': 'claude-opus-5.6', 'compaction.autoCompactionThreshold': 12,
             'chat.disableAutoCompaction': False})
 
     def test_kiro_is_idempotent_creates_missing_file_and_refuses_bad_files(self):
