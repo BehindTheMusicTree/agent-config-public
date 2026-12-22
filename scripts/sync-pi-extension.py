@@ -574,7 +574,9 @@ const CLAUDE_TIERS = new Set(["opus", "sonnet", "haiku"]);
 // The usage extension's identity in `pi --usage` output and the provider name it reports per Pi provider.
 const QUOTA_EXTENSION = "@hk_net/pi-usage-bars";
 const QUOTA_NAMES: Record<string, string> = { anthropic: "claude", "openai-codex": "codex" };
-const QUOTA_PROBE_MS = 5000;
+// The usage extension allows itself 12 s per request and 4 s for its cache lock, on top of Pi's startup on a loaded
+// machine.
+const QUOTA_PROBE_MS = 30_000;
 const QUOTA_OUTPUT_MAX = 64 * 1024;
 // The CLI flag that starts a session on a routed phase's cell, such as the separate deep reviewer.
 const PHASE_FLAG = "agent-config-phase";
@@ -591,6 +593,7 @@ const LAUNCH_META = "agent-config-launch-v1: ";
 
 type ThinkingLevel = Parameters<ExtensionAPI["setThinkingLevel"]>[0];
 type Part = { type?: string; text?: unknown };
+type Quota = { state: "exhausted" | "available" } | { state: "unknown"; why: string };
 type Data = { state?: string; provider?: string; model?: string; thinking?: ThinkingLevel | null; phase?: string };
 type Launch = {
   dir: string;
@@ -1356,8 +1359,8 @@ export default function (pi: ExtensionAPI) {
   };
 
   // Reads a cell's subscription quota through the usage extension, in its own `pi` process so this session is
-  // untouched. "exhausted" only when a visible window is at 100 percent; anything unreadable is "unknown", never exhausted.
-  const quotaOf = (cell: RouteCell): Promise<"exhausted" | "available" | "unknown"> =>
+  // untouched. "exhausted" only when a visible window is at 100 percent; anything unreadable is "unknown", with the reason why, never exhausted.
+  const quotaOf = (cell: RouteCell): Promise<Quota> =>
     new Promise((done) => {
       const child = spawn("pi", ["-p", "--no-session", "--provider", cell.provider, "--model", cell.id, "--usage"], {
         stdio: ["ignore", "pipe", "pipe"],
@@ -1366,26 +1369,27 @@ export default function (pi: ExtensionAPI) {
       let settled = false;
       // Settles once. The pipes are released as well as the child: a grandchild holding them open would otherwise keep
       // writing into the output after the child is gone.
-      const settle = (state: "exhausted" | "available" | "unknown") => {
+      const settle = (quota: Quota) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         child.kill("SIGKILL");
         child.stdout.destroy();
         child.stderr.destroy();
-        done(state);
+        done(quota);
       };
+      const unknown = (why: string) => settle({ state: "unknown", why });
       // Resolves at the deadline: a grandchild holding the pipes open must not keep the session waiting.
-      const timer = setTimeout(() => settle("unknown"), QUOTA_PROBE_MS);
+      const timer = setTimeout(() => unknown(`no answer in ${QUOTA_PROBE_MS / 1000} s`), QUOTA_PROBE_MS);
       // The usage line is short; a probe that prints more is stopped and read as unknown.
       const collect = (chunk: Buffer) => {
         if (settled) return;
         output += chunk;
-        if (output.length > QUOTA_OUTPUT_MAX) settle("unknown");
+        if (output.length > QUOTA_OUTPUT_MAX) unknown("too much output");
       };
       child.stdout.on("data", collect);
       child.stderr.on("data", collect);
-      child.on("error", () => settle("unknown"));
+      child.on("error", (error) => unknown(`pi did not start: ${error.message}`));
       child.on("close", () => {
         const name = QUOTA_NAMES[cell.provider];
         for (const line of output.split("\n")) {
@@ -1398,7 +1402,8 @@ export default function (pi: ExtensionAPI) {
           if (data?.extension !== QUOTA_EXTENSION || data.provider !== name) continue;
           // During a cooldown the last successful reading can still have status "ok". Even in the fresh cache,
           // one window may have reset while the other is still exhausted.
-          if (data.status !== "ok" || data.stale === true) return settle("unknown");
+          if (data.status !== "ok") return unknown(`usage error: ${data.error ?? data.status}`);
+          if (data.stale === true) return unknown("stale reading");
           const now = Date.now();
           const current = (resetsAt: unknown) =>
             resetsAt == null || (typeof resetsAt === "string" && Date.parse(resetsAt) > now);
@@ -1407,26 +1412,30 @@ export default function (pi: ExtensionAPI) {
             data.weeklyHidden || !current(data.weeklyResetsAt) ? null : data.weekly,
           ];
           const visible = windows.filter((w): w is number => typeof w === "number" && Number.isFinite(w));
-          if (!visible.length) return settle("unknown");
-          return settle(visible.some((w) => w >= 100) ? "exhausted" : "available");
+          if (!visible.length) return unknown("no current window");
+          return settle({ state: visible.some((w) => w >= 100) ? "exhausted" : "available" });
         }
-        settle("unknown");
+        unknown("no usage reading");
       });
     });
+  const unread = (cell: RouteCell, quota: Quota) =>
+    quota.state === "unknown" ? `, ${cell.provider} quota unknown: ${quota.why}` : "";
 
   // A phase with a quota route runs on its preferred cell unless that provider's quota is exhausted; then on the
   // fallback, which must not be exhausted too. The reason is reported with the change.
   const chooseRoute = async (phase: string, cells: [RouteCell, RouteCell]) => {
     const [preferred, fallback] = cells;
-    const exhausted = (await quotaOf(preferred)) === "exhausted";
-    if (exhausted && (await quotaOf(fallback)) === "exhausted") {
+    const first = await quotaOf(preferred);
+    const exhausted = first.state === "exhausted";
+    const second = exhausted ? await quotaOf(fallback) : null;
+    if (second?.state === "exhausted") {
       throw new Error(`both ${preferred.provider} and ${fallback.provider} quotas are exhausted for phase ${phase}`);
     }
     // The cells were picked before the probe: only name the boost when they are its own.
     const boost = BOOST?.routes[phase] === cells ? `, limit boost until ${new Date(BOOST.until).toISOString()}` : "";
-    const reason = exhausted
-      ? `${preferred.provider} quota exhausted`
-      : `${preferred.provider} preferred for ${phase}${boost}`;
+    const reason = second
+      ? `${preferred.provider} quota exhausted${unread(fallback, second)}`
+      : `${preferred.provider} preferred for ${phase}${boost}${unread(preferred, first)}`;
     return { index: (exhausted ? 1 : 0) as 0 | 1, cell: exhausted ? fallback : preferred, reason };
   };
   const routePhase = async (ctx: ExtensionContext, phase: string, route: [RouteCell, RouteCell]) => {
@@ -1463,17 +1472,24 @@ export default function (pi: ExtensionAPI) {
       const route = activeRoute;
       if (!failed || !route || route.failedOver || event.outcome !== "error" || handoff || pending) return;
       const active = route.cells[route.index];
-      if ((await quotaOf(active)) !== "exhausted") return;
+      const failedQuota = await quotaOf(active);
+      if (failedQuota.state === "unknown") {
+        report(ctx, `No quota failover for phase ${route.phase}: ${active.provider} quota unknown: ${failedQuota.why}`, "warning");
+      }
+      if (failedQuota.state !== "exhausted") return;
       const otherIndex = route.index === 0 ? 1 : 0;
       const other = route.cells[otherIndex];
-      if ((await quotaOf(other)) === "exhausted") {
+      const otherQuota = await quotaOf(other);
+      // The probes can take a minute: a model or phase chosen in the meantime wins.
+      if (activeRoute !== route || route.cells[route.index] !== active) return;
+      if (otherQuota.state === "exhausted") {
         report(ctx, `both ${active.provider} and ${other.provider} quotas are exhausted for phase ${route.phase}`, "error");
         return;
       }
       const { before, after } = await applyModel(ctx, { provider: other.provider, id: other.id, effort: other.effort });
       route.index = otherIndex;
       route.failedOver = true;
-      report(ctx, `Switched from ${before} to ${after} (${active.provider} quota exhausted mid-run)`, "warning");
+      report(ctx, `Switched from ${before} to ${after} (${active.provider} quota exhausted mid-run${unread(other, otherQuota)})`, "warning");
       const data = { state: "quota-failover", from: `${active.provider}/${active.id}`, to: `${other.provider}/${other.id}` };
       return {
         entries: [
