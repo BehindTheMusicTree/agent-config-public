@@ -2,6 +2,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -148,6 +149,89 @@ class RemoteReleaseTests(unittest.TestCase):
                 self.assertEqual(remote.synchronize_profile({}, releases, homes, install_cli=True), sources)
                 self.assertEqual((sync.synced, sync.installs), (3, 1))
         self.assertEqual(retired_calls(), [])
+
+    def runtime_fixture(self):
+        directory = tempfile.TemporaryDirectory(prefix='runtime pair ')
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+
+        def pair(public, private):
+            sources = {name: root / 'releases/sources' / name / (digit * 40)
+                       for name, digit in [('public', public), ('private', private)]}
+            for name, source in sources.items():
+                (source / 'scripts').mkdir(parents=True, exist_ok=True)
+                (source / 'scripts/sync-local-release.py').write_text('')
+                (source / 'content').write_text(f'{name} {source.name}')
+            return sources
+
+        return root, pair
+
+    def synchronize(self, root, sources):
+        with patch.object(remote, 'prepare_profile', return_value=sources), \
+                patch.object(remote, 'load_snapshot_sync', return_value=FakeSync()):
+            return remote.synchronize_profile({}, root / 'releases', {'kiro': root / 'kiro', 'pi': root / 'pi'})
+
+    def runtime_content(self, root):
+        return [(path / 'content').read_text() for path in remote.runtime_roots(root).values()]
+
+    def test_runtime_links_switch_both_sources_and_keep_earlier_pairs(self):
+        root, pair = self.runtime_fixture()
+        first, second = pair('a', 'b'), pair('c', 'd')
+        self.synchronize(root, first)
+        self.assertEqual(self.runtime_content(root), [f'public {"a" * 40}', f'private {"b" * 40}'])
+        self.synchronize(root, second)
+        self.assertEqual(self.runtime_content(root), [f'public {"c" * 40}', f'private {"d" * 40}'])
+        self.assertTrue(remote.pair_matches(remote.runtime_pair(root, first), first))
+        self.assertFalse(Path(os.readlink(root / 'runtime')).is_absolute())
+
+    def test_check_reports_a_missing_runtime_link_and_the_next_sync_repairs_it(self):
+        root, pair = self.runtime_fixture()
+        sources = pair('a', 'b')
+        self.synchronize(root, sources)
+        (root / 'runtime').unlink()
+        with patch.object(remote, 'prepare_profile', return_value=sources), \
+                patch.object(remote, 'load_snapshot_sync', return_value=FakeSync()):
+            with self.assertRaisesRegex(ValueError, 'Runtime links'):
+                remote.check_profile({}, root / 'releases', {})
+        self.assertFalse((root / 'runtime').exists(), 'a check must not repair')
+        self.synchronize(root, sources)
+        self.assertEqual(len(self.runtime_content(root)), 2)
+
+    def test_an_interrupted_publication_is_repaired_by_the_next_sync(self):
+        root, pair = self.runtime_fixture()
+        first, second = pair('a', 'b'), pair('c', 'd')
+        self.synchronize(root, first)
+        replace = os.replace
+
+        def fail_on_runtime(source, target):
+            if Path(target) == root / 'runtime':
+                raise OSError('interrupted')
+            replace(source, target)
+
+        with patch.object(remote.os, 'replace', side_effect=fail_on_runtime):
+            with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+                self.synchronize(root, second)
+        self.assertEqual(self.runtime_content(root)[0], f'public {"a" * 40}')
+        self.synchronize(root, second)
+        self.assertEqual(self.runtime_content(root)[0], f'public {"c" * 40}')
+
+    def test_unmanaged_runtime_paths_are_refused_before_installing(self):
+        for create in (lambda root: (root / 'runtime').mkdir(),
+                       lambda root: (root / 'runtime').symlink_to(root),
+                       lambda root: (root / 'runtime-pairs').symlink_to(root)):
+            root, pair = self.runtime_fixture()
+            create(root)
+            with patch.object(remote, 'prepare_profile', side_effect=AssertionError('installed')):
+                with self.assertRaisesRegex(ValueError, 'unmanaged runtime'):
+                    remote.synchronize_profile({}, root / 'releases', {})
+
+    def test_a_modified_runtime_pair_is_refused(self):
+        root, pair = self.runtime_fixture()
+        sources = pair('a', 'b')
+        self.synchronize(root, sources)
+        (remote.runtime_pair(root, sources) / 'extra').write_text('')
+        with self.assertRaisesRegex(RuntimeError, 'modified runtime pair'):
+            self.synchronize(root, sources)
 
     def test_installer_is_loaded_from_the_snapshot_not_the_checkout(self):
         with tempfile.TemporaryDirectory(prefix='snapshot-test-') as directory:

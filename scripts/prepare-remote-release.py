@@ -188,6 +188,61 @@ def record_outcome(releases, message):
         sys.stderr.write(f'alert state not updated: {error}\n')
 
 
+def runtime_roots(base):
+    """Source paths that stay valid across releases; lexical on purpose, so they are never resolved."""
+    return {name: base / 'runtime' / name for name in ('public', 'private')}
+
+
+def runtime_pair(base, sources):
+    return base / 'runtime-pairs' / f'{sources["public"].name}-{sources["private"].name}'
+
+
+def require_managed_runtime(base):
+    pairs = base / 'runtime-pairs'
+    if pairs.is_symlink() or (pairs.exists() and not pairs.is_dir()):
+        raise ValueError(f'Refusing unmanaged runtime pairs: {pairs}')
+    runtime = base / 'runtime'
+    if (runtime.exists() or runtime.is_symlink()) and not (runtime.is_symlink()
+            and Path(os.readlink(runtime)).parent == Path(pairs.name)):
+        raise ValueError(f'Refusing unmanaged runtime link: {runtime}')
+
+
+def pair_matches(pair, sources):
+    return (pair.is_dir() and not pair.is_symlink()
+            and sorted(path.name for path in pair.iterdir()) == sorted(sources)
+            and all((pair / name).is_symlink() and os.readlink(pair / name) == str(source)
+                    for name, source in sources.items()))
+
+
+def publish_runtime(base, sources):
+    """Point base/runtime at both sources in one atomic replace, so the two owners switch together."""
+    require_managed_runtime(base)
+    pair = runtime_pair(base, sources)
+    pair.parent.mkdir(exist_ok=True)
+    if pair.exists() or pair.is_symlink():
+        if not pair_matches(pair, sources):
+            raise ValueError(f'Refusing modified runtime pair: {pair}')
+    else:
+        with tempfile.TemporaryDirectory(prefix='.pair-', dir=pair.parent) as temporary:
+            staged = Path(temporary) / 'pair'
+            staged.mkdir()
+            for name, source in sources.items():
+                (staged / name).symlink_to(source, target_is_directory=True)
+            os.rename(staged, pair)
+    with tempfile.TemporaryDirectory(prefix='.runtime-', dir=base) as temporary:
+        link = Path(temporary) / 'runtime'
+        link.symlink_to(pair.relative_to(base), target_is_directory=True)
+        os.replace(link, base / 'runtime')
+
+
+def check_runtime(base, sources):
+    require_managed_runtime(base)
+    pair = runtime_pair(base, sources)
+    runtime = base / 'runtime'
+    if not (runtime.is_symlink() and os.readlink(runtime) == str(pair.relative_to(base)) and pair_matches(pair, sources)):
+        raise ValueError('Runtime links do not match the active sources')
+
+
 def cli_gaps(sync, homes):
     """Return the graphify CLI gaps; snapshots from before external skills declare none."""
     external = getattr(sync, 'external_skills', None)
@@ -212,6 +267,7 @@ def synchronize_profile(profile, releases, homes, adopt_from=None, install_cli=F
         if (active.exists() and not active.is_symlink()) or (active.is_symlink()
                 and active.resolve().parent != (releases / 'sources/public').resolve()):
             raise ValueError(f'Refusing unmanaged active profile link: {active}')
+        require_managed_runtime(releases.parent)
         if state.exists() and active.is_symlink():
             # A scheduled run never installs the CLI, so a CLI gap must not force a full re-synchronization on every run.
             try:
@@ -235,7 +291,8 @@ def synchronize_profile(profile, releases, homes, adopt_from=None, install_cli=F
                 link = Path(temporary) / 'current-profile'
                 link.symlink_to(sources['public'], target_is_directory=True)
                 os.replace(link, active)
-        except OSError as error:
+            publish_runtime(releases.parent, sources)
+        except (OSError, ValueError) as error:
             raise RuntimeError(f'Sources installed but active profile could not be recorded: {error}') from error
         finally:
             Path(filename).unlink(missing_ok=True)
@@ -260,6 +317,7 @@ def check_profile(profile, releases, homes, require_cli=True):
     active = releases.parent / 'current-profile'
     if not active.is_symlink() or active.resolve() != sources['public']:
         raise ValueError('Active profile updater does not match the public release')
+    check_runtime(releases.parent, sources)
     with tempfile.TemporaryDirectory(prefix='agent-profile-check-') as temporary:
         expected = prepare_profile(profile, Path(temporary) / 'releases')
         for name, source in sources.items():

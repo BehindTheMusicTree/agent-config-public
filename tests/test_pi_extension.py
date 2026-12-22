@@ -67,6 +67,20 @@ def node_command():
     return None
 
 
+class PiExtensionAcrossReleasesTests(unittest.TestCase):
+    # A session keeps the loaded extension until it reloads; its hook path must survive the release that rendered it.
+    @unittest.expectedFailure  # the rendered path still names the release snapshot, not the runtime link
+    def test_the_graphify_hook_path_survives_the_removal_of_the_rendering_release(self):
+        directory = tempfile.TemporaryDirectory(prefix='pi releases ')
+        self.addCleanup(directory.cleanup)
+        release = Path(directory.name).resolve() / 'releases/sources/public' / ('a' * 40)
+        shutil.copytree(ROOT / 'scripts', release / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
+        rendered = pi_extension.render(release)
+        [line] = [line for line in rendered.splitlines() if line.startswith('const SCRIPT = ')]
+        shutil.rmtree(release)
+        self.assertTrue(Path(json.loads(line.removeprefix('const SCRIPT = ').rstrip(';'))).is_file())
+
+
 class PiExtensionTests(unittest.TestCase):
     def setUp(self):
         self.node = node_command()

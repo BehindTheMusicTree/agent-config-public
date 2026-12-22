@@ -2,6 +2,7 @@ import importlib.util
 import io
 import json
 import shlex
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -68,6 +69,33 @@ class SyncKiroHooksTests(unittest.TestCase):
         subprocess.run(command + ['--apply'], capture_output=True, text=True, check=True)
         self.assertTrue(hooks.is_managed(self.path.read_text()))
         self.assertEqual(subprocess.run(command + ['--check'], capture_output=True, text=True).returncode, 0)
+
+
+class KiroHooksAcrossReleasesTests(unittest.TestCase):
+    # Kiro keeps the command it read at startup; it must survive the removal of the release that rendered it.
+    @unittest.expectedFailure  # the rendered command still names the release snapshot, not the runtime link
+    def test_a_captured_command_runs_the_new_release_after_the_old_one_is_removed(self):
+        directory = tempfile.TemporaryDirectory(prefix='kiro releases ')
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name).resolve()
+        sources = {}
+        for name, digit in [('old', 'a'), ('new', 'b'), ('private', 'c')]:
+            sources[name] = base / 'releases/sources' / name / (digit * 40)
+            shutil.copytree(ROOT / 'scripts', sources[name] / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
+        remote = load('remote_release_for_hooks', 'prepare-remote-release.py')
+        remote.publish_runtime(base, {'public': sources['old'], 'private': sources['private']})
+        command = [sys.executable, str(sources['old'] / 'scripts/sync-kiro-hooks.py'),
+                   '--kiro-home', str(base / 'kiro'), '--apply']
+        subprocess.run(command, check=True, capture_output=True)
+        [captured, _] = json.loads((base / 'kiro/hooks' / hooks.NAME).read_text())['hooks']
+        received = base / 'received'
+        recorder = sources['new'] / hooks.SCRIPT
+        recorder.write_text(f'#!/bin/sh\ncat >> {shlex.quote(str(received))}\n')
+        remote.publish_runtime(base, {'public': sources['new'], 'private': sources['private']})
+        shutil.rmtree(sources['old'])
+        subprocess.run(captured['action']['command'], shell=True, input='payload', text=True, check=True,
+                       capture_output=True)
+        self.assertEqual(received.read_text(), 'payload')
 
 
 class KiroHandoffHookTests(unittest.TestCase):
