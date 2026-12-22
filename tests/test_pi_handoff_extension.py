@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -225,9 +226,9 @@ console.log(JSON.stringify(out));
 
 
 # Stand-in for `pi ... --usage`: answers each provider's successive probes from FAKE_PI_QUOTA, the last answer repeating.
-# The line has the usage extension's shape; "unknown" prints nothing.
+# The line has the usage extension's shape; "unknown" prints nothing; "hang" outlasts any short deadline.
 QUOTA_PROBE = '''#!%(python)s
-import json, os, sys
+import json, os, sys, time
 provider = sys.argv[4]
 log = os.environ['FAKE_PI_QUOTA_LOG']
 with open(log, 'a') as handle:
@@ -236,6 +237,9 @@ with open(log) as handle:
     calls = sum(line.strip() == provider for line in handle)
 answers = json.loads(os.environ['FAKE_PI_QUOTA'])[provider]
 answer = answers[min(calls, len(answers)) - 1]
+if answer == 'hang':
+    time.sleep(60)
+    answer = 'exhausted'
 if answer == 'flood':
     print('x' * 200000)
     answer = 'exhausted'
@@ -313,10 +317,17 @@ class PiHandoffExtensionTests(unittest.TestCase):
         (source / 'instructions/global.md').write_text(HANDOFF_TABLE)
         (source / 'references/handoff-offer.json').write_text(OFFER_SETTINGS)
         self.extension = self.root / 'extension.ts'
-        self.extension.write_text(pi_extension.render_handoff(source))
+        self.write_extension()
         self.harness = self.root / 'harness.mjs'
         self.harness.write_text(HARNESS)
         self.with_quota_probe({'anthropic': ['available'], 'openai-codex': ['available']})
+
+    def write_extension(self, probe_ms=600_000):
+        """Renders the extension with its own quota deadline, so a slow fake probe cannot change a routing result."""
+        text, count = re.subn(r'(?m)^const QUOTA_PROBE_MS = [\d_]+;$', f'const QUOTA_PROBE_MS = {probe_ms};',
+                              pi_extension.render_handoff(self.root / 'source'))
+        self.assertEqual(count, 1)
+        self.extension.write_text(text)
 
     def run_steps(self, *steps):
         env = {**os.environ, 'FAKE_PI_HOME': str(self.pi_home), 'FAKE_HELD_ROOT': str(self.root), **self.extra_env}
@@ -370,7 +381,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
         """Ships the quota routes with the extension's source and renders the extension again."""
         (self.root / 'source/settings').mkdir(exist_ok=True)
         (self.root / 'source/settings/pi-routes.json').write_text(json.dumps({'routes': routes, **extra}))
-        self.extension.write_text(pi_extension.render_handoff(self.root / 'source'))
+        self.write_extension()
 
     def use_boost(self, until):
         """ROUTED with an Anthropic boost on implement, ending at until."""
@@ -720,6 +731,13 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': ['exhausted']})
         both, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
         self.assertEqual(both, [['toolError', 'both openai-codex and anthropic quotas are exhausted for phase plan']])
+
+    def test_quota_probe_past_its_deadline_reads_as_unknown(self):
+        self.use_routes(self.ROUTED)
+        self.write_extension(probe_ms=200)
+        self.with_quota_probe({'openai-codex': ['hang']})
+        chosen, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
+        self.assertIn(['setModel', 'openai-codex/gpt-6.3-astra'], chosen)
 
     def test_unknown_quota_keeps_the_preferred_cell(self):
         self.use_routes(self.ROUTED)
