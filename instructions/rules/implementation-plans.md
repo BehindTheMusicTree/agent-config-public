@@ -4,7 +4,7 @@ Use this guide when planning an implementation or deciding whether a handoff is 
 
 ## Levels
 
-- **light**: one repository, an obvious owning component, no open design decision and no complex trigger. Give 3 to 6 lines in chat: cause or goal, files, change, test. Save no file; planning stays on the current model. Waive only the written detail under **Content** (saved plan, fixtures, contract excerpts). The regression-test rule and the checks on the integration revision still apply.
+- **light**: one repository, an obvious owning component, no open design decision and no complex trigger. Give 3 to 6 lines in chat: cause or goal, files, change, test. The limit covers the whole reply, apart from the closing question under **Implementation**: report no search and list no delivery steps (worktree, commit, PR, release). When the request lacks a detail, ask for it in one of those lines. Save no file; planning stays on the current model. Waive only the written detail under **Content** (saved plan, fixtures, contract excerpts). The regression-test rule and the checks on the integration revision still apply.
 - **normal**: everything else. Follow **Content**.
 - **complex**: the work spans several repositories, changes a contract (API, schema, data format), requires a migration, or is performance work (frontend or backend). Follow **Content** and add the rollout order, compatibility and rollback, and the rejected alternatives.
 
