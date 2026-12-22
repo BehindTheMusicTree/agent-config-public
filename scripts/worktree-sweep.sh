@@ -4,12 +4,12 @@
 #
 #   worktree-sweep.sh --git-root <dir> --min-idle-minutes <n> [--log <file>]
 #
-# Every linked worktree under <repo>/.worktrees (marked by new-worktree-setup.sh),
-# <repo>/.claude/worktrees or <repo>/.codex/worktrees of the repositories directly
-# under the git root goes
+# Every linked worktree under <repo>/.worktrees, <repo>/.claude/worktrees or
+# <repo>/.codex/worktrees of the repositories directly under the git root goes
 # to one `clean-repos.sh apply --only-path ...` call, which owns every safety
 # check (merged, clean, no agent session, no process churn, not recently
-# active). The compose projects of each removed worktree are then downed.
+# active). A .worktrees checkout without the new-worktree-setup.sh marker may be
+# manual: it also needs a merged pull request matching its head. The compose projects of each removed worktree are then downed.
 #
 # Only actions, merged worktrees kept in use, skips and failures are printed, so a
 # run with nothing to report is silent.
@@ -58,7 +58,7 @@ add_target() {
   physical="$(canonical_dir "$path")" || return 0
   case "$physical" in
     "$main/.claude/worktrees/"*|"$main/.codex/worktrees/"*) ;;
-    # .worktrees is also a manual location: only checkouts created by new-worktree-setup.sh qualify.
+    # .worktrees is also a manual location: unmarked checkouts need a matching merged pull request.
     "$main/.worktrees/"*)
       # Each skip is logged: a silent skip looks identical to a reaper that never ran.
       gitdir="$(git -C "$physical" rev-parse --absolute-git-dir 2>/dev/null)" || gitdir=""
@@ -67,9 +67,8 @@ add_target() {
       fi
       marker="$gitdir/agent-config-managed"
       if [[ ! -e "$marker" && ! -L "$marker" ]]; then
-        emit "repo=$(basename "$main") skip-worktree=$path reason=managed-marker-missing"; return 0
-      fi
-      if [[ ! -f "$marker" || -L "$marker" || "$(cat "$marker" 2>/dev/null)" != v1 ]]; then
+        unmarked+=("$path")
+      elif [[ ! -f "$marker" || -L "$marker" || "$(cat "$marker" 2>/dev/null)" != v1 ]]; then
         emit "repo=$(basename "$main") skip-worktree=$path reason=managed-marker-invalid"; return 0
       fi
       ;;
@@ -114,15 +113,16 @@ sweep() {
   here="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   truncate_log
   remove_legacy_reapers
-  targets=()
+  targets=() unmarked=()
   collect_targets
   (( ${#targets[@]} )) || return 0
   for path in "${targets[@]}"; do only+=(--only-path "$path"); done
+  for path in ${unmarked[@]+"${unmarked[@]}"}; do only+=(--require-merged-pr "$path"); done
   output="$("$here/clean-repos.sh" apply "$git_root" --min-idle-minutes "$min_idle_minutes" "${only[@]}" 2>&1)" || status=$?
   while IFS= read -r line; do
     if (( status )); then
       emit "$line"
-    elif [[ "$line" =~ ^repo=.*keep-worktree=.*\ reason=(agent-session|recent|process-churn|caller-worktree|equivalent-not-enabled) ]] ||
+    elif [[ "$line" =~ ^repo=.*keep-worktree=.*\ reason=(agent-session|recent|process-churn|caller-worktree|equivalent-not-enabled|managed-marker-missing) ]] ||
          [[ "$line" =~ ^repo=.*(removed-worktree=|deleted-local=|deleted-remote=|deleted-handoff|skip-worktree=|skip-local=|skip-remote=|status=) ]]; then
       emit "$line"
     fi
