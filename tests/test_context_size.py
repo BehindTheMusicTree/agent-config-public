@@ -38,7 +38,7 @@ class ContextSizeTests(unittest.TestCase):
 
     def test_settings_are_valid(self):
         self.assertEqual(ctx.load_settings(), 77000)
-        self.assertEqual(ctx.load_pi_settings(), (77000, 130000, 60))
+        self.assertEqual(ctx.load_pi_settings(), (77000, 130000, 20))
 
     def write_pi(self, rows):
         path = self.home / 'Pi session.jsonl'

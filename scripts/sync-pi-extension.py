@@ -1052,7 +1052,12 @@ export default function (pi: ExtensionAPI) {
     const relay = () => controller.abort();
     ctx.signal?.addEventListener("abort", relay, { once: true });
     try {
-      const answer = await ctx.ui.input(offerTitle(tokens), undefined, { signal: controller.signal });
+      // timeout only draws Pi's countdown: our timer, created first with the same delay, still fires first, so an
+      // expiry is not read as Escape.
+      const answer = await ctx.ui.input(offerTitle(tokens), undefined, {
+        signal: controller.signal,
+        timeout: OFFER_TIMEOUT_MS,
+      });
       return { answer, timedOut };
     } finally {
       clearTimeout(timer);

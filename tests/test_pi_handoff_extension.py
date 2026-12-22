@@ -148,6 +148,7 @@ function context(step) {
       notify: (message, level) => { log.push(["notify", message, level ?? "info"]); },
       input: async (title, placeholder, opts) => {
         log.push(["input"]);
+        if (step.recordTimeout) log.push(["inputTimeout", opts?.timeout ?? null]);
         if (step.input === "wait") {
           await new Promise((resolve) => opts.signal.addEventListener("abort", resolve));
           return undefined;
@@ -443,6 +444,13 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertEqual(later, [])
         self.assertEqual(settled, [self.OFFER])
         self.assertEqual(again, [])
+
+    def test_only_the_mid_run_offer_shows_a_countdown(self):
+        mid_run, idle = self.run_steps(
+            self.turn(80000, input='', recordTimeout=True),
+            self.session_step(command=COMMAND, args='offer', tokens=80000, recordTimeout=True, branch=[user_entry(1)]))
+        self.assertEqual(mid_run[:2], [['input'], ['inputTimeout', 1000]])
+        self.assertEqual(idle[:2], [['input'], ['inputTimeout', None]])
 
     def test_execution_model_is_offered_only_when_idle(self):
         haiku, settled = self.run_steps(self.turn(80000, model=MODEL), self.settled([user_entry(1)], tokens=80000))
