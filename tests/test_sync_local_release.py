@@ -8,7 +8,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from cli_traps import retired_client_traps
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('sync_release', ROOT / 'scripts/sync-local-release.py')
@@ -99,7 +98,6 @@ class LocalReleaseTests(unittest.TestCase):
         return script
 
     def test_installs_and_repeats_from_tag(self):
-        calls = self.enterContext(retired_client_traps())
         source = self.execute()
         self.assertEqual((self.kiro / 'skills/example').resolve(), source / 'skills/example')
         self.assertEqual((self.pi / 'skills/example').resolve(), source / 'skills/example')
@@ -109,9 +107,6 @@ class LocalReleaseTests(unittest.TestCase):
         self.assertEqual(list(source.rglob('*.pyc')), [])
         self.assertEqual(self.execute(), source)
         self.assertEqual(list(source.rglob('*.pyc')), [])
-        self.assertFalse((self.base / 'home/.claude').exists())
-        self.assertFalse((self.base / 'home/.codex').exists())
-        self.assertEqual(calls(), [])
 
     def test_kiro_is_synchronized_checked_and_rolled_back(self):
         source = self.execute(pi=None)
@@ -270,11 +265,11 @@ class LocalReleaseTests(unittest.TestCase):
                 sync.external_skills.install_cli()
 
     def test_generator_disables_graphify_auto_refresh_and_home_redirects(self):
-        with patch.dict(os.environ, {'CODEX_HOME': '/real/codex'}):
+        with patch.dict(os.environ, {'PI_CODING_AGENT_DIR': '/real/pi'}):
             environment = sync.external_skills.cli_environment({'HOME': '/scratch'})
         self.assertEqual(environment['GRAPHIFY_NO_AUTO_REFRESH'], '1')
         self.assertEqual(environment['HOME'], '/scratch')
-        self.assertNotIn('CODEX_HOME', environment)
+        self.assertNotIn('PI_CODING_AGENT_DIR', environment)
 
     def test_pi_required_packages_without_compaction(self):
         (self.repo / 'settings/pi-packages.json').write_text(json.dumps({'required': ['npm:@example/quota']}))

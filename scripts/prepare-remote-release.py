@@ -339,15 +339,6 @@ def check_profile(profile, releases, homes, require_cli=True):
     return sources
 
 
-class RetiredFlag(argparse.Action):
-    """Fail during argument parsing, before any write, for the removed Claude Code and Codex homes."""
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        parser.error(f'{option_string} was removed with the Claude Code and Codex integrations; '
-                     'pass --kiro-home and --pi-home instead. Retired homes are never managed or '
-                     'modified; remove their links, hooks and plugin registrations by hand.')
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', type=Path, required=True, help='JSON profile containing public and private repositories')
@@ -360,8 +351,6 @@ def main():
     parser.add_argument('--releases', type=Path, default=Path.home() / '.local/share/agent-config/releases')
     parser.add_argument('--alert', choices=('none', 'macos'), default='none', help='with --sync-local or --check: notify failures, incomplete skill synchronization and the recovery through macOS notifications')
     parser.add_argument('--install-missing-cli', action='store_true', help='interactive only, with --sync-local: install the pinned graphify CLI with uv when it is missing or not pinned')
-    parser.add_argument('--claude-home', nargs='?', action=RetiredFlag, help=argparse.SUPPRESS)
-    parser.add_argument('--codex-home', nargs='?', action=RetiredFlag, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.alert == 'macos' and sys.platform != 'darwin':
         parser.error('--alert macos requires macOS')

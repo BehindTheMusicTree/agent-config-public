@@ -39,9 +39,9 @@ Otherwise propose a name (`feature/` for new work, `hotfix/` only if cut from `m
 
 Skip for `back-merge`, and when the JSON’s `release_please` is not `none`: the changelog is generated from the PR title. Otherwise, if a changelog exists (`CHANGELOG.md`, `HISTORY.md`, …) and doesn't cover this branch, add an entry in the file’s existing format without asking, under `[Unreleased]`: one plain-language line describing the effect for users/devs, not a commit message. Reuse an existing category heading under `[Unreleased]` and create one only if that category is missing, following the file’s existing order and format. Do not edit headings or entries in released versions.
 
-## Step 4 — CLAUDE.md
+## Step 4 — AGENTS.md
 
-If `CLAUDE.md` (or `.claude/CLAUDE.md`) exists and this PR adds or contradicts a convention, dependency, or workflow a future session needs to know, propose a minimal bullet edit and wait for approval. Otherwise skip silently.
+If `AGENTS.md` exists and this PR adds or contradicts a convention, dependency, or workflow a future session needs to know, propose a minimal bullet edit and wait for approval. Otherwise skip silently.
 
 ## Step 5 — Intent checks and validation
 
@@ -122,7 +122,7 @@ Don't print the body.
 1. **Title**
 2. Branch rename (old → new), if any
 3. Changelog line added, if any
-4. CLAUDE.md change, if any
+4. AGENTS.md change, if any
 5. Tests/docs added, if any
 6. **PR URL**
 7. Auto-merge: enabled (method) or skipped (reason; say if an armed request was disabled)
