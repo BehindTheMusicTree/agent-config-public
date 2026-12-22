@@ -562,6 +562,10 @@ type RouteCell = { provider: string; id: string; effort: ThinkingLevel };
 // The cell in use (index) for a routed phase; failedOver is set once the other cell took over.
 type ActiveRoute = { phase: string; cells: [RouteCell, RouteCell]; index: 0 | 1; failedOver: boolean };
 const ROUTES: Record<string, [RouteCell, RouteCell]> | null = %(routes)s;
+// Routes that replace ROUTES for their phases while a provider's limits are boosted, until `until` (epoch ms).
+const BOOST: { provider: string; until: number; routes: Record<string, [RouteCell, RouteCell]> } | null = %(boost)s;
+const activeBoost = (phase: string) => (BOOST && Date.now() < BOOST.until && BOOST.routes[phase] ? BOOST : null);
+const routeOf = (phase: string) => activeBoost(phase)?.routes[phase] ?? ROUTES?.[phase];
 // Pi provider -> Handoff models column.
 const COLUMNS: Record<string, string> = { anthropic: "claude", "openai-codex": "codex" };
 const CLAUDE_TIERS = new Set(["opus", "sonnet", "haiku"]);
@@ -977,7 +981,7 @@ export default function (pi: ExtensionAPI) {
   };
   const routeLaunch = async (ctx: ExtensionContext, phase: string) => {
     try {
-      const route = ROUTES?.[phase];
+      const route = routeOf(phase);
       if (!route) throw new Error(`phase ${phase} has no quota route`);
       report(ctx, `--${PHASE_FLAG} ${phase}: ${await routePhase(ctx, phase, route)}`, "info");
     } catch (error) {
@@ -1247,7 +1251,7 @@ export default function (pi: ExtensionAPI) {
       return fallback("unknown-model", `${provider ?? "no provider"}/${launch.model} is unavailable; ${resume}`);
     }
     if (launch.phase) {
-      const route = ROUTES?.[launch.phase];
+      const route = routeOf(launch.phase);
       if (!route) return fallback("unrouted-phase", `phase ${launch.phase} has no quota route; ${resume}`);
       // Chosen before any session exists, so a route that cannot run keeps this session and its resume line.
       let cell: RouteCell;
@@ -1404,12 +1408,17 @@ export default function (pi: ExtensionAPI) {
 
   // A phase with a quota route runs on its preferred cell unless that provider's quota is exhausted; then on the
   // fallback, which must not be exhausted too. The reason is reported with the change.
-  const chooseRoute = async (phase: string, [preferred, fallback]: [RouteCell, RouteCell]) => {
+  const chooseRoute = async (phase: string, cells: [RouteCell, RouteCell]) => {
+    const [preferred, fallback] = cells;
     const exhausted = (await quotaOf(preferred)) === "exhausted";
     if (exhausted && (await quotaOf(fallback)) === "exhausted") {
       throw new Error(`both ${preferred.provider} and ${fallback.provider} quotas are exhausted for phase ${phase}`);
     }
-    const reason = exhausted ? `${preferred.provider} quota exhausted` : `${preferred.provider} preferred for ${phase}`;
+    // The cells were picked before the probe: only name the boost when they are its own.
+    const boost = BOOST?.routes[phase] === cells ? `, limit boost until ${new Date(BOOST.until).toISOString()}` : "";
+    const reason = exhausted
+      ? `${preferred.provider} quota exhausted`
+      : `${preferred.provider} preferred for ${phase}${boost}`;
     return { index: (exhausted ? 1 : 0) as 0 | 1, cell: exhausted ? fallback : preferred, reason };
   };
   const routePhase = async (ctx: ExtensionContext, phase: string, route: [RouteCell, RouteCell]) => {
@@ -1491,7 +1500,7 @@ export default function (pi: ExtensionAPI) {
   // Switches this session to its phase's model: the quota route's choice for a routed phase, otherwise the Handoff
   // models table's cell, so a session moves to its execution model without a handoff.
   const usePhaseModel = async (ctx: ExtensionContext, phase: string): Promise<string> => {
-    const route = ROUTES?.[phase];
+    const route = routeOf(phase);
     if (route) return routePhase(ctx, phase, route);
     const { before, after } = await applyModel(ctx, tableCell(ctx, phase));
     activeRoute = null;
@@ -1503,7 +1512,7 @@ export default function (pi: ExtensionAPI) {
   const previewPhase = async (ctx: ExtensionContext, phase: string): Promise<string> => {
     const named = (c: { provider: string; id: string; effort: string | null }) =>
       `${c.provider}/${c.id}${c.effort ? ` at ${c.effort}` : ""}`;
-    const route = ROUTES?.[phase];
+    const route = routeOf(phase);
     if (route) {
       const { cell, reason } = await chooseRoute(phase, route);
       return `Phase ${phase} is routed by quota: preferred ${named(route[0])}, fallback ${named(route[1])}. ` +
@@ -1591,6 +1600,12 @@ def _routes_json(routes):
         return None
     cell = lambda c: {'provider': c['provider'], 'id': c['id'], 'effort': c['effort']}
     return {phase: [cell(preferred), cell(fallback)] for phase, (preferred, fallback) in routes.items()}
+
+
+def _boost_json(boost):
+    if boost is None:
+        return None
+    return {**boost, 'routes': _routes_json(boost['routes'])}
 
 
 RELOAD_TEMPLATE = """%(marker)s
@@ -1708,6 +1723,7 @@ def render_handoff(root, table_roots=None):
     handoff_models = _load('handoff_models', 'handoff_models.py')
     pi_routes = _load('pi_routes', 'pi_routes.py')
     table = handoff_models.load(table_roots if table_roots is not None else [root])
+    route_roots = table_roots if table_roots is not None else [root]
     return HANDOFF_TEMPLATE % {
         'marker': HANDOFF_MARKER,
         'threshold': threshold,
@@ -1715,7 +1731,8 @@ def render_handoff(root, table_roots=None):
         'offer_timeout_ms': timeout * 1000,
         'phase_models': json.dumps(handoff_models.phase_models(table)) if table else 'null',
         'execution_models': json.dumps(handoff_models.execution_models(table) if table else {}),
-        'routes': json.dumps(_routes_json(pi_routes.load(table_roots if table_roots is not None else [root]))),
+        'routes': json.dumps(_routes_json(pi_routes.load(route_roots))),
+        'boost': json.dumps(_boost_json(pi_routes.load_boost(route_roots))),
     }
 
 
