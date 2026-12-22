@@ -947,20 +947,28 @@ class PiHandoffExtensionTests(unittest.TestCase):
                     {**self.settle('openai-codex/gpt-6.3-astra'), 'abortDuring': provider})
                 self.assertEqual(settle, [])
 
-    def test_a_retried_quota_error_reads_each_quota_once(self):
+    def test_a_retried_quota_error_keeps_only_an_exhausted_reading(self):
         self.use_routes(self.ROUTED)
-        self.with_quota_probe({'openai-codex': ['available', 'exhausted'], 'anthropic': ['available']})
         model = 'openai-codex/gpt-6.3-astra'
         error = self.message_end('openai-codex', 'gpt-6.3-astra')
-        *_, settle = self.run_steps(
-            self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
-            error,
-            self.session_step(event='agent_end', payload={'messages': []}, model=model, models=self.ROUTE_MODELS),
-            self.session_step(event='agent_start', payload={}, model=model),
-            error,
-            self.settle(model))
-        self.assertIn(['setModel', 'anthropic/claude-opus-5-6'], settle)
-        self.assertEqual((self.root / 'probes.log').read_text().splitlines(), ['openai-codex', 'openai-codex', 'anthropic'])
+        cases = {
+            'exhausted at the first attempt': (['available', 'exhausted'], ['openai-codex', 'openai-codex', 'anthropic']),
+            'exhausted between attempts': (['available', 'available', 'exhausted'],
+                                           ['openai-codex', 'openai-codex', 'openai-codex', 'anthropic']),
+        }
+        for name, (answers, probed) in cases.items():
+            with self.subTest(name):
+                self.with_quota_probe({'openai-codex': answers, 'anthropic': ['available']})
+                *_, settle = self.run_steps(
+                    self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
+                    error,
+                    self.session_step(event='agent_end', payload={'messages': []}, model=model,
+                                      models=self.ROUTE_MODELS),
+                    self.session_step(event='agent_start', payload={}, model=model),
+                    error,
+                    self.settle(model))
+                self.assertIn(['setModel', 'anthropic/claude-opus-5-6'], settle)
+                self.assertEqual((self.root / 'probes.log').read_text().splitlines(), probed)
 
     def test_quota_error_is_cleared_by_a_new_run_and_by_any_other_message(self):
         self.use_routes(self.ROUTED)

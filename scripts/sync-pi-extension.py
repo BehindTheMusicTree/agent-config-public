@@ -1474,13 +1474,16 @@ export default function (pi: ExtensionAPI) {
   });
 
   // The quotas are read here rather than in agent_before_settle, where ctx.signal is undefined: here an abort stops the
-  // probe, and Pi then skips that boundary. The first failure of a retried error probes and serves the later ones.
+  // probe, and Pi then skips that boundary. Retries of the same error reuse an exhausted reading; any other is read again,
+  // since the quota can run out between attempts.
   pi.on("agent_end", async (_event, ctx) => {
     try {
       const route = activeRoute;
       if (!quotaError || !route || route.failedOver || handoff || pending) return;
       const active = route.cells[route.index];
-      if (failoverReading?.route === route && failoverReading.active === active) return;
+      const known = failoverReading;
+      if (known?.route === route && known.active === active && known.quota.state === "exhausted") return;
+      failoverReading = null;
       const signal = ctx.signal;
       const quota = await quotaOf(active, signal);
       const other = route.cells[route.index === 0 ? 1 : 0];
