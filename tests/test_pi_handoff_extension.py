@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -228,8 +229,7 @@ console.log(JSON.stringify(out));
 
 
 # Stand-in for `pi ... --usage`: answers each provider's successive probes from FAKE_PI_QUOTA, the last answer repeating.
-# The line has the usage extension's shape; "unknown" prints nothing. "slow" answers "exhausted" after more than 5 s;
-# "hang" outlasts the deadline.
+# The line has the usage extension's shape; "unknown" prints nothing; "hang" outlasts any short deadline.
 QUOTA_PROBE = '''#!%(python)s
 import json, os, sys, time
 provider = sys.argv[4]
@@ -241,10 +241,7 @@ with open(log) as handle:
 answers = json.loads(os.environ['FAKE_PI_QUOTA'])[provider]
 answer = answers[min(calls, len(answers)) - 1]
 if answer == 'hang':
-    time.sleep(30)
-    answer = 'unknown'
-if answer == 'slow':
-    time.sleep(5.5)
+    time.sleep(60)
     answer = 'exhausted'
 if answer == 'flood':
     print('x' * 200000)
@@ -323,10 +320,17 @@ class PiHandoffExtensionTests(unittest.TestCase):
         (source / 'instructions/global.md').write_text(HANDOFF_TABLE)
         (source / 'references/handoff-offer.json').write_text(OFFER_SETTINGS)
         self.extension = self.root / 'extension.ts'
-        self.extension.write_text(pi_extension.render_handoff(source))
+        self.write_extension()
         self.harness = self.root / 'harness.mjs'
         self.harness.write_text(HARNESS)
         self.with_quota_probe({'anthropic': ['available'], 'openai-codex': ['available']})
+
+    def write_extension(self, probe_ms=600_000):
+        """Renders the extension with its own quota deadline, so a slow fake probe cannot change a routing result."""
+        text, count = re.subn(r'(?m)^const QUOTA_PROBE_MS = [\d_]+;$', f'const QUOTA_PROBE_MS = {probe_ms};',
+                              pi_extension.render_handoff(self.root / 'source'))
+        self.assertEqual(count, 1)
+        self.extension.write_text(text)
 
     def run_steps(self, *steps):
         env = {**os.environ, 'FAKE_PI_HOME': str(self.pi_home), 'FAKE_HELD_ROOT': str(self.root), **self.extra_env}
@@ -380,7 +384,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
         """Ships the quota routes with the extension's source and renders the extension again."""
         (self.root / 'source/settings').mkdir(exist_ok=True)
         (self.root / 'source/settings/pi-routes.json').write_text(json.dumps({'routes': routes, **extra}))
-        self.extension.write_text(pi_extension.render_handoff(self.root / 'source'))
+        self.write_extension()
 
     def use_boost(self, until):
         """ROUTED with an Anthropic boost on implement, ending at until."""
@@ -768,18 +772,9 @@ class PiHandoffExtensionTests(unittest.TestCase):
                     expected, f'(openai-codex preferred for plan, openai-codex quota unknown: {expected}).')
                 self.assertIn(reason, chosen[-1][1])
 
-    def test_slow_quota_probe_is_waited_for(self):
-        self.use_routes(self.ROUTED)
-        self.with_quota_probe({'openai-codex': ['slow'], 'anthropic': ['available']})
-        chosen, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
-        self.assertIn(['setModel', 'anthropic/claude-opus-5-6'], chosen)
-        self.assertIn('(openai-codex quota exhausted).', chosen[-1][1])
-
     def test_quota_probe_timeout_is_named(self):
         self.use_routes(self.ROUTED)
-        source = self.extension.read_text()
-        self.assertEqual(source.count('const QUOTA_PROBE_MS = 30_000;'), 1)
-        self.extension.write_text(source.replace('const QUOTA_PROBE_MS = 30_000;', 'const QUOTA_PROBE_MS = 500;'))
+        self.write_extension(probe_ms=500)
         self.with_quota_probe({'openai-codex': ['hang']})
         chosen, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
         self.assertIn(['setModel', 'openai-codex/gpt-6.3-astra'], chosen)
@@ -1640,6 +1635,10 @@ class PiHandoffGeneratorTests(unittest.TestCase):
         (self.source / 'instructions/global.md').write_text(HANDOFF_TABLE)
         with self.assertRaisesRegex(ValueError, 'Exactly one source'):
             pi_extension.render_handoff(self.source, [self.source, private])
+
+    def test_production_quota_deadline_outlasts_a_slow_usage_reading(self):
+        # The routing tests replace this value, so only this one sees the shipped deadline.
+        self.assertIn('\nconst QUOTA_PROBE_MS = 30_000;\n', pi_extension.render_handoff(self.source))
 
     def test_quota_routes_come_from_the_single_source_that_ships_them(self):
         routes = {'routes': {'plan': ['openai-codex/gpt-6.3-astra:medium', 'anthropic/claude-opus-5-6:medium']}}
