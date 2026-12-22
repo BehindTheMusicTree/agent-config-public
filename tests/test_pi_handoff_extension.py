@@ -365,11 +365,18 @@ class PiHandoffExtensionTests(unittest.TestCase):
                     'openai-codex/gpt-6.2-sol']
     USAGE_LIMIT = 'You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min.'
 
-    def use_routes(self, routes):
+    def use_routes(self, routes, **extra):
         """Ships the quota routes with the extension's source and renders the extension again."""
         (self.root / 'source/settings').mkdir(exist_ok=True)
-        (self.root / 'source/settings/pi-routes.json').write_text(json.dumps({'routes': routes}))
+        (self.root / 'source/settings/pi-routes.json').write_text(json.dumps({'routes': routes, **extra}))
         self.extension.write_text(pi_extension.render_handoff(self.root / 'source'))
+
+    def use_boost(self, until):
+        """ROUTED with an Anthropic boost on implement, ending at until."""
+        self.use_routes(self.ROUTED, boostRoutes={'anthropic': {
+            'implement': ['anthropic/claude-sonnet-5-6:medium', 'openai-codex/gpt-6.2-sol:medium']}},
+            activeBoost={'provider': 'anthropic', 'until': until})
+        self.ROUTE_MODELS = type(self).ROUTE_MODELS + ['anthropic/claude-sonnet-5-6']
 
     def with_quota_probe(self, plan):
         """Puts a fake usage probe first on PATH; plan maps each provider to its successive answers."""
@@ -886,6 +893,51 @@ class PiHandoffExtensionTests(unittest.TestCase):
     def prompt(self, model, has_ui=False):
         return self.session_step(event='input', payload={'text': 'review', 'source': 'interactive'}, model=model,
                                  hasUI=has_ui)
+
+    BOOSTED = 'anthropic/claude-sonnet-5-6'
+
+    def test_active_boost_replaces_the_route_of_its_phases_only(self):
+        self.use_boost('2999-01-01T00:00:00+00:00')
+        self.with_quota_probe({'anthropic': ['available'], 'openai-codex': ['available']})
+        implement, preview, diag = self.run_steps(self.use_phase('implement', 'anthropic/claude-opus-5-6'),
+                                                  self.preview('implement'), self.preview('diag'))
+        reason = '(anthropic preferred for implement, limit boost until 2999-01-01T00:00:00.000Z)'
+        self.assertEqual(implement, [
+            ['setModel', self.BOOSTED], ['setThinkingLevel', 'medium'],
+            ['toolResult', f'Switched from anthropic/claude-opus-5-6 at medium to {self.BOOSTED} at medium {reason}.']])
+        self.assertIn(f'Current choice: {self.BOOSTED} at medium {reason}', preview[0][1])
+        self.assertIn('Current choice: openai-codex/gpt-6.3-astra at medium (openai-codex preferred for diag).',
+                      diag[0][1])
+
+    def test_exhausted_boosted_provider_falls_back(self):
+        self.use_boost('2999-01-01T00:00:00+00:00')
+        self.with_quota_probe({'anthropic': ['exhausted'], 'openai-codex': ['available']})
+        fallback, = self.run_steps(self.use_phase('implement', 'anthropic/claude-opus-5-6'))
+        self.assertEqual(fallback[0], ['setModel', 'openai-codex/gpt-6.2-sol'])
+        self.assertIn('(anthropic quota exhausted).', fallback[-1][1])
+
+    def test_expired_boost_uses_the_normal_route(self):
+        self.use_boost('2000-01-01T00:00:00+00:00')
+        self.with_quota_probe({'anthropic': ['available'], 'openai-codex': ['available']})
+        implement, = self.run_steps(self.use_phase('implement', 'anthropic/claude-opus-5-6'))
+        self.assertEqual(implement, [
+            ['setModel', 'anthropic/claude-haiku-5-5'], ['setThinkingLevel', 'high'],
+            ['toolResult', 'Switched from anthropic/claude-opus-5-6 at medium to anthropic/claude-haiku-5-5 at high '
+                           '(anthropic preferred for implement).']])
+
+    def test_launch_phase_flag_uses_the_active_boost(self):
+        self.use_boost('2999-01-01T00:00:00+00:00')
+        self.with_quota_probe({'anthropic': ['available'], 'openai-codex': ['available']})
+        start, = self.run_steps(self.launch('implement', 'anthropic/claude-opus-5-6'))
+        self.assertEqual(start[0], ['setModel', self.BOOSTED])
+
+    def test_handoff_launch_checks_the_boosted_cell(self):
+        self.use_boost('2999-01-01T00:00:00+00:00')
+        self.with_quota_probe({'anthropic': ['available'], 'openai-codex': ['available']})
+        flags = '--provider anthropic --model claude-haiku-5-5 --thinking xhigh --agent-config-phase implement'
+        *_, switch = self.handoff(self.launch_recap(self.other, flags=flags), switch_extra={
+            'models': self.ROUTE_MODELS, 'unauthenticated': [self.BOOSTED]})
+        self.assertIn(f'{self.BOOSTED} has no configured authentication', switch[-1][1])
 
     def test_preview_reports_the_current_choice_without_switching(self):
         self.use_routes(self.ROUTED)
