@@ -20,7 +20,7 @@ COMMAND = 'agent-config-handoff'
 MODEL = 'anthropic/claude-haiku-5-5'
 INSTRUCTION = "Reprends depuis le récap d'hier."
 OFFER_SETTINGS = ('{"handoffOfferContextTokens": 77000, "handoffAutoContextTokens": 130000, '
-                  '"handoffOfferTimeoutSeconds": 1, "heavyModels": ["opus"]}')
+                  '"handoffOfferTimeoutSeconds": 1}')
 HANDOFF_TABLE = '''# Global
 
 ## Handoff models
@@ -1469,7 +1469,7 @@ class PiHandoffGeneratorTests(unittest.TestCase):
 
     def test_thresholds_come_from_the_offer_settings(self):
         self.settings.write_text('{"handoffOfferContextTokens": 1234, "handoffAutoContextTokens": 5678, '
-                                 '"handoffOfferTimeoutSeconds": 7, "heavyModels": ["opus"]}')
+                                 '"handoffOfferTimeoutSeconds": 7}')
         text = pi_extension.render_handoff(self.source)
         for line in ('const THRESHOLD = 1234;', 'const AUTO_THRESHOLD = 5678;', 'const OFFER_TIMEOUT_MS = 7000;'):
             self.assertIn(line, text)
@@ -1480,7 +1480,7 @@ class PiHandoffGeneratorTests(unittest.TestCase):
                       '"handoffAutoContextTokens": 130000, "handoffOfferTimeoutSeconds": 0',
                       '"handoffAutoContextTokens": 130000'):
             with self.subTest(extra):
-                self.settings.write_text(f'{{"handoffOfferContextTokens": 77000, {extra}, "heavyModels": ["opus"]}}')
+                self.settings.write_text(f'{{"handoffOfferContextTokens": 77000, {extra}}}')
                 with self.assertRaises(ValueError):
                     pi_extension.render_handoff(self.source)
 
