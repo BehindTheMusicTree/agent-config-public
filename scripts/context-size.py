@@ -2,8 +2,7 @@
 """Report the running session's context size and the PR-checkpoint offer it calls for.
 
 Pi records prompt usage in its session transcript, so the size is measured, not estimated.
-references/handoff-offer.json holds the threshold and the heavy models (substring match on
-the model id) for which a cheaper model is worth offering.
+references/handoff-offer.json holds the thresholds.
 """
 import argparse
 import json
@@ -22,15 +21,12 @@ def load_settings(root=ROOT):
     threshold = data.get('handoffOfferContextTokens')
     if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold <= 0:
         raise ValueError('references/handoff-offer.json: handoffOfferContextTokens must be a positive integer')
-    heavy = data.get('heavyModels')
-    if not isinstance(heavy, list) or not heavy or not all(isinstance(m, str) and m for m in heavy):
-        raise ValueError('references/handoff-offer.json: heavyModels must be a non-empty list of strings')
-    return threshold, heavy
+    return threshold
 
 
 def load_pi_settings(root=ROOT):
     """Return (offer threshold, automatic handoff threshold, mid-run offer timeout in seconds) for Pi."""
-    threshold, _ = load_settings(root)
+    threshold = load_settings(root)
     data = json.loads((root / 'references/handoff-offer.json').read_text())
     auto = data.get('handoffAutoContextTokens')
     if not isinstance(auto, int) or isinstance(auto, bool) or auto <= threshold:
@@ -127,12 +123,8 @@ def measure(client, env=os.environ):
     raise ValueError(f'Unsupported client: {client}')
 
 
-def decide(tokens, model, threshold, heavy):
-    if tokens >= threshold:
-        return 'offer_handoff'
-    if any(name in model for name in heavy):
-        return 'offer_model_switch'
-    return 'none'
+def decide(tokens, threshold):
+    return 'offer_handoff' if tokens >= threshold else 'none'
 
 
 def main():
@@ -140,7 +132,7 @@ def main():
     parser.add_argument('--client', choices=('pi',), required=True)
     args = parser.parse_args()
     try:
-        threshold, heavy = load_settings()
+        threshold = load_settings()
         tokens, model = measure(args.client)
         if tokens is None or not model:
             raise ValueError('The transcript has no model call with usage yet')
@@ -148,7 +140,7 @@ def main():
         print(f'context-size: {exc}', file=sys.stderr)
         return 1
     print(json.dumps({'client': args.client, 'tokens': tokens, 'model': model, 'threshold': threshold,
-                      'action': decide(tokens, model, threshold, heavy)}))
+                      'action': decide(tokens, threshold)}))
     return 0
 
 

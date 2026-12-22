@@ -36,19 +36,22 @@ class PrContextCheckpointTests(unittest.TestCase):
         _, _, second = checkpoints(SKILL)
         self.assertIn('Pi offers the handoff through its extension', second)
         self.assertIn('Kiro has no verified per-call input token count', second)
-        self.assertNotIn('offer_model_switch', second)
         self.assertNotIn('--client', second)
 
-    def test_model_switch_calls_the_phase_tool_without_asking(self):
-        _, first, _ = checkpoints(SKILL)
-        switch = next(line for line in first.splitlines() if line.startswith('- `offer_model_switch`'))
-        for text in ('pr-bump-release', 'call the `agent_config_use_phase_model` tool with phase `pr-bump-release` '
-                     'without asking', 'continue on the current model',
-                     'When the user named no model or effort for this run',
-                     'takes precedence over the phase default'):
+
+class PhaseModelTests(unittest.TestCase):
+    def test_pr_skills_switch_to_the_pr_phase_whatever_the_current_model(self):
+        policy = (ROOT / 'references/pr-policy.md').read_text()
+        _, _, rest = policy.partition('## Phase model')
+        rule = rest.partition('\n## ')[0]
+        for text in ('`create-pr`, `create-pr-and-fix-ci` and `release`', 'whatever the current model',
+                     'phase `pr-bump-release` without asking', 'it takes precedence over the phase default',
+                     '`review` never switches', 'continue on the current model'):
             with self.subTest(text=text):
-                self.assertIn(text, switch)
-        self.assertNotIn('pi --list-models', first)
+                self.assertIn(text, rule)
+        for skill in ('create-pr', 'create-pr-and-fix-ci', 'release'):
+            with self.subTest(skill=skill):
+                self.assertIn('references/pr-policy.md', (ROOT / f'skills/{skill}/SKILL.md').read_text())
 
 
 class FixModelTierTests(unittest.TestCase):

@@ -84,6 +84,10 @@ After `create-pr` opens or updates a PR, enable auto-merge on it unless the user
 - `auto_merge`: merging a PR whose title type is releasable starts a release. Report the expected version from the manifest and every unreleased change since the last release, not this title alone; another type releases nothing and is reported as no release. CI merges the release PR; if its auto-merge fails, **Auto-merge** applies: do not fall back to an immediate merge.
 - `none`: do not announce a release.
 
+## Phase model
+
+In Pi, `create-pr`, `create-pr-and-fix-ci` and `release` run on the `pr-bump-release` phase whatever the current model. When one of them reads this policy, call the `agent_config_use_phase_model` tool with phase `pr-bump-release` without asking, report in one line the switch or the unchanged model it returns, and continue. Call it once per run, nested skills included. Make no call when the user named a model or effort for this run (it takes precedence over the phase default), chose a model for a fix under **Fix model tier**, or resumed from such a handoff, nor in a subagent or in Kiro. `review` never switches. When the tool is missing or fails, say so in one line and continue on the current model.
+
 ## Handoff and reuse
 
 `create-pr` owns coverage, intent checks, final review and PR body. `create-pr-and-fix-ci` calls it once and then owns the CI/mergeability loop. `release` supplies explicit intent/base for its release and back-merge PRs. Pass the selection, exact reviewed state, validation commands/results and limitations through nested calls; do not spawn another reviewer merely because another skill starts.

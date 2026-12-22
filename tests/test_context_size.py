@@ -37,10 +37,7 @@ class ContextSizeTests(unittest.TestCase):
         self.home = Path(self.tmp.name)
 
     def test_settings_are_valid(self):
-        threshold, heavy = ctx.load_settings()
-        self.assertEqual(threshold, 77000)
-        self.assertIn('opus', heavy)
-        self.assertIn('astra', heavy)
+        self.assertEqual(ctx.load_settings(), 77000)
         self.assertEqual(ctx.load_pi_settings(), (77000, 130000, 60))
 
     def write_pi(self, rows):
@@ -55,8 +52,7 @@ class ContextSizeTests(unittest.TestCase):
 
     def test_pi_cli_measures_input_including_cache(self):
         for model, cache, action in [('gpt-6.3-astra', 75000, 'offer_handoff'),
-                                     ('gpt-6.3-astra', 74999, 'offer_model_switch'),
-                                     ('gpt-6.2-sol', 74999, 'none')]:
+                                     ('gpt-6.3-astra', 74999, 'none')]:
             with self.subTest(model=model, cache=cache):
                 env = self.write_pi([pi_assistant('a', None, 1000, cache, 1000, model=model)])
                 result = self.run_pi({**env, 'PI_MODEL': model})
@@ -104,18 +100,13 @@ class ContextSizeTests(unittest.TestCase):
                 self.assertEqual(result.stdout, '')
 
     def test_decision(self):
-        heavy = ['opus', 'gpt-6.3-astra']
-        self.assertEqual(ctx.decide(71000, 'claude-sonnet-5-6', 71000, heavy), 'offer_handoff')
-        self.assertEqual(ctx.decide(90000, 'claude-opus-5-6', 71000, heavy), 'offer_handoff')
-        self.assertEqual(ctx.decide(30000, 'claude-opus-5-6', 71000, heavy), 'offer_model_switch')
-        self.assertEqual(ctx.decide(30000, 'gpt-6.3-astra', 71000, heavy), 'offer_model_switch')
-        self.assertEqual(ctx.decide(30000, 'claude-sonnet-5-6', 71000, heavy), 'none')
+        self.assertEqual(ctx.decide(71000, 71000), 'offer_handoff')
+        self.assertEqual(ctx.decide(70999, 71000), 'none')
 
     def test_invalid_settings_are_rejected(self):
-        for body in ('{"handoffOfferContextTokens": true, "heavyModels": ["opus"]}',
-                     '{"handoffOfferContextTokens": 0, "heavyModels": ["opus"]}',
-                     '{"handoffOfferContextTokens": 1, "heavyModels": []}',
-                     '{"handoffOfferContextTokens": 1}', '{not json'):
+        for body in ('{"handoffOfferContextTokens": true}',
+                     '{"handoffOfferContextTokens": 0}',
+                     '{}', '{not json'):
             with self.subTest(body=body):
                 (self.home / 'references').mkdir(exist_ok=True)
                 (self.home / 'references/handoff-offer.json').write_text(body)
