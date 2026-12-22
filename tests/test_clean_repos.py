@@ -572,7 +572,7 @@ class CleanReposTests(unittest.TestCase):
         self.assertTrue(self.remote_has(caller_branch))
 
     def assert_cwd_only_agent_during_remote_recheck_keeps_branch(
-        self, replace_launcher, replace_twice=False, agent_is_parent=False, terminal=False,
+        self, replace_launcher, replace_twice=False, agent_is_parent=False, churn=False,
     ):
         branch = 'feature/late'
         path = self.add_worktree(branch, merged=True)
@@ -613,7 +613,7 @@ class CleanReposTests(unittest.TestCase):
                 command = f'exec "{intermediate}"'
         launcher = self.bin / ('codex' if agent_is_parent else 'launch-late-agent')
         launch_trigger = second_trigger if agent_is_parent and replace_twice else trigger
-        existing_worker = terminal and agent_is_parent and replace_launcher
+        existing_worker = churn and agent_is_parent and replace_launcher
         if existing_worker:
             waiting_worker = self.bin / 'waiting-worker'
             waiting_worker.write_text(
@@ -652,9 +652,8 @@ class CleanReposTests(unittest.TestCase):
             f'exec "{real_git}" "$@"\n'
         )
         git_shim.chmod(0o755)
-        if terminal:
-            self.simulate_agent_worker_churn(start_at=remote_recheck, stop_at=self.bin / 'trigger.sent')
-        first_cwd = self.bin / 'first-cwd'
+        if churn:
+            self.simulate_agent_worker_churn(start_at=remote_recheck)
         real_lsof = shutil.which('lsof')
         self.assertIsNotNone(real_lsof)
         shim = self.bin / 'lsof'
@@ -663,12 +662,11 @@ class CleanReposTests(unittest.TestCase):
             f'if [[ ! -e "{remote_recheck}" ]]; then\n'
             f'  exec "{real_lsof}" "$@"\n'
             f'fi\n'
-            f'if [[ "{int(terminal)}" == 1 ]]; then\n'
-            f'  if [[ "$*" == *" -p "* ]]; then exec "{real_lsof}" "$@"; fi\n'
-            f'  if [[ ! -e "{first_cwd}" ]]; then\n'
-            f'    touch "{first_cwd}"\n'
-            f'    exec "{real_lsof}" "$@"\n'
-            f'  fi\n'
+            # Under churn, the child enters the worktree during the first targeted read.
+            f'if [[ "{int(churn)}" == 1 && "$*" != *" -p "* ]]; then\n'
+            f'  "{real_lsof}" "$@" || exit\n'
+            f'  if [[ "$*" == *" -d cwd "* ]]; then printf "p980000000\\ntDIR\\nn%s\\n" "{self.root}"; fi\n'
+            f'  exit\n'
             f'fi\n'
             f'flag="{trigger}"; wait_for="{intermediate_ready if replace_twice else ready}"\n'
             f'if [[ -e "$flag.sent" ]]; then\n'
@@ -677,7 +675,8 @@ class CleanReposTests(unittest.TestCase):
             f'    exec "{real_lsof}" "$@"\n'
             f'  fi\n'
             f'fi\n'
-            f'snapshot="$("{real_lsof}" "$@")" || exit\n'
+            # lsof fails when one of the requested PIDs, here a simulated one, is gone.
+            f'snapshot="$("{real_lsof}" "$@")" || [[ "{int(churn)}" == 1 ]] || exit\n'
             f': > "$flag.sent"\n'
             f'printf "\\n" > "$flag"\n'
             f'for _ in {{1..100}}; do\n'
@@ -689,8 +688,7 @@ class CleanReposTests(unittest.TestCase):
         shim.chmod(0o755)
         output = self.run_script('apply', '--remote-only')
         self.assertTrue(ready.exists(), output)
-        reason = 'process-churn' if terminal else 'agent-session'
-        self.assertIn(f'skip-remote={branch} reason={reason}', output)
+        self.assertIn(f'skip-remote={branch} reason=agent-session', output)
         self.assertTrue(path.is_dir())
         self.assertTrue(self.remote_has(branch))
         self.assertIsNone(proc.poll())
@@ -714,14 +712,14 @@ class CleanReposTests(unittest.TestCase):
             replace_launcher=False, replace_twice=True, agent_is_parent=True,
         )
 
-    def test_new_cwd_only_agent_child_after_terminal_cwd_scan_keeps_branch(self):
+    def test_new_cwd_only_agent_child_under_churn_keeps_branch(self):
         self.assert_cwd_only_agent_during_remote_recheck_keeps_branch(
-            replace_launcher=False, agent_is_parent=True, terminal=True,
+            replace_launcher=False, agent_is_parent=True, churn=True,
         )
 
-    def test_cwd_only_agent_worker_exec_after_terminal_cwd_scan_keeps_branch(self):
+    def test_cwd_only_agent_worker_exec_under_churn_keeps_branch(self):
         self.assert_cwd_only_agent_during_remote_recheck_keeps_branch(
-            replace_launcher=True, agent_is_parent=True, terminal=True,
+            replace_launcher=True, agent_is_parent=True, churn=True,
         )
 
     def test_agent_moving_into_worktree_during_remote_recheck_keeps_branch(self):
@@ -768,12 +766,15 @@ class CleanReposTests(unittest.TestCase):
         self.assertTrue(self.remote_has(branch))
         self.assertIsNone(proc.poll())
 
-    def simulate_agent_worker_churn(self, start_at=None, stop_at=None):
+    def simulate_agent_worker_churn(self, start_at=None, workers='churn'):
         counter = self.bin / 'process-count'
         real_ps = shutil.which('ps')
         shim = self.bin / 'ps'
         start_guard = f'if [[ ! -e "{start_at}" ]]; then exit; fi\n' if start_at else ''
-        stop_guard = f'if [[ -e "{stop_at}" ]]; then exit; fi\n' if stop_at else ''
+        # churn: a new worker in every snapshot. late and stable: one worker,
+        # late being absent from the first snapshot.
+        worker = '$((981000000 + count))' if workers == 'churn' else '981000000'
+        first = 1 if workers == 'late' else 0
         # Keep the real fixture processes and their ancestry so unrelated
         # sessions on the test host cannot change the simulated timing.
         shim.write_text(
@@ -789,84 +790,76 @@ class CleanReposTests(unittest.TestCase):
             '      if (p == fixture || pid in keep) print rows[pid]\n'
             '    }\n'
             "  }' || exit\n"
-            f'{start_guard}{stop_guard}'
+            f'{start_guard}'
             f'count=0\n'
             f'if [[ -f "{counter}" ]]; then read -r count < "{counter}"; fi\n'
             f'printf "%s\\n" "$((count + 1))" > "{counter}"\n'
             f'printf "980000000 1 S Mon Nov 23 16:00:00 2026 codex\\n"\n'
-            f'printf "%s 980000000 S Mon Nov 23 16:00:01 2026 worker\\n" "$((981000000 + count))"\n'
+            f'if (( count >= {first} )); then\n'
+            f'  printf "%s 980000000 S Mon Nov 23 16:00:01 2026 worker --token=secret\\n" "{worker}"\n'
+            f'fi\n'
         )
         shim.chmod(0o755)
         return counter
 
-    def install_churn_fixture(self, stable_at_refresh, cwd_at_refresh='outside'):
-        counter = self.simulate_agent_worker_churn()
+    def install_churn_fixture(self, workers='churn', readlink_error=False):
+        """Fake agent outside the worktree whose workers never get a readable cwd.
+
+        Returns the log of targeted cwd reads.
+        """
+        self.simulate_agent_worker_churn(workers=workers)
         real_lsof = shutil.which('lsof')
-        cwd_counter = self.bin / 'cwd-count'
+        targeted = self.bin / 'targeted-reads'
+        error = 'p981000000\\ntunknown\\nn/proc/981000000/cwd (readlink: Permission denied)\\n'
+        targeted_answer = f'printf "{error}"; exit' if readlink_error else 'exit 1'
         shim = self.bin / 'lsof'
         shim.write_text(
             f'#!/usr/bin/env bash\n'
-            f'if [[ "$*" == *" -p "* ]]; then exit 1; fi\n'
-            # Only cwd reads are counted; the open-directory read of the worktree root is not one.
-            f'if [[ "$*" != *" -d cwd "* ]]; then exec "{real_lsof}" "$@"; fi\n'
-            f'echo observation >> "{cwd_counter}"\n'
+            f'if [[ "$*" == *" -p "* ]]; then echo read >> "{targeted}"; {targeted_answer}; fi\n'
             f'"{real_lsof}" "$@" || exit\n'
-            f'printf "p980000000\\ntDIR\\nn%s\\n" "{self.root}"\n'
-            f'if [[ "{int(stable_at_refresh)}" == 1 ]] && (( $(wc -l < "{cwd_counter}") % 2 == 0 )); then\n'
-            f'  read -r count < "{counter}"\n'
-            f'  count=$((count - 1))\n'
-            f'  printf "%s\\n" "$count" > "{counter}"\n'
-            f'  pid=$((981000000 + count))\n'
-            f'  case "{cwd_at_refresh}" in\n'
-            f'    outside) printf "p%s\\ntDIR\\nn%s\\n" "$pid" "{self.root}" ;;\n'
-            f'    readlink-error) printf "p%s\\ntunknown\\nn/proc/%s/cwd (readlink: Permission denied)\\n" "$pid" "$pid" ;;\n'
-            f'  esac\n'
-            f'fi\n'
+            f'if [[ "$*" == *" -d cwd "* ]]; then printf "p980000000\\ntDIR\\nn%s\\n" "{self.root}"; fi\n'
         )
         shim.chmod(0o755)
-        return cwd_counter
+        return targeted
 
-    def test_unrelated_worker_churn_reconciled_by_refresh_allows_removal(self):
+    def test_unrelated_worker_churn_allows_removal(self):
         path = self.add_worktree('feature/idle', merged=True)
-        cwd_counter = self.install_churn_fixture(stable_at_refresh=True)
+        targeted = self.install_churn_fixture()
         output = self.run_script('apply', '--local-only')
         self.assertIn(f'removed-worktree={path}', output)
         self.assertFalse(path.exists())
-        self.assertGreaterEqual(len(cwd_counter.read_text().splitlines()), 3)
+        self.assertGreaterEqual(len(targeted.read_text().splitlines()), 2)
 
-    def test_unresolved_worker_churn_keeps_worktree_and_refs(self):
+    def assert_worker_with_unverified_cwd_keeps_worktree_and_refs(self, workers, readlink_error=False):
         branch = 'feature/idle'
         path = self.add_worktree(branch, merged=True)
-        cwd_counter = self.install_churn_fixture(stable_at_refresh=False)
+        targeted = self.install_churn_fixture(workers, readlink_error)
         output = self.run_script('apply')
-        self.assertIn(f'keep-worktree={path} branch={branch} reason=process-churn', output)
-        self.assertTrue(path.is_dir())
-        self.assertTrue(git(self.repo, 'branch', '--list', branch).strip())
-        self.assertTrue(self.remote_has(branch))
-        self.assertEqual(len(cwd_counter.read_text().splitlines()), 2)
-
-    def assert_stable_worker_with_unverified_cwd_keeps_worktree_and_refs(self, cwd_at_refresh):
-        branch = 'feature/idle'
-        path = self.add_worktree(branch, merged=True)
-        cwd_counter = self.install_churn_fixture(stable_at_refresh=True, cwd_at_refresh=cwd_at_refresh)
-        output = self.run_script('apply')
-        self.assertIn(f'keep-worktree={path} branch={branch} reason=process-churn', output)
+        self.assertIn(
+            f'keep-worktree={path} branch={branch} reason=process-churn [981000000:worker<980000000:codex]', output,
+        )
+        self.assertNotIn('secret', output)
         self.assert_worktree_kept(path, branch)
         self.assertTrue(self.remote_has(branch))
-        self.assertEqual(len(cwd_counter.read_text().splitlines()), 2)
+        self.assertGreaterEqual(len(targeted.read_text().splitlines()), 4)
 
-    def test_stable_worker_without_terminal_cwd_observation_keeps_worktree_and_refs(self):
-        self.assert_stable_worker_with_unverified_cwd_keeps_worktree_and_refs('missing')
+    def test_late_worker_without_cwd_observation_keeps_worktree_and_refs(self):
+        self.assert_worker_with_unverified_cwd_keeps_worktree_and_refs('late')
 
-    def test_stable_worker_with_terminal_cwd_readlink_error_keeps_worktree_and_refs(self):
-        self.assert_stable_worker_with_unverified_cwd_keeps_worktree_and_refs('readlink-error')
+    def test_late_worker_with_cwd_readlink_error_keeps_worktree_and_refs(self):
+        self.assert_worker_with_unverified_cwd_keeps_worktree_and_refs('late', readlink_error=True)
+
+    def test_stable_worker_without_cwd_record_keeps_worktree_and_refs(self):
+        self.assert_worker_with_unverified_cwd_keeps_worktree_and_refs('stable')
 
     def test_equivalent_worktree_with_unresolved_churn_reports_keep_reason(self):
         branch = 'feature/c'
         path = self.add_cherry_picked(branch)
-        self.install_churn_fixture(stable_at_refresh=False)
+        self.install_churn_fixture('late')
         output = self.run_script('apply', '--remove-equivalent')
-        self.assertIn(f'keep-worktree={path} branch={branch} reason=process-churn', output)
+        self.assertIn(
+            f'keep-worktree={path} branch={branch} reason=process-churn [981000000:worker<980000000:codex]', output,
+        )
         self.assert_worktree_kept(path, branch)
 
     def simulate_worker_churn_after_idle_check(self):

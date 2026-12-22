@@ -327,12 +327,12 @@ process_table() {
 
 classify_process_snapshot() {
   local path="$1" physical="$2" nested="$3" previous="$4" cwd_records="$5" targeted_cwds="$6"
-  local terminal="$7" root_fds="$8" table
+  local root_fds="$7" table
   # Read argv and process identity after the slower cwd query.
   table="$(process_table)" && [[ -n "$table" ]] || { echo unknown; return; }
 
   if ! printf '%s\n' "$previous" '@ps' "$table" '@cwd' "$cwd_records" "$targeted_cwds" '@root-fds' "$root_fds" | WT_PATH="$path" WT_REAL="$physical" \
-    WT_ENTRY="$entry_cwd" WT_CHAIN="$original_chain" WT_NESTED="$nested" awk -v self="$$" -v q="'" -v terminal="$terminal" '
+    WT_ENTRY="$entry_cwd" WT_CHAIN="$original_chain" WT_NESTED="$nested" awk -v self="$$" -v q="'" '
     function inside(n, p,    i) {
       if (!(n == p || index(n, p "/") == 1)) return 0
       for (i in child) if (child[i] != "" && (n == child[i] || index(n, child[i] "/") == 1)) return 0
@@ -454,7 +454,7 @@ classify_process_snapshot() {
           continue
         }
         # The refresh can only resolve missing observations with a cwd record.
-        stable = previous[pid] == current[pid] && (!terminal || (pid in cwd_observed))
+        stable = previous[pid] == current[pid] && (pid in cwd_observed)
         if (!matches && (stable || checked_cwd[pid] == current[pid])) continue
         hops = 0
         for (p = pid; p != 0 && !(p in own); p = parent[p]) {
@@ -465,7 +465,10 @@ classify_process_snapshot() {
           a = agent(command[p])
           if (a != "") {
             if (matches) print "agent\t" pid ":" a
-            else print "unobserved\t" pid "\t" current[pid]
+            else {
+              split(command[pid], words, /[ \t]+/); sub(/.*\//, "", words[1])
+              print "unobserved\t" pid "\t" words[1] "<" p ":" a "\t" current[pid]
+            }
             break
           }
         }
@@ -483,9 +486,10 @@ classify_process_snapshot() {
 # only for ambiguous new processes and then take a fresh argv/ancestry snapshot.
 classify_worktree_processes() {
   local path="$1" physical previous cwd_records root_fds child nested=""
-  local state attempt kind pid identity extra pid_list requested targeted_cwds="" terminal=0
-  local targeted_reads=4
+  local state reads kind pid label identity extra pid_list requested targeted_cwds="" blockers
+  local min_reads=2 max_reads=4
   local -a unobserved=()
+  local -A pending=()
   [[ -n "$original_chain" ]] && command -v lsof >/dev/null 2>&1 || { echo unknown; return; }
   physical="$(canonical_path "$path")"
   if [[ "$physical" == "$main_worktree" ]]; then
@@ -500,40 +504,32 @@ classify_worktree_processes() {
   previous="$(process_table)" && [[ -n "$previous" ]] || { echo unknown; return; }
   cwd_records="$(read_cwd_records)" && [[ -n "$cwd_records" ]] || { echo unknown; return; }
   root_fds="$(read_root_fds "$physical")" || { echo unknown; return; }
-  for ((attempt = 0; attempt <= targeted_reads + 1; attempt++)); do
-    if (( attempt > targeted_reads )); then
-      # Refresh cwd observations for workers that may have changed or
-      # appeared during targeted reads. The following ps can still see
-      # a new agent descendant whose cwd was never observed.
-      previous="$(process_table)" && [[ -n "$previous" ]] || { echo unknown; return; }
-      cwd_records="$(read_cwd_records)" && [[ -n "$cwd_records" ]] || { echo unknown; return; }
-      root_fds="$(read_root_fds "$physical")" || { echo unknown; return; }
-      targeted_cwds=""
-      terminal=1
-    fi
-    state="$(classify_process_snapshot "$path" "$physical" "$nested" "$previous" "$cwd_records" "$targeted_cwds" "$terminal" "$root_fds")"
+  for ((reads = 0; ; reads++)); do
+    state="$(classify_process_snapshot "$path" "$physical" "$nested" "$previous" "$cwd_records" "$targeted_cwds" "$root_fds")"
     unobserved=()
     requested=""
-    while IFS=$'\t' read -r kind pid identity; do
+    blockers=""
+    while IFS=$'\t' read -r kind pid label identity; do
       case "$kind" in
         unobserved)
+          (( reads > 0 )) || pending["$pid"]=1
           unobserved+=("$pid")
           requested+="$pid"$'\t'"$identity"$'\n'
+          [[ -z "${pending[$pid]:-}" ]] || blockers+="$pid:$label "
           ;;
         unknown|agent) printf '%s\n' "$state"; return ;;
       esac
     done <<< "$state"
-    if [[ ${#unobserved[@]} -eq 0 ]]; then
-      printf '%s\n' "$state"
+    if [[ ${#unobserved[@]} -eq 0 ]] || { [[ -z "$blockers" ]] && (( reads >= min_reads )); }; then
+      awk -F '\t' '$1 != "unobserved"' <<< "$state"
       return
     fi
-    if (( attempt < targeted_reads )); then
-      pid_list="$(IFS=,; printf '%s' "${unobserved[*]}")"
-      extra="$(read_cwd_records -p "$pid_list")" || { echo unknown; return; }
-      targeted_cwds+=$'\n@targeted-identities\n'"$requested"$'@targeted-cwd\n'"$extra"
-    fi
+    (( reads < max_reads )) || break
+    pid_list="$(IFS=,; printf '%s' "${unobserved[*]}")"
+    extra="$(read_cwd_records -p "$pid_list")" || { echo unknown; return; }
+    targeted_cwds+=$'\n@targeted-identities\n'"$requested"$'@targeted-cwd\n'"$extra"
   done
-  echo process-churn
+  printf 'process-churn\t%s\n' "${blockers% }"
 }
 
 process_keep_reason() {
@@ -550,6 +546,14 @@ process_keep_reason() {
   fi
 }
 
+# Keep reason of a skip line, naming the processes that kept the check from settling.
+process_skip_reason() {
+  local reason detail=""
+  reason="$(process_keep_reason "$1")"
+  [[ "$reason" != process-churn ]] || detail="$(show_agents "$1")"
+  printf '%s%s\n' "$reason" "${detail:+ [${detail% }]}"
+}
+
 show_processes() {
   local state="$1" kind pid rest
   while IFS=$'\t' read -r kind pid rest; do
@@ -563,7 +567,7 @@ show_agents() {
   local state="$1" kind detail
   while IFS=$'\t' read -r kind detail; do
     case "$kind" in
-      agent) printf '%s ' "$detail" ;;
+      agent|process-churn) printf '%s ' "$detail" ;;
       unknown) printf '?:unknown ' ;;
     esac
   done <<< "$state"
@@ -574,7 +578,7 @@ stop_worktree_processes() {
   local -a targets=()
   local -A term_start=()
   state="$(classify_worktree_processes "$path")"
-  stop_reason="$(process_keep_reason "$state")"
+  stop_reason="$(process_skip_reason "$state")"
   [[ -z "$stop_reason" ]] || return 1
   while IFS=$'\t' read -r kind pid started; do
     [[ "$kind" == leftover ]] || continue
@@ -590,7 +594,7 @@ stop_worktree_processes() {
   for attempt in 0 1 2 3 4 5; do
     if (( attempt > 0 )); then sleep 1; fi
     state="$(classify_worktree_processes "$path")"
-    stop_reason="$(process_keep_reason "$state")"
+    stop_reason="$(process_skip_reason "$state")"
     [[ -z "$stop_reason" ]] || return 1
     targets=()
     while IFS=$'\t' read -r kind pid started; do
@@ -606,7 +610,7 @@ stop_worktree_processes() {
 
   kill -KILL -- "${targets[@]}" 2>/dev/null || true
   state="$(classify_worktree_processes "$path")"
-  stop_reason="$(process_keep_reason "$state")"
+  stop_reason="$(process_skip_reason "$state")"
   [[ -z "$stop_reason" ]] || return 1
   if [[ $'\n'"$state" == *$'\nleftover\t'* ]]; then
     stop_reason=processes-changed
@@ -1392,10 +1396,10 @@ for repo in "$git_root"/*/; do
       contains "$path:$br" "${active_worktrees[@]}" && continue
       if ! worktree_recently_active "$path" && worktree_equivalence_eligible "$path" "refs/heads/$br" "$br"; then
         state="$(classify_worktree_processes "$path")"
-        if [[ "$state" == process-churn ]]; then
+        if [[ "$state" == process-churn* ]]; then
           active_worktrees+=("$path:$br")
           active_branches+=("$br")
-          active_details+=("")
+          active_details+=("$(show_agents "$state")")
           active_reasons+=(process-churn)
           continue
         fi
@@ -1504,7 +1508,7 @@ for repo in "$git_root"/*/; do
     for i in "${!active_worktrees[@]}"; do
       case "${active_reasons[$i]}" in
         caller-worktree) echo "  caller-worktree (caller uses it, worktree and branch kept): ${active_worktrees[$i]}" ;;
-        process-churn) echo "  process-churn (cwd observation incomplete, worktree and branch kept): ${active_worktrees[$i]}" ;;
+        process-churn) echo "  process-churn (cwd observation incomplete, worktree and branch kept): ${active_worktrees[$i]} [${active_details[$i]% }]" ;;
         recent) echo "  recent (active within ${min_idle_minutes}m, worktree and branch kept): ${active_worktrees[$i]}" ;;
         agent-session) echo "  agent-session (worktree and branch kept): ${active_worktrees[$i]} [pid:agent=${active_details[$i]% }]" ;;
       esac
@@ -1536,7 +1540,7 @@ for repo in "$git_root"/*/; do
          || ! { state="$(classify_worktree_processes "$path")"; worktree_is_stale_empty "$br" "$path" "$state"; }; then
         late_protected["$br"]=1
         reason=stale-empty-changed
-        [[ "$state" == process-churn ]] && reason=process-churn
+        [[ "$state" == process-churn* ]] && reason="$(process_skip_reason "$state")"
         echo "repo=$name skip-worktree=$path branch=$br reason=$reason"
         skipped=$((skipped + 1))
         continue
@@ -1595,7 +1599,7 @@ for repo in "$git_root"/*/; do
          || ! { state="$(classify_worktree_processes "$path")"; worktree_is_idle "$path" "$state"; }; then
         if [[ -n "$br" ]]; then late_protected["$br"]=1; fi
         reason=equivalent-changed
-        [[ "$state" == process-churn ]] && reason=process-churn
+        [[ "$state" == process-churn* ]] && reason="$(process_skip_reason "$state")"
         echo "repo=$name skip-worktree=$path branch=${ew##*:} reason=$reason"
         skipped=$((skipped + 1))
         continue
@@ -1700,7 +1704,7 @@ for repo in "$git_root"/*/; do
         [[ "${worktree_branches[$i]}" == "$b" ]] || continue
         path="${worktree_paths[$i]}"
         [[ -d "$path" ]] || continue
-        reason="$(process_keep_reason "$(classify_worktree_processes "$path")")"
+        reason="$(process_skip_reason "$(classify_worktree_processes "$path")")"
         if [[ -n "$reason" ]]; then
           echo "repo=$name skip-remote=$b reason=$reason"
           skipped=$((skipped + 1))
