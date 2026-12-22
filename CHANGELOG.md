@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [8.4.3](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.4.2...v8.4.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* **pi:** stop the quota failover when the run is aborted during its probes ([#396](https://github.com/BehindTheMusicTree/agent-config-public/issues/396)) ([a985fa4](https://github.com/BehindTheMusicTree/agent-config-public/commit/a985fa4263c9d36713e4c3df2caf6d3bd5d97693))
+
 ## [8.4.2](https://github.com/BehindTheMusicTree/agent-config-public/compare/v8.4.1...v8.4.2) (2026-12-22)
 
 
