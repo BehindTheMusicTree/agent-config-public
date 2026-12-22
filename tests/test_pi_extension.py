@@ -67,6 +67,28 @@ def node_command():
     return None
 
 
+class PiExtensionAcrossReleasesTests(unittest.TestCase):
+    # A session keeps the loaded extension until it reloads; its hook path must survive the release that rendered it.
+    @unittest.expectedFailure  # the rendered path still names the release snapshot, not the runtime link
+    def test_the_graphify_hook_path_survives_the_removal_of_the_rendering_release(self):
+        directory = tempfile.TemporaryDirectory(prefix='pi releases ')
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name).resolve()
+        sources = {}
+        for name, owner, digit in [('old', 'public', 'a'), ('new', 'public', 'b'), ('private', 'private', 'c')]:
+            sources[name] = base / 'releases/sources' / owner / (digit * 40)
+            shutil.copytree(ROOT / 'scripts', sources[name] / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
+        spec = importlib.util.spec_from_file_location('remote_release_for_pi', ROOT / 'scripts/prepare-remote-release.py')
+        remote = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(remote)
+        remote.publish_runtime(base, {'public': sources['old'], 'private': sources['private']})
+        rendered = pi_extension.render(remote.runtime_roots(base)['public'])
+        [line] = [line for line in rendered.splitlines() if line.startswith('const SCRIPT = ')]
+        remote.publish_runtime(base, {'public': sources['new'], 'private': sources['private']})
+        shutil.rmtree(sources['old'])
+        self.assertTrue(Path(json.loads(line.removeprefix('const SCRIPT = ').rstrip(';'))).is_file())
+
+
 class PiExtensionTests(unittest.TestCase):
     def setUp(self):
         self.node = node_command()
