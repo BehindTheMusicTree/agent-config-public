@@ -970,6 +970,23 @@ class PiHandoffExtensionTests(unittest.TestCase):
                 self.assertIn(['setModel', 'anthropic/claude-opus-5-6'], settle)
                 self.assertEqual((self.root / 'probes.log').read_text().splitlines(), probed)
 
+    def test_a_retried_quota_error_waits_for_a_hanging_probe_once(self):
+        self.use_routes(self.ROUTED)
+        self.write_extension(probe_ms=5000)
+        self.with_quota_probe({'openai-codex': ['available', 'hang'], 'anthropic': ['available']})
+        model = 'openai-codex/gpt-6.3-astra'
+        error = self.message_end('openai-codex', 'gpt-6.3-astra')
+        *_, settle = self.run_steps(
+            self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
+            error,
+            self.session_step(event='agent_end', payload={'messages': []}, model=model, models=self.ROUTE_MODELS),
+            self.session_step(event='agent_start', payload={}, model=model),
+            error,
+            self.settle(model))
+        self.assertEqual(settle, [['notify', 'No quota failover for phase plan: openai-codex quota unknown: '
+                                             'no answer in 5 s', 'warning']])
+        self.assertEqual((self.root / 'probes.log').read_text().splitlines(), ['openai-codex', 'openai-codex'])
+
     def test_quota_error_is_cleared_by_a_new_run_and_by_any_other_message(self):
         self.use_routes(self.ROUTED)
         clearing = {

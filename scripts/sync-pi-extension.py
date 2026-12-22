@@ -593,7 +593,7 @@ const LAUNCH_META = "agent-config-launch-v1: ";
 
 type ThinkingLevel = Parameters<ExtensionAPI["setThinkingLevel"]>[0];
 type Part = { type?: string; text?: unknown };
-type Quota = { state: "exhausted" | "available" } | { state: "unknown"; why: string };
+type Quota = { state: "exhausted" | "available" } | { state: "unknown"; why: string; timedOut?: boolean };
 type Data = { state?: string; provider?: string; model?: string; thinking?: ThinkingLevel | null; phase?: string };
 type Launch = {
   dir: string;
@@ -1384,7 +1384,10 @@ export default function (pi: ExtensionAPI) {
       };
       const unknown = (why: string) => settle({ state: "unknown", why });
       // Resolves at the deadline: a grandchild holding the pipes open must not keep the session waiting.
-      const timer = setTimeout(() => unknown(`no answer in ${QUOTA_PROBE_MS / 1000} s`), QUOTA_PROBE_MS);
+      const timer = setTimeout(
+        () => settle({ state: "unknown", why: `no answer in ${QUOTA_PROBE_MS / 1000} s`, timedOut: true }),
+        QUOTA_PROBE_MS,
+      );
       const onAbort = () => unknown("aborted");
       signal?.addEventListener("abort", onAbort, { once: true });
       // The usage line is short; a probe that prints more is stopped and read as unknown.
@@ -1474,15 +1477,17 @@ export default function (pi: ExtensionAPI) {
   });
 
   // The quotas are read here rather than in agent_before_settle, where ctx.signal is undefined: here an abort stops the
-  // probe, and Pi then skips that boundary. Retries of the same error reuse an exhausted reading; any other is read again,
-  // since the quota can run out between attempts.
+  // probe, and Pi then skips that boundary. Retries of the same error reuse an exhausted reading, and a timed out one rather
+  // than wait again before every attempt; any other is read again, since the quota can run out between attempts.
   pi.on("agent_end", async (_event, ctx) => {
     try {
       const route = activeRoute;
       if (!quotaError || !route || route.failedOver || handoff || pending) return;
       const active = route.cells[route.index];
       const known = failoverReading;
-      if (known?.route === route && known.active === active && known.quota.state === "exhausted") return;
+      const settledReading =
+        known?.quota.state === "exhausted" || (known?.quota.state === "unknown" && known.quota.timedOut);
+      if (settledReading && known?.route === route && known.active === active) return;
       failoverReading = null;
       const signal = ctx.signal;
       const quota = await quotaOf(active, signal);
