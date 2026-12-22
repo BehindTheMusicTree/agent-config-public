@@ -443,6 +443,24 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertEqual(settled, [self.OFFER])
         self.assertEqual(again, [])
 
+    def test_routed_execution_phase_is_offered_when_idle_whatever_its_model(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'anthropic': ['exhausted'], 'openai-codex': ['available']})
+        sol = 'openai-codex/gpt-6.2-sol'
+        switched, mid_run, settled = self.run_steps(
+            self.use_phase('implement', 'anthropic/claude-opus-5-6'), self.turn(80000, model=sol),
+            self.settled([user_entry(1)], tokens=80000))
+        self.assertEqual(switched[0], ['setModel', sol])
+        self.assertEqual(mid_run, [])
+        self.assertEqual(settled, [self.OFFER])
+
+    def test_routed_reasoning_phase_is_offered_mid_run_even_on_an_execution_model(self):
+        self.use_routes({'plan': ['anthropic/claude-haiku-5-5:medium', 'openai-codex/gpt-6.3-astra:medium']})
+        self.with_quota_probe({'anthropic': ['available'], 'openai-codex': ['available']})
+        _, mid_run = self.run_steps(self.use_phase('plan', 'anthropic/claude-opus-5-6'),
+                                    self.turn(80000, model=MODEL, input=''))
+        self.assertEqual(mid_run, [['input'], ['abort']])
+
     def test_expired_mid_run_offer_is_made_again_once_when_idle(self):
         expired, later, settled, again = self.run_steps(
             self.turn(80000, input='wait'), self.turn(85000), self.settled([user_entry(1)], tokens=85000),

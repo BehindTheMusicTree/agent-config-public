@@ -554,9 +554,11 @@ const OFFER_TIMEOUT_MS = %(offer_timeout_ms)d;
 // the recap starts: the recap then sees the full context, and a handoff that never starts cannot hold compaction off.
 const MAX_CANCELS = 3;
 // The global Handoff models table per column and phase (null without the table), and the execution models: those
-// of implement or pr-bump-release that no reasoning phase uses. A run on an execution model is offered only when idle.
+// of implement or pr-bump-release that no reasoning phase uses. A run of a routed execution phase, or without a route
+// a run on an execution model, is offered only when idle.
 const PHASE_MODELS: Record<string, Record<string, { model: string; effort: string | null }>> | null = %(phase_models)s;
 const EXECUTION_MODELS: Record<string, string[]> = %(execution_models)s;
+const EXECUTION_PHASES: string[] = %(execution_phases)s;
 // Phase -> [preferred, fallback] cells of the quota routes (null without settings/pi-routes.json).
 type RouteCell = { provider: string; id: string; effort: ThinkingLevel };
 // The cell in use (index) for a routed phase; failedOver is set once the other cell took over.
@@ -1096,7 +1098,8 @@ export default function (pi: ExtensionAPI) {
         return { entries: [...event.entries, { type: "custom", customType: TYPE, data: { state: "auto", tokens } }] };
       }
       if (offered) return;
-      if (!continues || midRunAsked || isExecutionModel(ctx.model)) {
+      if (!continues || midRunAsked ||
+          (activeRoute ? EXECUTION_PHASES.includes(activeRoute.phase) : isExecutionModel(ctx.model))) {
         deferred = true;
         return;
       }
@@ -1736,6 +1739,7 @@ def render_handoff(root, table_roots=None):
         'offer_timeout_ms': timeout * 1000,
         'phase_models': json.dumps(handoff_models.phase_models(table)) if table else 'null',
         'execution_models': json.dumps(handoff_models.execution_models(table) if table else {}),
+        'execution_phases': json.dumps(handoff_models.EXECUTION_PHASES),
         'routes': json.dumps(_routes_json(pi_routes.load(route_roots))),
         'boost': json.dumps(_boost_json(pi_routes.load_boost(route_roots))),
     }
