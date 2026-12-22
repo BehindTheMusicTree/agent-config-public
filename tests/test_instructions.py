@@ -121,6 +121,30 @@ class InstructionsTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertIn(expected, text)
 
+    def test_planning_levels_have_one_owner(self):
+        plans = (ROOT / 'instructions/rules/implementation-plans.md').read_text()
+        pi = (ROOT / 'adapters/pi.md').read_text()
+        global_text = (ROOT / 'instructions/global.md').read_text()
+        for text, expected in (
+                (plans, '## Levels'),
+                (plans, '**light**'),
+                (plans, '**normal**'),
+                (plans, '**complex**'),
+                (plans, 'requires a migration, or is performance work'),
+                (plans, 'When in doubt between light and normal, use normal'),
+                (plans, 'an open decision makes a light plan normal'),
+                (plans, 'Waive only the written detail'),
+                (plans, 'The regression-test rule and the checks on the integration revision still apply'),
+                (plans, 'Save no file; planning stays on the current model'),
+                (plans, '## Implementation'),
+                (pi, 'a light plan stays on the current model'),
+                (global_text, 'A light plan stays in chat')):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, text)
+        self.assertNotIn('by the handoff skill', pi)
+        self.assertLess(plans.index('## Implementation'), plans.index('Except for a light plan'))
+        self.assertLess(plans.index('## Content'), plans.index('## Implementation'))
+
     def test_composed_sources_install_and_restore_original(self):
         private = self.base / 'private'
         (private / 'instructions/rules').mkdir(parents=True)
