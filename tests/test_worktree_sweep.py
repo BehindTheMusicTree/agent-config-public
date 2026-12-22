@@ -108,10 +108,65 @@ class WorktreeSweepTests(unittest.TestCase):
         self.mark_managed(unknown, content='v2\n')
         output = self.sweep()
         self.assertNotIn('removed-worktree=', output)
-        self.assertIn(f'skip-worktree={manual} reason=managed-marker-missing', output)
+        self.assertIn(f'keep-worktree={manual} branch=feat/x reason=managed-marker-missing', output)
         self.assertIn(f'skip-worktree={unknown} reason=managed-marker-invalid', output)
         self.assertTrue(manual.exists())
         self.assertTrue(unknown.exists())
+
+    def merged_pr(self, path, branch='feat/x'):
+        head = git(path, 'rev-parse', 'HEAD').strip()
+        return {'GH_MERGED_PRS': f'{branch}\x1f{head}\x1f{head}\x1f1\x1ffeat: work'}
+
+    def test_removes_an_unmarked_worktree_whose_merged_pull_request_matches_its_head(self):
+        path = self.merged_worktree('.worktrees/manual')
+        output = self.sweep(extra_env=self.merged_pr(path))
+        self.assertIn(f'removed-worktree={path}', output)
+        self.assertFalse(path.exists())
+        self.assertFalse(self.branch_exists('feat/x'))
+
+    def test_keeps_an_unmarked_worktree_whose_branch_moved_past_the_merged_head(self):
+        path = self.merged_worktree('.worktrees/manual')
+        env = self.merged_pr(path)
+        git(path, 'commit', '-q', '--allow-empty', '-m', 'more')
+        output = self.sweep(extra_env=env)
+        self.assertIn(f'keep-worktree={path} branch=feat/x reason=managed-marker-missing', output)
+        self.assertNotIn('removed-worktree=', output)
+        self.assertTrue(path.exists())
+        self.assertTrue(self.branch_exists('feat/x'))
+
+    def test_keeps_a_detached_unmarked_worktree(self):
+        path = self.merged_worktree('.worktrees/manual')
+        env = self.merged_pr(path)
+        git(path, 'checkout', '-q', '--detach')
+        output = self.sweep(extra_env=env)
+        self.assertRegex(output, f'keep-worktree={re.escape(str(path))} .*reason=managed-marker-missing')
+        self.assertTrue(path.exists())
+
+    def test_keeps_an_invalid_marker_despite_a_matching_merged_pull_request(self):
+        path = self.merged_worktree('.worktrees/unknown')
+        self.mark_managed(path, content='v2\n')
+        output = self.sweep(extra_env=self.merged_pr(path))
+        self.assertIn(f'skip-worktree={path} reason=managed-marker-invalid', output)
+        self.assertTrue(path.exists())
+
+    def test_keeps_trunk_recaps_of_a_kept_unmarked_trunk_worktree(self):
+        git(self.repo, 'checkout', '-q', '-b', 'feat/a')
+        path = self.repo / '.worktrees/main'
+        git(self.repo, 'worktree', 'add', '-q', str(path), 'main')
+        recap = self.repo / '.git/agent-handoff-repo-main.md'
+        recap.write_text('recap\n')
+        os.utime(recap, (0, 0))
+        output = self.sweep()
+        self.assertIn(f'keep-worktree={path} branch=main reason=managed-marker-missing', output)
+        self.assertTrue(recap.exists())
+
+    def test_keeps_the_branch_an_unmarked_worktree_leaves_during_the_sweep(self):
+        path = self.merged_worktree('.worktrees/manual')
+        self.stub('gh', FAKE_GH.replace(
+            'case "$1 $2" in', f'[[ "$*" != *"--state merged"* ]] || git -C "{path}" checkout -q --detach\ncase "$1 $2" in'))
+        self.sweep()
+        self.assertTrue(path.exists())
+        self.assertTrue(self.branch_exists('feat/x'))
 
     def test_squash_merged_managed_worktree_with_ignored_dependencies_is_removed(self):
         path = self.repo / '.worktrees/feat-x'

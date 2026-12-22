@@ -29,6 +29,10 @@
 #                             (repeatable): only it, its branch (local and
 #                             remote) and that branch's recaps and plans are
 #                             candidates; repos without it are skipped
+#   --require-merged-pr <abs path>
+#                             keep the worktree at this path unless a merged pull
+#                             request has its branch name and head commit; a
+#                             detached HEAD is always kept (repeatable)
 #   --exclude-repo <name>    skip this repo (repeatable)
 #   --local-only              skip remote branch deletion
 #   --remote-only              skip local branch deletion
@@ -77,6 +81,7 @@ excludes=()
 exclude_paths=()
 only_repos=()
 only_paths=()
+merged_pr_paths=()
 exclude_repos=()
 stale_empty_days=1
 handoff_days=7
@@ -118,6 +123,10 @@ while [[ $# -gt 0 ]]; do
       [[ "${2:-}" == /* ]] || { echo "--only-path needs an absolute path: ${2:-}" >&2; exit 1; }
       only_paths+=("$(canonical_path "$2")")
       shift 2 ;;
+    --require-merged-pr)
+      [[ "${2:-}" == /* ]] || { echo "--require-merged-pr needs an absolute path: ${2:-}" >&2; exit 1; }
+      merged_pr_paths+=("$(canonical_path "$2")")
+      shift 2 ;;
     --exclude-repo) exclude_repos+=("$2"); shift 2 ;;
     --local-only) local_only=true; shift ;;
     --remote-only) remote_only=true; shift ;;
@@ -148,6 +157,10 @@ contains() {
 
 path_excluded() {
   [[ ${#exclude_paths[@]} -gt 0 ]] && contains "$(canonical_path "$1")" "${exclude_paths[@]}"
+}
+
+needs_merged_pr() {
+  [[ ${#merged_pr_paths[@]} -gt 0 ]] && contains "$(canonical_path "$1")" "${merged_pr_paths[@]}"
 }
 
 # --exclude <sha> protects a detached HEAD, which has no branch name to match.
@@ -1139,6 +1152,7 @@ for repo in "$git_root"/*/; do
   local_squash_verified=()
   local_squash_unverified=()
   declare -A merged_pr_by_title=()
+  declare -A merged_heads=()
   if command -v gh >/dev/null 2>&1 && gh repo view >/dev/null 2>&1; then
     # A branch name can be reused across several merged PRs over time (e.g.
     # feature/x merged, then reopened and merged again later). Collect every
@@ -1151,6 +1165,7 @@ for repo in "$git_root"/*/; do
       [[ -z "$b" ]] && continue
       [[ -n "$pr_title" && -z "${merged_pr_by_title[$pr_title]:-}" ]] && merged_pr_by_title["$pr_title"]="#$pr_number"
       branch_oids["$b"]="${branch_oids[$b]:-}${branch_oids[$b]:+ }$oid"
+      merged_heads["$b"]="${merged_heads[$b]:-} $head_oid "
       # A branch name reused after its PR merged (e.g. a bot force-pushing one stable name) carries new, unmerged
       # commits: only treat the remote as merged when its tip is exactly what the PR merged.
       [[ "$(git rev-parse -q --verify "refs/remotes/origin/$b" 2>/dev/null)" == "$head_oid" ]] && remote_candidates+=("$b")
@@ -1242,6 +1257,12 @@ for repo in "$git_root"/*/; do
   fi
 
   repo_excludes=("${excludes[@]}")
+  # A checkout may have switched branch during the fetch: target what it holds now, so the branch it left is protected.
+  only_branches=()
+  for i in "${!worktree_paths[@]}"; do
+    [[ ${#only_paths[@]} -gt 0 && "${worktree_paths[$i]}" != "$main_worktree" ]] || continue
+    ! contains "$(canonical_path "${worktree_paths[$i]}")" "${only_paths[@]}" || only_branches+=("${worktree_branches[$i]}")
+  done
   if [[ ${#only_paths[@]} -gt 0 ]]; then
     # Everything outside the targeted worktrees is excluded, so the regular
     # selection below only ever sees them and their branches.
@@ -1325,6 +1346,19 @@ for repo in "$git_root"/*/; do
   for i in "${!worktree_branches[@]}"; do
     br="${worktree_branches[$i]}"
     path="${worktree_paths[$i]}"
+    if needs_merged_pr "$path"; then
+      tip="$(git rev-parse -q --verify "refs/heads/$br" 2>/dev/null)" || tip=""
+      if [[ -z "$tip" || "${merged_heads[$br]:-}" != *" $tip "* ]]; then
+        active_worktrees+=("$path:$br")
+        active_branches+=("$br")
+        active_details+=("")
+        active_reasons+=(managed-marker-missing)
+        protected_branches+=("$br")
+        # Also shields trunk recaps and plans, which expire by age.
+        repo_excludes+=("$br")
+        continue
+      fi
+    fi
     local_candidate=false
     if contains "$br" "${kept_local[@]}" || contains "$br" "${kept_local_squash_verified[@]}" \
       || contains "$br" "${kept_local_squash_unverified[@]}"; then
@@ -1430,6 +1464,12 @@ for repo in "$git_root"/*/; do
       sha="${detached_heads[$i]}"
       path_excluded "$path" && continue
       sha_excluded "$sha" && continue
+      if needs_merged_pr "$path"; then
+        active_worktrees+=("$path:(detached ${sha:0:7})")
+        active_details+=("")
+        active_reasons+=(managed-marker-missing)
+        continue
+      fi
       state="$(classify_worktree_processes "$path")"
       reason="$(process_keep_reason "$state")"
       if [[ -n "$reason" ]]; then
@@ -1520,6 +1560,7 @@ for repo in "$git_root"/*/; do
         caller-worktree) echo "  caller-worktree (caller uses it, worktree and branch kept): ${active_worktrees[$i]}" ;;
         process-churn) echo "  process-churn (cwd observation incomplete, worktree and branch kept): ${active_worktrees[$i]} [${active_details[$i]% }]" ;;
         recent) echo "  recent (active within ${min_idle_minutes}m, worktree and branch kept): ${active_worktrees[$i]}" ;;
+        managed-marker-missing) echo "  managed-marker-missing (no merged pull request matches its head, worktree and branch kept): ${active_worktrees[$i]}" ;;
         agent-session) echo "  agent-session (worktree and branch kept): ${active_worktrees[$i]} [pid:agent=${active_details[$i]% }]" ;;
       esac
     done
