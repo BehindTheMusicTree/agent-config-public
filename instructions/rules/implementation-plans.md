@@ -4,11 +4,11 @@ Use this guide when planning an implementation or deciding whether a handoff is 
 
 ## Levels
 
-- **light**: one repository, an obvious owning component, no open design decision and no complex trigger. Give 3 to 6 lines in chat: cause or goal, files, change, test. Save no file and stay on the current model. The detail under **Content** does not apply, but verify the named paths.
+- **light**: one repository, an obvious owning component, no open design decision and no complex trigger. Give 3 to 6 lines in chat: cause or goal, files, change, test. Save no file; planning stays on the current model. Waive only the written detail under **Content** (saved plan, fixtures, contract excerpts). The regression-test rule and the checks on the integration revision still apply.
 - **normal**: everything else. Follow **Content**.
 - **complex**: the work spans several repositories, changes a contract (API, schema, data format), requires a migration, or is performance work (frontend or backend). Follow **Content** and add the rollout order, compatibility and rollback, and the rejected alternatives.
 
-When in doubt, use normal. Move up a level as soon as the investigation finds a trigger or an open decision. A level the user names takes precedence.
+A complex trigger makes the plan complex, and an open decision makes a light plan normal. When in doubt between light and normal, use normal; check the code to settle a possible trigger. A level the user names takes precedence.
 
 ## Content
 
@@ -18,5 +18,8 @@ When in doubt, use normal. Move up a level as soon as the investigation finds a 
 - For a reproducible defect, name the smallest relevant regression test to add or extend. Plan to observe the expected failure on the old behavior, implement the fix, and rerun the test. Reuse an existing test that protects the behavior when possible. For a behavior-preserving extraction, identify passing characterization coverage to carry across the move. For a documentation-only change, specify rendering or structural checks where appropriate.
 - When ordering, interacting errors, or compatibility determines correctness, record a representative input and the exact expected output verified against the relevant contract. For example, a plan for combining two validation errors should specify the input that triggers both errors and the exact messages in the order the caller receives them.
 - Read the plan as a fresh implementer before delivering it. Resolve questions the repository can answer. If a material decision requires the user, state the decision and what it blocks. A short chat summary can link to a complete saved plan. When chat is the only permitted output, include the implementation detail in the chat itself.
+
+## Implementation
+
 - Except for a light plan whose implementation the user already requested, when the session may implement a plan it delivers and no material decision is open, end with one free-form question, not a dialog: implement the plan on the `implement` model of the global **Handoff models** table, named as `<model>/<effort>` for this client's column? In Pi, name instead the model and effort that `agent_config_use_phase_model` reports for phase `implement` with `preview: true`, which follows a quota route when the profile has one. Implement only on an explicit agreement. Then switch first: in Pi, call the `agent_config_use_phase_model` tool with phase `implement` and report what it returns, since a quota route can choose another model than the preview; agreeing to the default is not an explicit model request; in Claude Code or Codex, give the model switch command and wait for the user to confirm it. Apply instructions that come with the agreement, then switch and implement. On objections or other instructions, stay on the current model, revise the plan and ask again.
 - An explicit model request from the user takes precedence over the `implement` default, including over this question. Switch to the named model first, as above, and implement on it only once the switch reports or confirms the requested model and effort. On a mismatch, stop, state the actual model and ask; do not hand the implementation to a child process or another session to reach the requested model.
