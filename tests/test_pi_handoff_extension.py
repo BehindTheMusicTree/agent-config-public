@@ -74,7 +74,7 @@ export class SessionManager {
 # the list of Pi calls and UI messages each step made.
 HARNESS = r'''
 import { execFileSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 
@@ -129,7 +129,7 @@ function context(step) {
     cwd: step.cwd,
     hasUI: step.hasUI ?? true,
     get model() { return state.model; },
-    signal: undefined,
+    get signal() { return state.signal; },
     abort: () => { log.push(["abort"]); },
     getContextUsage: () => (step.tokens === undefined ? undefined : { tokens: step.tokens, contextWindow: 200000, percent: null }),
     sessionManager: {
@@ -169,6 +169,40 @@ function context(step) {
   };
 }
 const MODEL_DEFAULT = "anthropic/claude-haiku-5-5";
+
+const probes = (provider) => {
+  const path = process.env.FAKE_PI_QUOTA_LOG;
+  return path && existsSync(path) ? readFileSync(path, "utf8").split("\n").filter((line) => line === provider).length : 0;
+};
+// A /model choice made while the first handler of the step is still waiting.
+async function emit(name, payload, ctx, step) {
+  for (const handler of handlers[name] ?? []) {
+    const running = handler(payload, ctx);
+    if (step.selectDuring && !step.selected) {
+      step.selected = true;
+      for (const select of handlers.model_select ?? []) await select({ model: step.selectDuring }, ctx);
+    }
+    const result = await running;
+    if (result !== undefined) log.push(["result", result]);
+  }
+}
+// Pi ends the last attempt with agent_end, whose ctx.signal is live, then reaches agent_before_settle, which has none.
+// An abort in the first skips the second; `abortDuring` aborts once that provider's quota probe of this step started.
+async function settleRun(ctx, step) {
+  const controller = new AbortController();
+  const before = probes(step.abortDuring);
+  let aborted = false;
+  const watch = step.abortDuring && setInterval(() => {
+    if (probes(step.abortDuring) === before) return;
+    aborted = true;
+    controller.abort();
+  }, 20);
+  state.signal = controller.signal;
+  await emit("agent_end", { type: "agent_end", messages: [] }, ctx, step);
+  state.signal = undefined;
+  if (!aborted) await emit("agent_before_settle", step.payload, ctx, step);
+  clearInterval(watch);
+}
 
 const out = [];
 for (const step of steps) {
@@ -210,14 +244,12 @@ for (const step of steps) {
     } catch (error) {
       log.push(["toolError", error.message]);
     }
+  } else if (step.event === "agent_before_settle") {
+    await settleRun(ctx, step);
   } else {
-    for (const handler of handlers[step.event] ?? []) {
-      const running = handler(step.payload ?? {}, ctx);
-      // A /model choice made while the handler is still waiting.
-      if (step.selectDuring) for (const select of handlers.model_select ?? []) await select({ model: step.selectDuring }, ctx);
-      const result = await running;
-      if (result !== undefined) log.push(["result", result]);
-    }
+    state.signal = step.event === "agent_end" ? new AbortController().signal : undefined;
+    await emit(step.event, step.payload ?? {}, ctx, step);
+    state.signal = undefined;
   }
   process.argv.length = argv;
   if (process.exitCode) log.push(["exitCode", process.exitCode]);
@@ -899,6 +931,61 @@ class PiHandoffExtensionTests(unittest.TestCase):
                     self.message_end('openai-codex', 'gpt-6.3-astra'),
                     {**self.settle('openai-codex/gpt-6.3-astra'), 'selectDuring': {'provider': 'anthropic', 'id': model}})
                 self.assertEqual(settle, [])
+
+    def test_abort_during_the_failover_probes_changes_nothing(self):
+        self.use_routes(self.ROUTED)
+        cases = {
+            'other cell': ('anthropic', {'openai-codex': ['available', 'exhausted'], 'anthropic': ['hang']}),
+            'active cell': ('openai-codex', {'openai-codex': ['available', 'hang'], 'anthropic': ['available']}),
+        }
+        for name, (provider, plan) in cases.items():
+            with self.subTest(name):
+                self.with_quota_probe(plan)
+                *_, settle = self.run_steps(
+                    self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
+                    self.message_end('openai-codex', 'gpt-6.3-astra'),
+                    {**self.settle('openai-codex/gpt-6.3-astra'), 'abortDuring': provider})
+                self.assertEqual(settle, [])
+
+    def test_a_retried_quota_error_keeps_only_an_exhausted_reading(self):
+        self.use_routes(self.ROUTED)
+        model = 'openai-codex/gpt-6.3-astra'
+        error = self.message_end('openai-codex', 'gpt-6.3-astra')
+        cases = {
+            'exhausted at the first attempt': (['available', 'exhausted'], ['openai-codex', 'openai-codex', 'anthropic']),
+            'exhausted between attempts': (['available', 'available', 'exhausted'],
+                                           ['openai-codex', 'openai-codex', 'openai-codex', 'anthropic']),
+        }
+        for name, (answers, probed) in cases.items():
+            with self.subTest(name):
+                self.with_quota_probe({'openai-codex': answers, 'anthropic': ['available']})
+                *_, settle = self.run_steps(
+                    self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
+                    error,
+                    self.session_step(event='agent_end', payload={'messages': []}, model=model,
+                                      models=self.ROUTE_MODELS),
+                    self.session_step(event='agent_start', payload={}, model=model),
+                    error,
+                    self.settle(model))
+                self.assertIn(['setModel', 'anthropic/claude-opus-5-6'], settle)
+                self.assertEqual((self.root / 'probes.log').read_text().splitlines(), probed)
+
+    def test_a_retried_quota_error_waits_for_a_hanging_probe_once(self):
+        self.use_routes(self.ROUTED)
+        self.write_extension(probe_ms=5000)
+        self.with_quota_probe({'openai-codex': ['available', 'hang'], 'anthropic': ['available']})
+        model = 'openai-codex/gpt-6.3-astra'
+        error = self.message_end('openai-codex', 'gpt-6.3-astra')
+        *_, settle = self.run_steps(
+            self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
+            error,
+            self.session_step(event='agent_end', payload={'messages': []}, model=model, models=self.ROUTE_MODELS),
+            self.session_step(event='agent_start', payload={}, model=model),
+            error,
+            self.settle(model))
+        self.assertEqual(settle, [['notify', 'No quota failover for phase plan: openai-codex quota unknown: '
+                                             'no answer in 5 s', 'warning']])
+        self.assertEqual((self.root / 'probes.log').read_text().splitlines(), ['openai-codex', 'openai-codex'])
 
     def test_quota_error_is_cleared_by_a_new_run_and_by_any_other_message(self):
         self.use_routes(self.ROUTED)

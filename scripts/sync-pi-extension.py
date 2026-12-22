@@ -593,7 +593,7 @@ const LAUNCH_META = "agent-config-launch-v1: ";
 
 type ThinkingLevel = Parameters<ExtensionAPI["setThinkingLevel"]>[0];
 type Part = { type?: string; text?: unknown };
-type Quota = { state: "exhausted" | "available" } | { state: "unknown"; why: string };
+type Quota = { state: "exhausted" | "available" } | { state: "unknown"; why: string; timedOut?: boolean };
 type Data = { state?: string; provider?: string; model?: string; thinking?: ThinkingLevel | null; phase?: string };
 type Launch = {
   dir: string;
@@ -910,6 +910,8 @@ export default function (pi: ExtensionAPI) {
   // A quota error counts only when the routed cell's own assistant message ended in error.
   let activeRoute: ActiveRoute | null = null;
   let quotaError = false;
+  // The quotas read for that error when its attempt ended, which agent_before_settle acts on.
+  let failoverReading: { route: ActiveRoute; active: RouteCell; quota: Quota; otherQuota: Quota | null } | null = null;
   // Threshold compactions cancelled in this session (see session_before_compact).
   let cancels = 0;
 
@@ -1360,8 +1362,9 @@ export default function (pi: ExtensionAPI) {
 
   // Reads a cell's subscription quota through the usage extension, in its own `pi` process so this session is
   // untouched. "exhausted" only when a visible window is at 100 percent; anything unreadable is "unknown", with the reason why, never exhausted.
-  const quotaOf = (cell: RouteCell): Promise<Quota> =>
+  const quotaOf = (cell: RouteCell, signal?: AbortSignal): Promise<Quota> =>
     new Promise((done) => {
+      if (signal?.aborted) return done({ state: "unknown", why: "aborted" });
       const child = spawn("pi", ["-p", "--no-session", "--provider", cell.provider, "--model", cell.id, "--usage"], {
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -1373,6 +1376,7 @@ export default function (pi: ExtensionAPI) {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         child.kill("SIGKILL");
         child.stdout.destroy();
         child.stderr.destroy();
@@ -1380,7 +1384,12 @@ export default function (pi: ExtensionAPI) {
       };
       const unknown = (why: string) => settle({ state: "unknown", why });
       // Resolves at the deadline: a grandchild holding the pipes open must not keep the session waiting.
-      const timer = setTimeout(() => unknown(`no answer in ${QUOTA_PROBE_MS / 1000} s`), QUOTA_PROBE_MS);
+      const timer = setTimeout(
+        () => settle({ state: "unknown", why: `no answer in ${QUOTA_PROBE_MS / 1000} s`, timedOut: true }),
+        QUOTA_PROBE_MS,
+      );
+      const onAbort = () => unknown("aborted");
+      signal?.addEventListener("abort", onAbort, { once: true });
       // The usage line is short; a probe that prints more is stopped and read as unknown.
       const collect = (chunk: Buffer) => {
         if (settled) return;
@@ -1456,10 +1465,38 @@ export default function (pi: ExtensionAPI) {
       message.provider === cell.provider &&
       message.model === cell.id &&
       message.stopReason === "error";
+    if (!quotaError) failoverReading = null;
   });
   // An aborted run can leave its quota error behind; a new run must not inherit it.
   pi.on("agent_start", () => {
     quotaError = false;
+  });
+
+  pi.on("agent_settled", () => {
+    failoverReading = null;
+  });
+
+  // The quotas are read here rather than in agent_before_settle, where ctx.signal is undefined: here an abort stops the
+  // probe, and Pi then skips that boundary. Retries of the same error reuse an exhausted reading, and a timed out one rather
+  // than wait again before every attempt; any other is read again, since the quota can run out between attempts.
+  pi.on("agent_end", async (_event, ctx) => {
+    try {
+      const route = activeRoute;
+      if (!quotaError || !route || route.failedOver || handoff || pending) return;
+      const active = route.cells[route.index];
+      const known = failoverReading;
+      const settledReading =
+        known?.quota.state === "exhausted" || (known?.quota.state === "unknown" && known.quota.timedOut);
+      if (settledReading && known?.route === route && known.active === active) return;
+      failoverReading = null;
+      const signal = ctx.signal;
+      const quota = await quotaOf(active, signal);
+      const other = route.cells[route.index === 0 ? 1 : 0];
+      const otherQuota = quota.state === "exhausted" ? await quotaOf(other, signal) : null;
+      if (!signal?.aborted) failoverReading = { route, active, quota, otherQuota };
+    } catch (error) {
+      report(ctx, `Quota failover: ${errorMessage(error)}`, "error");
+    }
   });
 
   // A terminal error on the routed cell continues once on the other cell, from the same history, but only when the
@@ -1467,21 +1504,21 @@ export default function (pi: ExtensionAPI) {
   // continuation; failedOver makes a failure on the other cell a hard exit.
   pi.on("agent_before_settle", async (event, ctx) => {
     const failed = quotaError;
+    const reading = failoverReading;
     quotaError = false;
+    failoverReading = null;
     try {
       const route = activeRoute;
       if (!failed || !route || route.failedOver || event.outcome !== "error" || handoff || pending) return;
-      const active = route.cells[route.index];
-      const failedQuota = await quotaOf(active);
-      if (failedQuota.state === "unknown") {
-        report(ctx, `No quota failover for phase ${route.phase}: ${active.provider} quota unknown: ${failedQuota.why}`, "warning");
+      // A model or phase chosen while the quotas were read wins.
+      if (!reading || reading.route !== route || route.cells[route.index] !== reading.active) return;
+      const { active, quota, otherQuota } = reading;
+      if (quota.state === "unknown") {
+        report(ctx, `No quota failover for phase ${route.phase}: ${active.provider} quota unknown: ${quota.why}`, "warning");
       }
-      if (failedQuota.state !== "exhausted") return;
+      if (!otherQuota) return;
       const otherIndex = route.index === 0 ? 1 : 0;
       const other = route.cells[otherIndex];
-      const otherQuota = await quotaOf(other);
-      // The probes can take a minute: a model or phase chosen in the meantime wins.
-      if (activeRoute !== route || route.cells[route.index] !== active) return;
       if (otherQuota.state === "exhausted") {
         report(ctx, `both ${active.provider} and ${other.provider} quotas are exhausted for phase ${route.phase}`, "error");
         return;
