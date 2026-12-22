@@ -1257,6 +1257,12 @@ for repo in "$git_root"/*/; do
   fi
 
   repo_excludes=("${excludes[@]}")
+  # A checkout may have switched branch during the fetch: target what it holds now, so the branch it left is protected.
+  only_branches=()
+  for i in "${!worktree_paths[@]}"; do
+    [[ ${#only_paths[@]} -gt 0 && "${worktree_paths[$i]}" != "$main_worktree" ]] || continue
+    ! contains "$(canonical_path "${worktree_paths[$i]}")" "${only_paths[@]}" || only_branches+=("${worktree_branches[$i]}")
+  done
   if [[ ${#only_paths[@]} -gt 0 ]]; then
     # Everything outside the targeted worktrees is excluded, so the regular
     # selection below only ever sees them and their branches.
@@ -1348,6 +1354,8 @@ for repo in "$git_root"/*/; do
         active_details+=("")
         active_reasons+=(managed-marker-missing)
         protected_branches+=("$br")
+        # Also shields trunk recaps and plans, which expire by age.
+        repo_excludes+=("$br")
         continue
       fi
     fi
