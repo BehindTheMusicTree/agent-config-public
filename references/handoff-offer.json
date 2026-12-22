@@ -2,5 +2,5 @@
   "handoffOfferContextTokens": 77000,
   "handoffAutoContextTokens": 130000,
   "handoffKiroContextTokens": 120000,
-  "handoffOfferTimeoutSeconds": 60
+  "handoffOfferTimeoutSeconds": 20
 }
