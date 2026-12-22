@@ -136,9 +136,12 @@ class InstructionsTests(unittest.TestCase):
                 (plans, 'Waive only the written detail'),
                 (plans, 'The regression-test rule and the checks on the integration revision still apply'),
                 (plans, 'Save no file; planning stays on the current model'),
+                (plans, 'The limit covers the whole reply'),
+                (plans, 'report no search and list no delivery steps'),
+                (plans, 'When the request lacks a detail'),
                 (plans, '## Implementation'),
                 (pi, 'a light plan stays on the current model'),
-                (global_text, 'A light plan stays in chat')):
+                (global_text, 'A light plan (one repository, an obvious owning component, no open design decision, contract change, migration or performance work; when in doubt, not light) stays in chat, in 3 to 6 lines')):
             with self.subTest(expected=expected):
                 self.assertIn(expected, text)
         self.assertNotIn('by the handoff skill', pi)
