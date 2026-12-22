@@ -212,7 +212,10 @@ for (const step of steps) {
     }
   } else {
     for (const handler of handlers[step.event] ?? []) {
-      const result = await handler(step.payload ?? {}, ctx);
+      const running = handler(step.payload ?? {}, ctx);
+      // A /model choice made while the handler is still waiting.
+      if (step.selectDuring) for (const select of handlers.model_select ?? []) await select({ model: step.selectDuring }, ctx);
+      const result = await running;
       if (result !== undefined) log.push(["result", result]);
     }
   }
@@ -732,13 +735,6 @@ class PiHandoffExtensionTests(unittest.TestCase):
         both, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
         self.assertEqual(both, [['toolError', 'both openai-codex and anthropic quotas are exhausted for phase plan']])
 
-    def test_quota_probe_past_its_deadline_reads_as_unknown(self):
-        self.use_routes(self.ROUTED)
-        self.write_extension(probe_ms=200)
-        self.with_quota_probe({'openai-codex': ['hang']})
-        chosen, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
-        self.assertIn(['setModel', 'openai-codex/gpt-6.3-astra'], chosen)
-
     def test_unknown_quota_keeps_the_preferred_cell(self):
         self.use_routes(self.ROUTED)
         self.with_quota_probe({'openai-codex': ['unknown']})
@@ -746,7 +742,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertEqual(preferred, [
             ['setModel', 'openai-codex/gpt-6.3-astra'], ['setThinkingLevel', 'medium'],
             ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at medium to openai-codex/gpt-6.3-astra at medium '
-                           '(openai-codex preferred for plan).']])
+                           '(openai-codex preferred for plan, openai-codex quota unknown: no usage reading).']])
 
     STALE = {'weekly': 100, 'stale': True, 'warning': 'rate limited; retry in 4m'}
     PAST_RESET = '2000-01-01T00:00:00.000Z'
@@ -754,20 +750,41 @@ class PiHandoffExtensionTests(unittest.TestCase):
     def test_only_a_current_visible_exhausted_window_triggers_fallback(self):
         self.use_routes(self.ROUTED)
         cases = [
-            (self.STALE, False),
-            ({'weekly': 100, 'weeklyResetsAt': self.PAST_RESET}, False),
-            ({'session': 100, 'sessionHidden': True, 'weekly': 99.9}, False),
-            ({'weekly': 100, 'status': 'error'}, False),
-            ({'weekly': 100, 'weeklyResetsAt': 'invalid'}, False),
-            ({'session': 100, 'weeklyResetsAt': self.PAST_RESET}, True),
-            ({'sessionResetsAt': self.PAST_RESET, 'weekly': 100}, True),
+            (self.STALE, 'stale reading'),
+            ({'weekly': 100, 'weeklyResetsAt': self.PAST_RESET, 'sessionHidden': True}, 'no current window'),
+            ({'weekly': 100, 'weeklyResetsAt': self.PAST_RESET}, 'available'),
+            ({'session': 100, 'sessionHidden': True, 'weekly': 99.9}, 'available'),
+            ({'weekly': 100, 'status': 'error'}, 'usage error: error'),
+            ({'status': 'error', 'error': 'HTTP 401'}, 'usage error: HTTP 401'),
+            ({'weekly': 100, 'weeklyResetsAt': 'invalid'}, 'available'),
+            ({'session': 100, 'weeklyResetsAt': self.PAST_RESET}, 'exhausted'),
+            ({'sessionResetsAt': self.PAST_RESET, 'weekly': 100}, 'exhausted'),
         ]
-        for reading, exhausted in cases:
+        for reading, expected in cases:
             with self.subTest(reading=reading):
                 self.with_quota_probe({'openai-codex': [reading], 'anthropic': ['available']})
                 chosen, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
-                expected = 'anthropic/claude-opus-5-6' if exhausted else 'openai-codex/gpt-6.3-astra'
-                self.assertIn(['setModel', expected], chosen)
+                exhausted = expected == 'exhausted'
+                self.assertIn(['setModel', 'anthropic/claude-opus-5-6' if exhausted else 'openai-codex/gpt-6.3-astra'],
+                              chosen)
+                reason = {'exhausted': '(openai-codex quota exhausted).',
+                          'available': '(openai-codex preferred for plan).'}.get(
+                    expected, f'(openai-codex preferred for plan, openai-codex quota unknown: {expected}).')
+                self.assertIn(reason, chosen[-1][1])
+
+    def test_quota_probe_timeout_is_named(self):
+        self.use_routes(self.ROUTED)
+        self.write_extension(probe_ms=500)
+        self.with_quota_probe({'openai-codex': ['hang']})
+        chosen, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
+        self.assertIn(['setModel', 'openai-codex/gpt-6.3-astra'], chosen)
+        self.assertIn('(openai-codex preferred for plan, openai-codex quota unknown: no answer in 0.5 s).', chosen[-1][1])
+
+    def test_unknown_fallback_quota_is_named(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': [self.STALE]})
+        chosen, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'))
+        self.assertIn('(openai-codex quota exhausted, anthropic quota unknown: stale reading).', chosen[-1][1])
 
     def test_stale_fallback_reading_does_not_block_the_route(self):
         self.use_routes(self.ROUTED)
@@ -856,6 +873,31 @@ class PiHandoffExtensionTests(unittest.TestCase):
                 self.with_quota_probe(plan)
                 *_, settle = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'), *messages,
                                             self.settle('openai-codex/gpt-6.3-astra'))
+                expected = [['notify', 'No quota failover for phase plan: openai-codex quota unknown: no usage reading',
+                             'warning']] if name == 'quota unknown' else []
+                self.assertEqual(settle, expected)
+
+    def test_quota_failover_names_an_unknown_other_quota(self):
+        self.use_routes(self.ROUTED)
+        self.with_quota_probe({'openai-codex': ['available', 'exhausted'], 'anthropic': ['unknown']})
+        *_, settle = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
+                                    self.message_end('openai-codex', 'gpt-6.3-astra'),
+                                    self.settle('openai-codex/gpt-6.3-astra'))
+        self.assertIn(['setModel', 'anthropic/claude-opus-5-6'], settle)
+        self.assertIn(['notify', 'Switched from openai-codex/gpt-6.3-astra at medium to anthropic/claude-opus-5-6 at '
+                       'medium (openai-codex quota exhausted mid-run, anthropic quota unknown: no usage reading)',
+                       'warning'], settle)
+
+    def test_model_chosen_during_the_failover_probes_is_kept(self):
+        self.use_routes(self.ROUTED)
+        cases = {'outside the route': 'claude-haiku-5-5', 'the other cell': 'claude-opus-5-6'}
+        for name, model in cases.items():
+            with self.subTest(name):
+                self.with_quota_probe({'openai-codex': ['available', 'exhausted'], 'anthropic': ['available']})
+                *_, settle = self.run_steps(
+                    self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
+                    self.message_end('openai-codex', 'gpt-6.3-astra'),
+                    {**self.settle('openai-codex/gpt-6.3-astra'), 'selectDuring': {'provider': 'anthropic', 'id': model}})
                 self.assertEqual(settle, [])
 
     def test_quota_error_is_cleared_by_a_new_run_and_by_any_other_message(self):
@@ -902,7 +944,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertEqual(preferred, [
             ['setModel', 'openai-codex/gpt-6.3-astra'], ['setThinkingLevel', 'medium'],
             ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at medium to openai-codex/gpt-6.3-astra at medium '
-                           '(openai-codex preferred for plan).']])
+                           '(openai-codex preferred for plan, openai-codex quota unknown: too much output).']])
 
     def test_explicit_model_choice_ends_the_route(self):
         self.use_routes(self.ROUTED)
@@ -1593,6 +1635,10 @@ class PiHandoffGeneratorTests(unittest.TestCase):
         (self.source / 'instructions/global.md').write_text(HANDOFF_TABLE)
         with self.assertRaisesRegex(ValueError, 'Exactly one source'):
             pi_extension.render_handoff(self.source, [self.source, private])
+
+    def test_production_quota_deadline_outlasts_a_slow_usage_reading(self):
+        # The routing tests replace this value, so only this one sees the shipped deadline.
+        self.assertIn('\nconst QUOTA_PROBE_MS = 30_000;\n', pi_extension.render_handoff(self.source))
 
     def test_quota_routes_come_from_the_single_source_that_ships_them(self):
         routes = {'routes': {'plan': ['openai-codex/gpt-6.3-astra:medium', 'anthropic/claude-opus-5-6:medium']}}
