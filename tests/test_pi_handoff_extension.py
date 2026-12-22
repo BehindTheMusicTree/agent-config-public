@@ -895,13 +895,15 @@ class PiHandoffExtensionTests(unittest.TestCase):
 
     def test_model_chosen_during_the_failover_probes_is_kept(self):
         self.use_routes(self.ROUTED)
-        self.with_quota_probe({'openai-codex': ['available', 'exhausted'], 'anthropic': ['available']})
-        chosen = {'provider': 'anthropic', 'id': 'claude-haiku-5-5'}
-        *_, settle = self.run_steps(
-            self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
-            self.message_end('openai-codex', 'gpt-6.3-astra'),
-            {**self.settle('openai-codex/gpt-6.3-astra'), 'selectDuring': chosen})
-        self.assertEqual(settle, [])
+        cases = {'outside the route': 'claude-haiku-5-5', 'the other cell': 'claude-opus-5-6'}
+        for name, model in cases.items():
+            with self.subTest(name):
+                self.with_quota_probe({'openai-codex': ['available', 'exhausted'], 'anthropic': ['available']})
+                *_, settle = self.run_steps(
+                    self.use_phase('plan', 'anthropic/claude-haiku-5-5'),
+                    self.message_end('openai-codex', 'gpt-6.3-astra'),
+                    {**self.settle('openai-codex/gpt-6.3-astra'), 'selectDuring': {'provider': 'anthropic', 'id': model}})
+                self.assertEqual(settle, [])
 
     def test_quota_error_is_cleared_by_a_new_run_and_by_any_other_message(self):
         self.use_routes(self.ROUTED)
