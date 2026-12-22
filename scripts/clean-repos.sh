@@ -380,6 +380,15 @@ classify_process_snapshot() {
       split(cmd, a, /[ \t]+/); b = a[1]; sub(/.*\//, "", b); sub(/^-/, "", b)
       return b ~ /^(sh|bash|zsh|dash|ksh|fish)$/
     }
+    # Another cleanup run names the worktrees it cleans in its argv without using them.
+    function cleaner(cmd,    n, a, i, b) {
+      n = split(cmd, a, /[ \t]+/)
+      for (i = 1; i <= 3 && i <= n; i++) {
+        b = a[i]; sub(/.*\//, "", b)
+        if (b == "clean-repos.sh" || b == "worktree-sweep.sh") return 1
+      }
+      return 0
+    }
     BEGIN {
       path = ENVIRON["WT_PATH"]; real = ENVIRON["WT_REAL"]
       n = split(ENVIRON["WT_CHAIN"], chain, "\n")
@@ -456,12 +465,13 @@ classify_process_snapshot() {
         # The refresh can only resolve missing observations with a cwd record.
         stable = previous[pid] == current[pid] && (pid in cwd_observed)
         if (!matches && (stable || checked_cwd[pid] == current[pid])) continue
-        hops = 0
+        hops = 0; cleaning = 0
         for (p = pid; p != 0 && !(p in own); p = parent[p]) {
           if (!(p in parent) || ++hops > count) {
             if (matches) exit 1
             break
           }
+          if (cleaner(command[p])) cleaning = 1
           a = agent(command[p])
           if (a != "") {
             if (matches) print "agent\t" pid ":" a
@@ -472,7 +482,7 @@ classify_process_snapshot() {
             break
           }
         }
-        if (!matches || p == self || (!(p in own) && p != 0)) continue
+        if (!matches || cleaning || p == self || (!(p in own) && p != 0)) continue
         if (argv_match[pid]) print "leftover\t" pid "\t" started[pid]
         else print "busy\t" pid
       }

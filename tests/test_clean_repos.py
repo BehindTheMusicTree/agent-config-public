@@ -336,6 +336,23 @@ class CleanReposTests(unittest.TestCase):
         self.assertIsNone(sibling_proc.poll())
         self.assertTrue(sibling.exists())
 
+    def test_concurrent_cleanup_naming_the_worktree_is_not_killed(self):
+        path = self.add_worktree('feature/a', merged=True)
+        other = self.bin / 'clean-repos.sh'
+        other.write_text('#!/usr/bin/env bash\nsleep 300; true\n')
+        other.chmod(0o755)
+        proc = subprocess.Popen(
+            [str(other), 'apply', str(self.root), '--only-path', str(path)], cwd=self.root, start_new_session=True)
+        self.procs.append(proc)
+        self.wait_until(lambda: self.ps_command(proc.pid).startswith(f'bash {other}'), 'cleanup argv')
+        self.wait_until(lambda: self.has_child(proc.pid), 'cleanup child')
+
+        output = self.run_script('apply')
+
+        self.assertNotIn('killed-processes', output)
+        self.assertIn(f'removed-worktree={path}', output)
+        self.assertIsNone(proc.poll())
+
     def agent_stub(self, name):
         stub = self.bin / name
         stub.write_text('#!/usr/bin/env bash\nif [[ "${1:-}" == "--cd" ]]; then shift 2; fi\nif [[ "${1:-}" == "--run" ]]; then shift; "$@"; exit $?; fi\nsleep 300; true\n')
