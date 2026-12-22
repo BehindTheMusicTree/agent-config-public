@@ -75,14 +75,14 @@ class PiExtensionAcrossReleasesTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         base = Path(directory.name).resolve()
         sources = {}
-        for name, digit in [('old', 'a'), ('new', 'b'), ('private', 'c')]:
-            sources[name] = base / 'releases/sources' / name / (digit * 40)
+        for name, owner, digit in [('old', 'public', 'a'), ('new', 'public', 'b'), ('private', 'private', 'c')]:
+            sources[name] = base / 'releases/sources' / owner / (digit * 40)
             shutil.copytree(ROOT / 'scripts', sources[name] / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
         spec = importlib.util.spec_from_file_location('remote_release_for_pi', ROOT / 'scripts/prepare-remote-release.py')
         remote = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(remote)
         remote.publish_runtime(base, {'public': sources['old'], 'private': sources['private']})
-        rendered = pi_extension.render(sources['old'])
+        rendered = pi_extension.render(remote.runtime_roots(base)['public'])
         [line] = [line for line in rendered.splitlines() if line.startswith('const SCRIPT = ')]
         remote.publish_runtime(base, {'public': sources['new'], 'private': sources['private']})
         shutil.rmtree(sources['old'])

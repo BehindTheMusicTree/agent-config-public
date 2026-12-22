@@ -79,8 +79,8 @@ class KiroHooksAcrossReleasesTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         base = Path(directory.name).resolve()
         sources = {}
-        for name, digit in [('old', 'a'), ('new', 'b'), ('private', 'c')]:
-            sources[name] = base / 'releases/sources' / name / (digit * 40)
+        for name, owner, digit in [('old', 'public', 'a'), ('new', 'public', 'b'), ('private', 'private', 'c')]:
+            sources[name] = base / 'releases/sources' / owner / (digit * 40)
             shutil.copytree(ROOT / 'scripts', sources[name] / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
         remote = load('remote_release_for_hooks', 'prepare-remote-release.py')
         remote.publish_runtime(base, {'public': sources['old'], 'private': sources['private']})
