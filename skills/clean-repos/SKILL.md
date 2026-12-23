@@ -23,6 +23,7 @@ Read `apply.txt` and `docker.txt` in the printed directory, then delete that dir
 
 `apply` fetches, re-checks each candidate and removes worktrees before their branch. It prints `deleted-*` / `removed-worktree` lines for what it removed, `skip-*` and `keep-worktree` lines with a `reason=`, and a final `summary:` line. It also prints `misplaced-worktree=<path>` for a linked worktree outside `.worktrees/`, `.claude/worktrees/` and `.codex/worktrees/`: relay it as a discovery, and report that worktree's own `removed-worktree` or `keep-worktree` line as its outcome. Removing a worktree also deletes its ignored files (`.env`, `node_modules`, `.agent-tmp`). Trunk, the remote default branch and long-lived branches (`staging`, `production`, `prod`, `gh-pages`, `release/*`, `hotfix/*`, `support/*`) are never deleted. Relay skips and keeps, don't override them:
 - `killed-processes=<path> [pid:comm …]` — leftover processes killed before removing that worktree; list them.
+- `git-operation` — a rebase or bisect is in progress; the worktree, its branch and remote branch are kept.
 - `new-empty` — branch never committed to; worktree, branch and remote branch kept.
 - `uncommitted-changes` — tracked/untracked counts and untracked names in brackets; worktree, branch and remote branch kept. That diff is the only copy of the work; never discard it without the user's explicit say-so.
 - `squash-merged-verify-manually` — the user can `git branch -D` it after checking the PR landed.
