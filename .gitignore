@@ -1,11 +1,8 @@
-.claude/worktrees/
-
 .venv/
 
 __pycache__/
 .local/
 
-/.codex/worktrees/
 /.worktrees/
 
 # graphify

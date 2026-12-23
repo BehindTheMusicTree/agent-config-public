@@ -161,7 +161,7 @@ class CleanReposTests(unittest.TestCase):
             proc.wait()
 
     def add_worktree(self, branch, merged, slug=None):
-        path = self.repo / '.claude' / 'worktrees' / (slug or branch.replace('/', '-'))
+        path = self.repo / '.worktrees' / (slug or branch.replace('/', '-'))
         git(self.repo, 'worktree', 'add', '-q', '-b', branch, str(path), 'main')
         (path / 'work.txt').write_text(f'{branch}\n')
         git(path, 'add', '.')
@@ -173,7 +173,7 @@ class CleanReposTests(unittest.TestCase):
         return path
 
     def add_empty_worktree(self, branch, days_old):
-        path = self.repo / '.claude' / 'worktrees' / branch.replace('/', '-')
+        path = self.repo / '.worktrees' / branch.replace('/', '-')
         stamp = f'{int(time.time()) - days_old * 86400} +0000'
         subprocess.run(
             ['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
@@ -277,6 +277,19 @@ class CleanReposTests(unittest.TestCase):
             self.assertNotIn(f'misplaced-worktree={managed}', output)
         self.assertTrue(sibling.exists())
         self.assertTrue(self.branch_exists('feature/sibling'))
+
+    def test_former_agent_worktree_locations_are_reported_as_misplaced(self):
+        paths = []
+        for client in ('claude', 'codex'):
+            path = self.repo / f'.{client}' / 'worktrees' / 'old'
+            git(self.repo, 'worktree', 'add', '-q', '-b', f'feature/{client}', str(path), 'main')
+            (path / 'work.txt').write_text(f'{client}\n')
+            git(path, 'add', '.')
+            git(path, 'commit', '-q', '-m', 'work')
+            paths.append(path)
+        output = self.run_script('scan', GH_OPEN_BRANCHES='')
+        for path in paths:
+            self.assertEqual(output.count(f'misplaced-worktree={path}'), 1, output)
 
     def test_merged_sibling_is_reported_then_removed_by_the_unchanged_rules(self):
         # The report is discovery only: a merged sibling still goes through the existing removal rules.
@@ -587,7 +600,7 @@ class CleanReposTests(unittest.TestCase):
         git(self.repo, 'switch', primary_branch)
         # A clean main checkout: the remote of a dirty worktree is kept.
         with (self.repo / '.git' / 'info' / 'exclude').open('a') as exclude:
-            exclude.write('.claude/\n')
+            exclude.write('.worktrees/\n')
         root_alias = self.root.with_name('git-alias')
         root_alias.symlink_to(self.root, target_is_directory=True)
         output = self.run_as_codex(caller, 'apply', '--remote-only', git_root=root_alias)
@@ -1250,7 +1263,7 @@ class CleanReposTests(unittest.TestCase):
         self.assertIsNone(proc.poll())
 
     def test_equivalent_detached_head_is_removed_with_the_flag(self):
-        path = self.repo / '.claude' / 'worktrees' / 'detached'
+        path = self.repo / '.worktrees' / 'detached'
         git(self.repo, 'worktree', 'add', '-q', '--detach', str(path), 'main')
         (path / 'd.txt').write_text('d\n')
         git(path, 'add', '.')
@@ -1269,13 +1282,13 @@ class CleanReposTests(unittest.TestCase):
         self.assertIn(f'removed-worktree={path} reason=content-on-trunk', output)
 
     def test_fresh_detached_head_at_trunk_is_kept(self):
-        path = self.repo / '.claude' / 'worktrees' / 'fresh-detached'
+        path = self.repo / '.worktrees' / 'fresh-detached'
         git(self.repo, 'worktree', 'add', '-q', '--detach', str(path), 'main')
         self.run_script('apply', '--remove-equivalent')
         self.assertTrue(path.exists())
 
     def test_long_lived_branch_worktree_at_trunk_is_kept(self):
-        path = self.repo / '.claude' / 'worktrees' / 'develop-wt'
+        path = self.repo / '.worktrees' / 'develop-wt'
         git(self.repo, 'worktree', 'add', '-q', '-b', 'develop', str(path), 'main')
         self.run_script('apply', '--remove-equivalent')
         self.assertTrue(path.exists())
@@ -1286,7 +1299,7 @@ class CleanReposTests(unittest.TestCase):
         for exclude in (self.unresolved(path), 'feature/c'):
             self.run_script('apply', '--remove-equivalent', '--exclude', exclude)
             self.assert_worktree_kept(path, 'feature/c')
-        det = self.repo / '.claude' / 'worktrees' / 'det'
+        det = self.repo / '.worktrees' / 'det'
         git(self.repo, 'worktree', 'add', '-q', '--detach', str(det), 'main')
         (det / 'e.txt').write_text('e\n')
         git(det, 'add', '.')
@@ -1515,7 +1528,7 @@ class CleanReposTests(unittest.TestCase):
         self.assertTrue(self.remote_has('feature/broken'), output)
 
     def test_detached_head_worktree_is_reported(self):
-        path = self.repo / '.claude' / 'worktrees' / 'detached'
+        path = self.repo / '.worktrees' / 'detached'
         git(self.repo, 'worktree', 'add', '-q', '--detach', str(path), 'main')
         (path / 'd.txt').write_text('d\n')
         git(path, 'add', '.')
@@ -1532,7 +1545,7 @@ class CleanReposTests(unittest.TestCase):
         return str(Path(self.tmp.name) / path.relative_to(Path(self.tmp.name).resolve())) + '/'
 
     def test_excluded_detached_worktree_path_is_not_reported(self):
-        path = self.repo / '.claude' / 'worktrees' / 'detached'
+        path = self.repo / '.worktrees' / 'detached'
         git(self.repo, 'worktree', 'add', '-q', '--detach', str(path), 'main')
         scan = self.run_script('scan', '--exclude', self.unresolved(path))
         self.assertNotIn('unmerged-worktree (', scan)
@@ -1560,7 +1573,7 @@ class CleanReposTests(unittest.TestCase):
 
     def test_relative_exclude_is_a_branch_name(self):
         path = self.add_worktree('feature/a', merged=True)
-        output = self.run_script('apply', '--exclude', 'repo/.claude/worktrees/feature-a', GH_OPEN_BRANCHES='')
+        output = self.run_script('apply', '--exclude', 'repo/.worktrees/feature-a', GH_OPEN_BRANCHES='')
         self.assertIn(f'removed-worktree={path}', output)
 
     def test_unmerged_worktree_reports_dirty_state(self):
@@ -1671,7 +1684,7 @@ class CleanReposTests(unittest.TestCase):
     def test_plans_of_a_branch_only_on_origin_are_kept(self):
         self.add_worktree('feature/pushed', merged=False)
         git(self.repo, 'push', '-q', 'origin', 'feature/pushed')
-        git(self.repo, 'worktree', 'remove', str(self.repo / '.claude' / 'worktrees' / 'feature-pushed'))
+        git(self.repo, 'worktree', 'remove', str(self.repo / '.worktrees' / 'feature-pushed'))
         git(self.repo, 'branch', '-D', 'feature/pushed')
         plans = self.plans('repo-feature-pushed')
         recap = self.handoff('repo-feature-pushed')
@@ -1924,7 +1937,7 @@ class CleanReposTests(unittest.TestCase):
 
     def test_handoff_of_a_live_branch_sharing_a_deleted_branch_key_is_kept(self):
         self.add_worktree('feature/x', merged=True)
-        live = self.repo / '.claude' / 'worktrees' / 'live-x'
+        live = self.repo / '.worktrees' / 'live-x'
         git(self.repo, 'worktree', 'add', '-q', '-b', 'feature-x', str(live), 'main')
         (live / 'live.txt').write_text('live\n')
         git(live, 'add', '.')
@@ -2109,7 +2122,7 @@ class CleanReposTests(unittest.TestCase):
         gitdir = Path(git(submodule, 'rev-parse', '--absolute-git-dir').strip())
         (submodule / '.git').unlink()
         shutil.move(gitdir, submodule / '.git')
-        git(submodule, 'config', '--unset', 'core.worktree')
+        git(self.repo, 'config', '--file', str(submodule / '.git' / 'config'), '--unset', 'core.worktree')
         self.assert_submodule_worktree_kept(path, 'submodule-external-gitdir:s')
 
     def test_merged_worktree_with_submodule_stash_is_kept(self):
