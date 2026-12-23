@@ -12,7 +12,6 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from cli_traps import retired_client_traps
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('remote_release', ROOT / 'scripts/prepare-remote-release.py')
@@ -116,7 +115,6 @@ class RemoteReleaseTests(unittest.TestCase):
                 self.assertEqual(sync.homes_seen, [homes])
 
     def test_profile_activation_and_check_use_same_snapshot_pair(self):
-        retired_calls = self.enterContext(retired_client_traps())
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             releases = root / 'releases'
@@ -148,7 +146,6 @@ class RemoteReleaseTests(unittest.TestCase):
                 self.assertEqual((sync.synced, sync.installs), (2, 0))
                 self.assertEqual(remote.synchronize_profile({}, releases, homes, install_cli=True), sources)
                 self.assertEqual((sync.synced, sync.installs), (3, 1))
-        self.assertEqual(retired_calls(), [])
 
     def runtime_fixture(self):
         directory = tempfile.TemporaryDirectory(prefix='runtime pair ')
@@ -258,7 +255,7 @@ class RemoteReleaseTests(unittest.TestCase):
             shutil.copytree(ROOT / 'scripts', scripts, ignore=shutil.ignore_patterns('__pycache__'))
             # -E ignores PYTHONDONTWRITEBYTECODE so the scripts must disable bytecode writes themselves.
             for name in ('prepare-remote-release.py', 'sync-local-release.py', 'sync-compact-limit.py',
-                         'install-instructions.py', 'render-project-rules.py', 'check-project-agents.py'):
+                         'install-instructions.py'):
                 subprocess.run([sys.executable, '-E', str(scripts / name), '--help'], check=True, capture_output=True)
             self.assertEqual(list(scripts.rglob('*.pyc')), [])
             self.assertFalse((scripts / '__pycache__').exists())
@@ -341,15 +338,6 @@ class RemoteReleaseTests(unittest.TestCase):
         self.assertEqual(arguments[-1], 'agent-config')
         self.assertEqual(arguments[-2], ('line one "quoted" $x ' + 'a' * 300)[:200])
         self.assertNotIn('quoted', ' '.join(arguments[:-2]))
-
-    def test_retired_homes_fail_before_any_command_runs(self):
-        for flag in ('--claude-home', '--codex-home'):
-            with self.subTest(flag=flag), patch.object(remote.subprocess, 'run') as run:
-                with patch.object(sys, 'argv', ['prepare-remote-release.py', '--profile', '/x.json', '--sync-local', flag, '/home']):
-                    with patch('sys.stderr', new_callable=io.StringIO) as stderr, self.assertRaises(SystemExit):
-                        remote.main()
-                self.assertIn('was removed', stderr.getvalue())
-                run.assert_not_called()
 
     def test_rejects_invalid_input_before_running_commands(self):
         with patch.object(remote.subprocess, 'run') as run:

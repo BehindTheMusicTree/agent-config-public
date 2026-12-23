@@ -80,7 +80,7 @@ It prints one `graph_status=` line and never fails the refresh; it can wait up t
 ## Step 9 — Detect how the project is served
 
 First match wins:
-1. **Nx** (`nx.json`): find `serve`/`dev` targets. If `AGENTS.md`/`CLAUDE.md`/`CONTRIBUTING.md` document a combined command (e.g. `nx run-many --target=serve --projects=...`) or a startup script, use it — serving one app alone can miss a required API.
+1. **Nx** (`nx.json`): find `serve`/`dev` targets. If `AGENTS.md`/`CONTRIBUTING.md` document a combined command (e.g. `nx run-many --target=serve --projects=...`) or a startup script, use it — serving one app alone can miss a required API.
 2. **package.json** `dev`/`start` script, with the package manager matching the lockfile.
 3. **docker-compose**, only if the docs point to it for local dev.
 

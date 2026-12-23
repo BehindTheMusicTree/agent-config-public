@@ -46,7 +46,7 @@ PROVIDERS = {
     },
 }
 # Variables that point the CLI at real agent homes; they are removed from the generator environment.
-HOME_VARIABLES = ('CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'XDG_CONFIG_HOME')
+HOME_VARIABLES = ('PI_CODING_AGENT_DIR', 'XDG_CONFIG_HOME')
 
 
 def digest(text):
