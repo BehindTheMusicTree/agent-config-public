@@ -57,6 +57,9 @@
 # A detached HEAD has no branch: protect it with its absolute path or with its
 # commit SHA (4 or more hex digits, full or abbreviated) via --exclude.
 #
+# A branch being rebased or bisected is never a candidate, and a detached
+# checkout in that state is kept.
+#
 # Plans live in <store>/agent-plans/<repo>-<branch>/ next to the handoff
 # recaps (<store> = ~/.local/share/agent-config/repos/<id>, see agent_store;
 # the legacy location <git-common-dir> is still scanned) and follow the same lifecycle: the directory goes when its
@@ -804,11 +807,28 @@ deletable_local_branches() {
   done
 }
 
+git_operation_in_progress() {
+  local gitdir
+  gitdir="$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
+  [[ -d "$gitdir/rebase-merge" || -d "$gitdir/rebase-apply" || -f "$gitdir/BISECT_START" ]]
+}
+
+# The branches a rebase or bisect in this checkout still holds. HEAD is detached
+# meanwhile, so `git worktree list` does not name them.
+git_operation_branches() {
+  local gitdir
+  gitdir="$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
+  cat "$gitdir/rebase-merge/head-name" "$gitdir/rebase-merge/update-refs" "$gitdir/rebase-apply/head-name" 2>/dev/null \
+    | sed -n 's#^refs/heads/##p'
+  cat "$gitdir/BISECT_START" 2>/dev/null || true
+}
+
 # Check the Git conditions for equivalence before inspecting processes.
 # br is empty for a detached HEAD.
 worktree_equivalence_eligible() {
   local path="$1" ref="$2" br="$3"
   [[ -d "$path" ]] || return 1
+  ! git_operation_in_progress "$path" || return 1
   # Long-lived branches sit at or behind trunk, so they would always look
   # "merged"; and a detached HEAD already contained in trunk has no work of its own.
   if [[ -n "$br" ]]; then
@@ -1044,16 +1064,24 @@ stale_handoffs() {
 # Include the primary checkout when protecting refs. Only linked worktrees
 # enter the worktree deletion lists.
 read_worktrees() {
-  local list line br current_path="" current_head=""
+  local list line br list_branches current_path="" current_head=""
   list="$(git worktree list --porcelain 2>/dev/null)" && [[ -n "$list" ]] || return 1
   worktree_paths=()
   worktree_branches=()
   detached_paths=()
   detached_heads=()
+  operation_branches=()
   while IFS= read -r line; do
     if [[ "$line" == worktree\ * ]]; then
       current_path="${line#worktree }"
       current_head=""
+      # Asked of every checkout: one switched to another branch mid-operation is not detached.
+      if [[ -d "$current_path" ]]; then
+        list_branches="$(git_operation_branches "$current_path")" || return 1
+        while IFS= read -r br; do
+          [[ -z "$br" ]] || operation_branches+=("$br")
+        done <<< "$list_branches"
+      fi
     elif [[ "$line" == HEAD\ * ]]; then
       current_head="${line#HEAD }"
     elif [[ "$line" == detached ]]; then
@@ -1267,6 +1295,7 @@ for repo in "$git_root"/*/; do
   fi
 
   repo_excludes=("${excludes[@]}")
+  repo_excludes+=(${operation_branches[@]+"${operation_branches[@]}"})
   # A checkout may have switched branch during the fetch: target what it holds now, so the branch it left is protected.
   only_branches=()
   for i in "${!worktree_paths[@]}"; do
@@ -1474,6 +1503,12 @@ for repo in "$git_root"/*/; do
       sha="${detached_heads[$i]}"
       path_excluded "$path" && continue
       sha_excluded "$sha" && continue
+      if git_operation_in_progress "$path"; then
+        active_worktrees+=("$path:(detached ${sha:0:7})")
+        active_details+=("")
+        active_reasons+=(git-operation)
+        continue
+      fi
       if needs_merged_pr "$path"; then
         active_worktrees+=("$path:(detached ${sha:0:7})")
         active_details+=("")
@@ -1569,6 +1604,7 @@ for repo in "$git_root"/*/; do
       case "${active_reasons[$i]}" in
         caller-worktree) echo "  caller-worktree (caller uses it, worktree and branch kept): ${active_worktrees[$i]}" ;;
         process-churn) echo "  process-churn (cwd observation incomplete, worktree and branch kept): ${active_worktrees[$i]} [${active_details[$i]% }]" ;;
+        git-operation) echo "  git-operation (rebase or bisect in progress, worktree and branch kept): ${active_worktrees[$i]}" ;;
         recent) echo "  recent (active within ${min_idle_minutes}m, worktree and branch kept): ${active_worktrees[$i]}" ;;
         managed-marker-missing) echo "  managed-marker-missing (no merged pull request matches its head, worktree and branch kept): ${active_worktrees[$i]}" ;;
         agent-session) echo "  agent-session (worktree and branch kept): ${active_worktrees[$i]} [pid:agent=${active_details[$i]% }]" ;;
@@ -1758,6 +1794,11 @@ for repo in "$git_root"/*/; do
       [[ -z "${late_protected[$b]:-}" ]] || continue
       if ! read_worktrees; then
         echo "repo=$name skip-remote=$b reason=worktree-list-failed"
+        skipped=$((skipped + 1))
+        continue
+      fi
+      if contains "$b" ${operation_branches[@]+"${operation_branches[@]}"}; then
+        echo "repo=$name skip-remote=$b reason=git-operation"
         skipped=$((skipped + 1))
         continue
       fi
