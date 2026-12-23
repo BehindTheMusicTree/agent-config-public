@@ -813,13 +813,12 @@ git_operation_in_progress() {
   [[ -d "$gitdir/rebase-merge" || -d "$gitdir/rebase-apply" || -f "$gitdir/BISECT_START" ]]
 }
 
-# The branches a rebase or bisect in this checkout still holds. HEAD is detached
-# meanwhile, so `git worktree list` does not name them.
+# The branches a rebase or bisect still holds, from one checkout's git dir. HEAD
+# is detached meanwhile, so `git worktree list` does not name them.
 git_operation_branches() {
-  local gitdir
-  gitdir="$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
+  local gitdir="$1"
   cat "$gitdir/rebase-merge/head-name" "$gitdir/rebase-merge/update-refs" "$gitdir/rebase-apply/head-name" 2>/dev/null \
-    | sed -n 's#^refs/heads/##p'
+    | sed -n 's#^refs/heads/##p' || true
   cat "$gitdir/BISECT_START" 2>/dev/null || true
 }
 
@@ -1064,7 +1063,7 @@ stale_handoffs() {
 # Include the primary checkout when protecting refs. Only linked worktrees
 # enter the worktree deletion lists.
 read_worktrees() {
-  local list line br list_branches current_path="" current_head=""
+  local list line br common gitdir current_path="" current_head=""
   list="$(git worktree list --porcelain 2>/dev/null)" && [[ -n "$list" ]] || return 1
   worktree_paths=()
   worktree_branches=()
@@ -1075,13 +1074,6 @@ read_worktrees() {
     if [[ "$line" == worktree\ * ]]; then
       current_path="${line#worktree }"
       current_head=""
-      # Asked of every checkout: one switched to another branch mid-operation is not detached.
-      if [[ -d "$current_path" ]]; then
-        list_branches="$(git_operation_branches "$current_path")" || return 1
-        while IFS= read -r br; do
-          [[ -z "$br" ]] || operation_branches+=("$br")
-        done <<< "$list_branches"
-      fi
     elif [[ "$line" == HEAD\ * ]]; then
       current_head="${line#HEAD }"
     elif [[ "$line" == detached ]]; then
@@ -1095,6 +1087,14 @@ read_worktrees() {
       worktree_branches+=("$br")
     fi
   done <<< "$list"
+  # Read from the admin dirs, not through each checkout: one switched to another
+  # branch mid-operation is not detached, and a broken one cannot be asked.
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  for gitdir in "$common" "$common"/worktrees/*; do
+    while IFS= read -r br; do
+      [[ -z "$br" ]] || operation_branches+=("$br")
+    done < <(git_operation_branches "$gitdir")
+  done
 
 }
 
@@ -1404,6 +1404,15 @@ for repo in "$git_root"/*/; do
       local_candidate=true
     fi
     if ! $local_candidate && ! contains "$br" "${kept_remote[@]}"; then continue; fi
+    # Switched to another branch mid-operation: removing the checkout would lose the operation's state.
+    if [[ "$path" != "$main_worktree" ]] && git_operation_in_progress "$path"; then
+      active_worktrees+=("$path:$br")
+      active_branches+=("$br")
+      active_details+=("")
+      active_reasons+=(git-operation)
+      protected_branches+=("$br")
+      continue
+    fi
     state="$(classify_worktree_processes "$path")"
     process_states["$path"]="$state"
     reason="$(process_keep_reason "$state")"
@@ -1632,6 +1641,12 @@ for repo in "$git_root"/*/; do
       # Re-check right before acting: the worktree may have been picked up
       # since the scan. Never kill anything here; an in-use one is skipped.
       state=""
+      if git_operation_in_progress "$path"; then
+        late_protected["$br"]=1
+        echo "repo=$name skip-worktree=$path branch=$br reason=git-operation"
+        skipped=$((skipped + 1))
+        continue
+      fi
       if [[ -n "$(git -C "$path" status --porcelain 2>/dev/null)" ]] \
          || ! worktree_branch_is_new_empty "$br" \
          || ! { state="$(classify_worktree_processes "$path")"; worktree_is_stale_empty "$br" "$path" "$state"; }; then
@@ -1671,6 +1686,12 @@ for repo in "$git_root"/*/; do
       if ! stop_worktree_processes "$path"; then
         late_protected["$br"]=1
         echo "repo=$name skip-worktree=$path branch=$br reason=$stop_reason"
+        skipped=$((skipped + 1))
+        continue
+      fi
+      if git_operation_in_progress "$path"; then
+        late_protected["$br"]=1
+        echo "repo=$name skip-worktree=$path branch=$br reason=git-operation"
         skipped=$((skipped + 1))
         continue
       fi
