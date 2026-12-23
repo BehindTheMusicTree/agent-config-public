@@ -1154,6 +1154,50 @@ class CleanReposTests(unittest.TestCase):
             self.assertTrue(self.branch_exists(name), name)
             self.assertTrue(self.remote_has(name), name)
 
+    def test_detached_main_checkout_still_cleans_merged_local_branches(self):
+        git(self.repo, 'branch', 'feature/ancestor', 'main')
+        git(self.repo, 'checkout', '-q', '-b', 'feature/squashed')
+        (self.repo / 'squashed.txt').write_text('s\n')
+        git(self.repo, 'add', '.')
+        git(self.repo, 'commit', '-q', '-m', 'squashed work')
+        head = git(self.repo, 'rev-parse', 'HEAD').strip()
+        git(self.repo, 'checkout', '-q', 'main')
+        git(self.repo, 'merge', '-q', '--squash', 'feature/squashed')
+        self.commit_on_main('squashed work (#5)', 'moved.txt')
+        merge = git(self.repo, 'rev-parse', 'HEAD').strip()
+        git(self.repo, 'checkout', '-q', '--detach')
+        # GNU grep (CI) accepts an empty alternative that BSD grep (macOS) rejects.
+        shim = self.bin / 'grep'
+        shim.write_text(
+            '#!/usr/bin/env bash\n'
+            'for arg in "$@"; do\n'
+            '  [[ "$arg" != *"|)"* ]] || { echo "grep: empty (sub)expression" >&2; exit 2; }\n'
+            'done\n'
+            f'exec "{shutil.which("grep")}" "$@"\n')
+        shim.chmod(0o755)
+        merged = '\x1f'.join(['feature/squashed', head, merge, '5', 'squashed work'])
+        env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'GH_MERGED_PRS': merged}
+
+        scan = subprocess.run(
+            [shutil.which('bash'), str(SCRIPT), 'scan', str(self.root)],
+            env=env, text=True, capture_output=True)
+        self.assertEqual(scan.returncode, 0, scan.stdout + scan.stderr)
+        self.assertNotIn('empty (sub)expression', scan.stderr)
+        self.assertIn('feature/ancestor', scan.stdout)
+        self.assertIn('feature/squashed', scan.stdout)
+
+        output = self.run_script('apply', GH_MERGED_PRS=merged)
+        self.assertIn('deleted-local=feature/ancestor', output)
+        self.assertIn('deleted-local=feature/squashed', output)
+
+    def test_current_branch_with_regex_characters_is_never_a_candidate(self):
+        git(self.repo, 'branch', 'feature/other', 'main')
+        git(self.repo, 'checkout', '-q', '-b', 'feature/c++')
+        output = self.run_script('apply')
+        self.assertIn('deleted-local=feature/other', output)
+        self.assertNotIn('feature/c++', output)
+        self.assertTrue(self.branch_exists('feature/c++'))
+
     def add_cherry_picked(self, branch='feature/c'):
         path = self.add_worktree(branch, merged=False)
         self.commit_on_main('trunk moves on', 'moved.txt')
