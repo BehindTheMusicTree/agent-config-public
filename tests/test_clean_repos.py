@@ -1383,8 +1383,11 @@ class CleanReposTests(unittest.TestCase):
         (other / 'work.txt').write_text('other\n')
         git(other, 'add', '.')
         git(other, 'commit', '-q', '-m', 'conflicting work')
-        result = subprocess.run(['git', 'rebase', f'--{kind}', '--onto', f'other-{kind}', 'HEAD~1'],
-                                cwd=checkout, capture_output=True, text=True)
+        # The apply backend needs a committer identity, or it aborts and leaves no rebase state.
+        result = subprocess.run(
+            ['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+             'rebase', f'--{kind}', '--onto', f'other-{kind}', 'HEAD~1'],
+            cwd=checkout, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def assert_operation_keeps_branch(self, kind, main_checkout):
