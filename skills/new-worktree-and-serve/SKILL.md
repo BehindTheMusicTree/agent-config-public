@@ -27,7 +27,7 @@ Same as `new-worktree`'s Step 2: when the script prints `setup_docs=<files>` (no
 
 The setup script prints `dev_up_script=<path>` (relative to the worktree root) when it finds one, or `dev_up_script=none` otherwise — by convention, a repo-specific `scripts/dev-up.sh`, not something this shared script can generate generically since the startup sequence (Docker, migrations, build order, which processes to launch) is different in every repo.
 
-- If `dev_up_script=none`: say so and stop here — there's nothing repo-specific to launch. Suggest the user check the repo's `CLAUDE.md`/`AGENTS.md` for its own manual dev-server instructions if they need one.
+- If `dev_up_script=none`: say so and stop here — there's nothing repo-specific to launch. Suggest the user check the repo's `AGENTS.md` for its own manual dev-server instructions if they need one.
 - Otherwise, run it from inside the new worktree:
   ```bash
   cd "<worktree-path>" && ./<dev_up_script>

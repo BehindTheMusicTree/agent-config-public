@@ -30,7 +30,7 @@ Each finding carries a severity (`important` or `minor`) and a provenance: `intr
 
 Severity, the reviewer's impact assessment and an unverified premise ("moot if X guarantees Y") settle nothing: check the premise, then fix or reject. Report `pre-existing` findings in a separate section: they do not block the PR and are not fixed without authorization. For each actionable one not already tracked by an open issue, propose an issue for the repository that owns it (title and summary); create it only with approval.
 
-When a confirmed finding comes from a convention that is missing or outdated in the project's instructions, or the same kind of finding recurs within the PR, propose the smallest durable fix: a line in CLAUDE.md or AGENTS.md, a scoped rule, a lint rule or a check. Propose only; apply it with approval, like any other instruction change.
+When a confirmed finding comes from a convention that is missing or outdated in the project's instructions, or the same kind of finding recurs within the PR, propose the smallest durable fix: a line in AGENTS.md, a scoped rule, a lint rule or a check. Propose only; apply it with approval, like any other instruction change.
 
 A specialist is not another full review of the same diff. If post-review edits invalidate findings or validation, revisit the changed hunks and interactions; repeat the full review only when their scope warrants it.
 

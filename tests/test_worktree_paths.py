@@ -64,7 +64,6 @@ class WorktreePathsTests(unittest.TestCase):
             root = Path(directory) / 'repo'
             root.mkdir()
             run('git', 'init', '-q', '-b', 'main', cwd=root)
-            (root / 'CLAUDE.md').write_text('@AGENTS.md\n')
             (root / 'AGENTS.md').write_text('# Repo\n\nRun setup later.\n')
             run('git', 'add', '.', cwd=root)
             run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
@@ -77,11 +76,6 @@ class WorktreePathsTests(unittest.TestCase):
                 'commit', '-q', '-am', 'setup', cwd=root)
             output = run(script, 'feature/some', 'main', cwd=root)
             self.assertIn('setup_docs=AGENTS.md\n', output)
-            (root / 'CLAUDE.md').write_text('@AGENTS.md\n\n## Getting started\n\n- `make bootstrap`\n')
-            run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
-                'commit', '-q', '-am', 'getting started', cwd=root)
-            output = run(script, 'feature/both', 'main', cwd=root)
-            self.assertIn('setup_docs=CLAUDE.md,AGENTS.md\n', output)
 
     def test_scratch_excluded_when_local_config_overrides_global(self):
         with tempfile.TemporaryDirectory() as directory:

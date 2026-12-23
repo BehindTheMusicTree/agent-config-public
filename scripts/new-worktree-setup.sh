@@ -250,15 +250,9 @@ fi
 echo "install_tool=$install_tool"
 echo "install_status=$install_status"
 echo "install_log=$install_log"
-# Only point the agent at instruction files that document a setup section, so it skips a read otherwise.
-setup_docs=()
-for doc in CLAUDE.md AGENTS.md; do
-  if [[ -f "$wt_abs/$doc" ]] && grep -Eiq '^#{1,6}[[:space:]].*(setup|install|getting[[:space:]-]+started|quick[[:space:]-]*start|prerequisites|bootstrap)' "$wt_abs/$doc"; then
-    setup_docs+=("$doc")
-  fi
-done
-if (( ${#setup_docs[@]} )); then
-  echo "setup_docs=$(IFS=,; echo "${setup_docs[*]}")"
+# Only point the agent at AGENTS.md when it documents a setup section, so it skips a read otherwise.
+if [[ -f "$wt_abs/AGENTS.md" ]] && grep -Eiq '^#{1,6}[[:space:]].*(setup|install|getting[[:space:]-]+started|quick[[:space:]-]*start|prerequisites|bootstrap)' "$wt_abs/AGENTS.md"; then
+  echo "setup_docs=AGENTS.md"
 else
   echo "setup_docs=none"
 fi
