@@ -1334,7 +1334,7 @@ for repo in "$git_root"/*/; do
       cp="$(canonical_path "$p")"
       [[ "$cp" != "$main_worktree" ]] || continue
       case "$cp" in
-        "$main_worktree/.worktrees/"*|"$main_worktree/.claude/worktrees/"*|"$main_worktree/.codex/worktrees/"*) continue ;;
+        "$main_worktree/.worktrees/"*) continue ;;
       esac
       path_excluded "$p" && continue
       if [[ ${#only_paths[@]} -gt 0 ]]; then contains "$cp" "${only_paths[@]}" || continue; fi

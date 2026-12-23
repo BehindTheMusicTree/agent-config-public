@@ -391,7 +391,7 @@ class WorktreePathsTests(unittest.TestCase):
 
     def test_worktree_compose_downs_only_the_worktrees_own_projects(self):
         with tempfile.TemporaryDirectory() as directory:
-            wt = Path(directory).resolve() / 'repo/.claude/worktrees/Feature-One'
+            wt = Path(directory).resolve() / 'repo/.worktrees/Feature-One'
             env, log = self.fake_docker(directory, [
                 ('feature-one', f'{wt}'),
                 ('feature-one-db', f'{wt}/infra'),

@@ -4,9 +4,8 @@
 #
 #   worktree-sweep.sh --git-root <dir> --min-idle-minutes <n> [--log <file>]
 #
-# Every linked worktree under <repo>/.worktrees, <repo>/.claude/worktrees or
-# <repo>/.codex/worktrees of the repositories directly under the git root goes
-# to one `clean-repos.sh apply --only-path ...` call, which owns every safety
+# Every linked worktree under <repo>/.worktrees of the repositories directly
+# under the git root goes to one `clean-repos.sh apply --only-path ...` call, which owns every safety
 # check (merged, clean, no agent session, no process churn, not recently
 # active). A .worktrees checkout without the new-worktree-setup.sh marker may be
 # manual: it also needs a merged pull request matching its head. The compose projects of each removed worktree are then downed.
@@ -57,7 +56,6 @@ add_target() {
   [[ -n "$path" && -d "$path" ]] || return 0
   physical="$(canonical_dir "$path")" || return 0
   case "$physical" in
-    "$main/.claude/worktrees/"*|"$main/.codex/worktrees/"*) ;;
     # .worktrees is also a manual location: unmarked checkouts need a matching merged pull request.
     "$main/.worktrees/"*)
       # Each skip is logged: a silent skip looks identical to a reaper that never ran.

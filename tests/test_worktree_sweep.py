@@ -93,12 +93,6 @@ class WorktreeSweepTests(unittest.TestCase):
         self.assertFalse(path.exists())
         self.assertFalse(self.branch_exists('feat/x'))
 
-    def test_removes_a_merged_claude_worktree_added_directly(self):
-        self.assert_swept('.claude/worktrees/feat-x')
-
-    def test_removes_a_merged_codex_worktree(self):
-        self.assert_swept('.codex/worktrees/feat-x')
-
     def test_removes_a_merged_managed_worktree(self):
         self.assert_swept('.worktrees/feat-x', managed=True)
 
@@ -195,25 +189,30 @@ class WorktreeSweepTests(unittest.TestCase):
         self.assertFalse(self.branch_exists('feat/x'))
 
     def test_leaves_worktrees_outside_the_agent_directories(self):
-        inside = self.merged_worktree('.claude/worktrees/feat-x')
+        inside = self.merged_worktree('.worktrees/feat-x')
+        self.mark_managed(inside)
+        claude = self.merged_worktree('.claude/worktrees/feat-c', branch='feat/c')
+        codex = self.merged_worktree('.codex/worktrees/feat-d', branch='feat/d')
         elsewhere = self.merged_worktree('.agent-tmp/wt', branch='feat/y')
         sibling = self.merged_worktree('../repo-wt', branch='feat/z')
         self.sweep()
         self.assertFalse(inside.exists())
-        for path in (elsewhere, sibling):
+        for path in (claude, codex, elsewhere, sibling):
             self.assertTrue(path.exists())
         self.assertTrue(self.branch_exists('feat/y'))
         self.assertTrue(self.branch_exists('feat/z'))
 
     def test_recently_active_worktree_is_kept_and_logged(self):
-        path = self.merged_worktree('.claude/worktrees/feat-x')
+        path = self.merged_worktree('.worktrees/feat-x')
+        self.mark_managed(path)
         output = self.sweep(min_idle='60')
         self.assertIn(f'keep-worktree={path} branch=feat/x reason=recent', output)
         self.assertTrue(path.exists())
 
     def test_unmerged_worktree_is_kept_silently(self):
-        path = self.repo / '.claude/worktrees/feat-wip'
+        path = self.repo / '.worktrees/feat-wip'
         git(self.repo, 'worktree', 'add', '-q', '-b', 'feat/wip', str(path), 'main')
+        self.mark_managed(path)
         (path / 'work.txt').write_text('wip\n')
         git(path, 'add', '.')
         git(path, 'commit', '-q', '-m', 'wip')
@@ -221,7 +220,8 @@ class WorktreeSweepTests(unittest.TestCase):
         self.assertTrue(path.exists())
 
     def test_worktree_of_a_running_agent_is_kept(self):
-        path = self.merged_worktree('.claude/worktrees/feat-x')
+        path = self.merged_worktree('.worktrees/feat-x')
+        self.mark_managed(path)
         agent = self.start(str(self.stub('claude', '#!/usr/bin/env bash\nsleep 300; true\n')), cwd=path)
         output = self.sweep()
         self.assertRegex(output, f'keep-worktree={re.escape(str(path))} branch=feat/x reason=agent-session')
