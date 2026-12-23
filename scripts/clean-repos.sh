@@ -794,6 +794,16 @@ worktree_branch_proven_on_trunk() {
   branch_fully_cherry_merged "refs/heads/$1" || branch_adds_nothing_to_trunk "refs/heads/$1"
 }
 
+# Filters branch names on stdin down to those cleanup may delete locally. The current
+# branch is compared literally: it is empty on a detached HEAD, and may hold regex characters.
+deletable_local_branches() {
+  local b
+  while IFS= read -r b; do
+    [[ -n "$b" && "$b" != "$current_branch" && ! "$b" =~ ^($keep_re)$ ]] || continue
+    printf '%s\n' "$b"
+  done
+}
+
 # Check the Git conditions for equivalence before inspecting processes.
 # br is empty for a detached HEAD.
 worktree_equivalence_eligible() {
@@ -1133,7 +1143,7 @@ for repo in "$git_root"/*/; do
   # (e.g. a stray branch literally called "origin") gets disambiguated by
   # :short into "heads/origin", which git branch -d then rejects outright.
   mapfile -t local_candidates < <(git branch --merged "origin/$trunk" --format='%(refname)' \
-    | sed -n 's#^refs/heads/##p' | grep -vE "^($keep_re|$current_branch)$" || true)
+    | sed -n 's#^refs/heads/##p' | deletable_local_branches)
 
   mapfile -t remote_candidates < <(git branch -r --merged "origin/$trunk" --format='%(refname:short)' \
     | sed -n 's#^origin/##p' | grep -vE "^($keep_re)$" || true)
@@ -1207,11 +1217,11 @@ for repo in "$git_root"/*/; do
   # develop" PR has headRefName=main — without this, that would let the
   # protected trunk names back into the candidate list.
   mapfile -t local_candidates < <(printf '%s\n' "${local_candidates[@]}" \
-    | grep -vE "^($keep_re|$current_branch)$" | grep -v '^$' | sort -u || true)
+    | deletable_local_branches | sort -u)
   mapfile -t local_squash_verified < <(printf '%s\n' "${local_squash_verified[@]}" \
-    | grep -vE "^($keep_re|$current_branch)$" | grep -v '^$' | sort -u || true)
+    | deletable_local_branches | sort -u)
   mapfile -t local_squash_unverified < <(printf '%s\n' "${local_squash_unverified[@]}" \
-    | grep -vE "^($keep_re|$current_branch)$" | grep -v '^$' | sort -u || true)
+    | deletable_local_branches | sort -u)
   mapfile -t remote_candidates < <(printf '%s\n' "${remote_candidates[@]}" \
     | grep -vE "^($keep_re)$" | grep -v '^$' | sort -u || true)
 
