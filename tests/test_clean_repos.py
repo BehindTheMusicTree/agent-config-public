@@ -1373,6 +1373,147 @@ class CleanReposTests(unittest.TestCase):
         scan = self.run_script('scan', '--exclude', 'feature/x')
         self.assertNotIn('unmerged-worktree (', scan)
 
+    def start_operation(self, checkout, kind):
+        if kind == 'bisect':
+            git(checkout, 'bisect', 'start', 'HEAD', 'HEAD~2')
+            return
+        # Replaying the branch's commit onto a conflicting one stops the rebase mid-way.
+        other = self.root / f'other-{kind}'
+        git(self.repo, 'worktree', 'add', '-q', '-b', f'other-{kind}', str(other), 'main~1')
+        (other / 'work.txt').write_text('other\n')
+        git(other, 'add', '.')
+        git(other, 'commit', '-q', '-m', 'conflicting work')
+        # The apply backend needs a committer identity, or it aborts and leaves no rebase state.
+        result = subprocess.run(
+            ['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+             'rebase', f'--{kind}', '--onto', f'other-{kind}', 'HEAD~1'],
+            cwd=checkout, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def assert_operation_keeps_branch(self, kind, main_checkout):
+        self.commit_on_main('earlier work', 'earlier.txt')
+        path = self.add_worktree('feature/w', merged=True)
+        checkout = path
+        if main_checkout:
+            git(self.repo, 'worktree', 'remove', str(path))
+            git(self.repo, 'checkout', '-q', 'feature/w')
+            checkout = self.repo
+        self.start_operation(checkout, kind)
+        self.assertEqual(git(checkout, 'branch', '--show-current').strip(), '')
+        output = self.run_script('apply', '--remove-equivalent', GH_OPEN_BRANCHES='')
+        self.assertTrue(self.remote_has('feature/w'), output)
+        self.assertTrue(self.branch_exists('feature/w'), output)
+        self.assertTrue(checkout.exists(), output)
+        if not main_checkout:
+            self.assertIn(f'keep-worktree={path} ', output)
+            self.assertIn('reason=git-operation', output)
+
+    def test_branch_being_rebased_by_merge_is_kept(self):
+        self.assert_operation_keeps_branch('merge', main_checkout=False)
+
+    def test_branch_being_rebased_by_apply_is_kept(self):
+        self.assert_operation_keeps_branch('apply', main_checkout=False)
+
+    def test_branch_being_bisected_is_kept(self):
+        self.assert_operation_keeps_branch('bisect', main_checkout=False)
+
+    def test_branch_being_rebased_by_merge_in_the_main_checkout_is_kept(self):
+        self.assert_operation_keeps_branch('merge', main_checkout=True)
+
+    def test_branch_being_rebased_by_apply_in_the_main_checkout_is_kept(self):
+        self.assert_operation_keeps_branch('apply', main_checkout=True)
+
+    def test_branch_being_bisected_in_the_main_checkout_is_kept(self):
+        self.assert_operation_keeps_branch('bisect', main_checkout=True)
+
+    def test_branch_updated_by_a_stacked_rebase_is_kept(self):
+        path = self.add_worktree('feature/lower', merged=True)
+        git(path, 'checkout', '-q', '-b', 'feature/upper')
+        (path / 'upper.txt').write_text('upper\n')
+        git(path, 'add', '.')
+        git(path, 'commit', '-q', '-m', 'upper work')
+        subprocess.run(['git', 'rebase', '-q', '--update-refs', '--exec', 'false', 'main~1'],
+                       cwd=path, capture_output=True)
+        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertTrue(self.remote_has('feature/lower'), output)
+        self.assertTrue(self.branch_exists('feature/lower'), output)
+
+    def test_rebase_started_after_the_scan_keeps_the_remote(self):
+        self.commit_on_main('earlier work', 'earlier.txt')
+        git(self.repo, 'branch', 'feature/late', 'main')
+        git(self.repo, 'push', '-q', 'origin', 'main', 'feature/late')
+        late = self.root / 'late'
+        # Starts the rebase at the second worktree listing, the one just before the remote deletion.
+        shim = self.bin / 'git'
+        real = shutil.which('git')
+        shim.write_text(
+            '#!/usr/bin/env bash\n'
+            'if [[ "$1 $2" == "worktree list" ]]; then\n'
+            f'  echo x >>"{self.root}/listings"\n'
+            f'  if [[ $(wc -l <"{self.root}/listings") -eq 2 ]]; then\n'
+            f'    "{real}" worktree add -q "{late}" feature/late\n'
+            f'    "{real}" -C "{late}" rebase -q --exec false HEAD~1 >/dev/null 2>&1\n'
+            '  fi\n'
+            'fi\n'
+            f'exec "{real}" "$@"\n')
+        shim.chmod(0o755)
+        output = self.run_script('apply', '--remote-only', GH_OPEN_BRANCHES='')
+        self.assertIn('skip-remote=feature/late reason=git-operation', output)
+        self.assertTrue(self.remote_has('feature/late'), output)
+
+    def assert_switched_checkout_is_kept(self, kind):
+        self.commit_on_main('earlier work', 'earlier.txt')
+        path = self.add_worktree('feature/a', merged=True)
+        git(self.repo, 'branch', 'feature/b', 'main')
+        git(self.repo, 'push', '-q', 'origin', 'feature/b')
+        self.start_operation(path, kind)
+        git(path, 'reset', '-q', '--hard')
+        git(path, 'checkout', '-q', 'feature/b')
+        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertIn(f'keep-worktree={path} branch=feature/b reason=git-operation', output)
+        self.assertTrue(path.exists(), output)
+        for branch in ('feature/a', 'feature/b'):
+            self.assertTrue(self.remote_has(branch), output)
+            self.assertTrue(self.branch_exists(branch), output)
+
+    def test_checkout_switched_away_during_a_rebase_is_kept(self):
+        self.assert_switched_checkout_is_kept('merge')
+
+    def test_checkout_switched_away_during_a_bisect_is_kept(self):
+        self.assert_switched_checkout_is_kept('bisect')
+
+    def test_bisect_started_after_the_scan_keeps_the_worktree(self):
+        self.commit_on_main('earlier work', 'earlier.txt')
+        first = self.add_worktree('feature/a', merged=True)
+        second = self.add_worktree('feature/b', merged=True)
+        shim = self.bin / 'git'
+        real = shutil.which('git')
+        # Starts the bisect while the first worktree is being removed.
+        shim.write_text(
+            '#!/usr/bin/env bash\n'
+            f'if [[ "$*" == *"worktree remove"*"{first.name}"* ]]; then\n'
+            f'  "{real}" -C "{second}" bisect start HEAD HEAD~2 >/dev/null 2>&1\n'
+            'fi\n'
+            f'exec "{real}" "$@"\n')
+        shim.chmod(0o755)
+        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertIn(f'skip-worktree={second} branch=feature/b reason=git-operation', output)
+        self.assertTrue(second.exists(), output)
+        self.assertTrue(self.remote_has('feature/b'), output)
+
+    def test_broken_linked_worktree_does_not_block_the_repository(self):
+        self.commit_on_main('earlier work', 'earlier.txt')
+        broken = self.root / 'broken'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'feature/broken', str(broken), 'main')
+        git(self.repo, 'push', '-q', 'origin', 'main', 'feature/broken')
+        self.start_operation(broken, 'bisect')
+        (broken / '.git').unlink()
+        git(self.repo, 'branch', 'feature/done', 'main')
+        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertNotIn('worktree-list-failed', output)
+        self.assertFalse(self.branch_exists('feature/done'), output)
+        self.assertTrue(self.remote_has('feature/broken'), output)
+
     def test_detached_head_worktree_is_reported(self):
         path = self.repo / '.claude' / 'worktrees' / 'detached'
         git(self.repo, 'worktree', 'add', '-q', '--detach', str(path), 'main')
