@@ -31,7 +31,13 @@ const pi = {
   registerCommand: (name, options) => { command = options.handler; },
   sendUserMessage: (text, options) => { sent.push([text, options]); },
 };
-(await import(pathToFileURL(extension).href)).default(pi);
+const url = pathToFileURL(extension).href;
+let factory = (await import(url)).default;
+const replaceSession = () => {
+  for (const name of Object.keys(handlers)) delete handlers[name];
+  factory(pi);
+};
+replaceSession();
 const state = { mode: "tui", idle: true, pending: false, fail: false };
 const ctx = () => ({
   mode: state.mode,
@@ -46,6 +52,9 @@ for (const step of steps) {
   if (step.op === "set") Object.assign(state, step.state);
   else if (step.op === "write") writeFileSync(step.file, step.token);
   else if (step.op === "start") await emit("session_start", {});
+  // Pi reuses the factory for a handoff in the same directory, but reimports the module on reload.
+  else if (step.op === "replace") replaceSession();
+  else if (step.op === "reimport") { factory = (await import(`${url}?reload`)).default; replaceSession(); }
   else if (step.op === "settle") await emit("agent_settled", {});
   else if (step.op === "shutdown") await emit("session_shutdown", {});
   else if (step.op === "prompt_start") await emit("ui_prompt_start", { reason: "ui_prompt", kind: "input" });
@@ -160,9 +169,21 @@ class PiSyncReloadTests(unittest.TestCase):
         result = self.run_steps({'op': 'start'}, {'op': 'settle'}, self.write('first'), {'op': 'settle'})
         self.assertEqual([step['sent'] for step in result['steps']], [0, 0, 0, 1])
 
-    def test_new_session_starts_on_the_current_token_and_does_not_reload(self):
-        result = self.run_steps(self.write('a'), {'op': 'start'}, {'op': 'settle'}, {'op': 'wait', 'ms': 150},
-                                poll_ms=20)
+    def test_extension_loaded_on_the_current_token_does_not_reload(self):
+        self.token.write_text('a')
+        result = self.run_steps({'op': 'start'}, {'op': 'settle'}, {'op': 'wait', 'ms': 150}, poll_ms=20)
+        self.assertEqual(result['steps'][-1]['sent'], 0)
+
+    def test_session_replaced_after_a_sync_reloads_the_code_loaded_before_it(self):
+        self.token.write_text('a')
+        result = self.run_steps({'op': 'start'}, self.write('b'), {'op': 'shutdown'}, {'op': 'replace'},
+                                {'op': 'start'}, {'op': 'settle'}, {'op': 'run'}, {'op': 'settle'})
+        self.assertEqual(result['steps'][-1], {'sent': 0, 'reloads': 1, 'notices': 0})
+
+    def test_reloaded_extension_does_not_reload_again(self):
+        self.token.write_text('a')
+        result = self.run_steps({'op': 'start'}, self.write('b'), {'op': 'shutdown'}, {'op': 'reimport'},
+                                {'op': 'start'}, {'op': 'settle'})
         self.assertEqual(result['steps'][-1]['sent'], 0)
 
     def test_non_interactive_session_never_reloads(self):

@@ -1691,9 +1691,10 @@ function readToken(): string {
   }
 }
 
+// Pi reuses the loaded module on same-directory session switches. Keep its token until a reload or a reported failure.
+let baseline = readToken();
+
 export default function (pi: ExtensionAPI) {
-  // The token this session started with, or the last one that failed to reload: a new token differs from it.
-  let baseline: string | undefined;
   let current: ExtensionContext | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let dispatched = false;
@@ -1703,7 +1704,7 @@ export default function (pi: ExtensionAPI) {
   const canReload = (ctx: ExtensionContext) => ctx.isIdle() && !ctx.hasPendingMessages() && !promptOpen;
 
   const check = (ctx: ExtensionContext) => {
-    if (baseline === undefined || dispatched || readToken() === baseline) return;
+    if (current === undefined || dispatched || readToken() === baseline) return;
     if (!canReload(ctx)) return;
     dispatched = true;
     // Sent as an extension command, so it runs without a model turn once the settled handlers finish.
@@ -1714,7 +1715,7 @@ export default function (pi: ExtensionAPI) {
     description: "Reload Pi after agent-config synchronized its configuration",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
       // A shut-down session (replaced by a handoff switch) has a stale context: it must not touch it.
-      if (baseline === undefined) return;
+      if (current === undefined) return;
       // The session may have become busy between the dispatch and this run: the next poll retries, the baseline stays.
       if (!canReload(ctx)) {
         dispatched = false;
@@ -1734,7 +1735,6 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
-    baseline = readToken();
     dispatched = false;
     promptOpen = false;
     current = ctx;
@@ -1756,7 +1756,6 @@ export default function (pi: ExtensionAPI) {
     if (timer) clearInterval(timer);
     timer = undefined;
     current = undefined;
-    baseline = undefined;
     dispatched = false;
     promptOpen = false;
   });
