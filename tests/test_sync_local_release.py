@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -609,6 +611,14 @@ class LocalReleaseTests(unittest.TestCase):
         (self.pi / sync.pi_extension.RELOAD_TOKEN).mkdir()
         with self.assertRaisesRegex(RuntimeError, 'installed, but open sessions were not notified'):
             sync.publish_pi_reload(self.pi, ['extensions/agent-config-reload.ts'])
+
+    def test_success_message_does_not_ask_for_a_manual_pi_reload(self):
+        output = io.StringIO()
+        with patch.object(sync, 'synchronize', return_value=self.repo), \
+                patch('sys.argv', ['sync-local-release.py', 'v1.0.0']), contextlib.redirect_stdout(output):
+            self.assertEqual(sync.main(), 0)
+        self.assertIn('restart Kiro', output.getvalue())
+        self.assertNotIn('/reload', output.getvalue())
 
 
 if __name__ == '__main__':
