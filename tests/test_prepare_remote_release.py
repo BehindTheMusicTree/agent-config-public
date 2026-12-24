@@ -22,8 +22,8 @@ spec.loader.exec_module(remote)
 class FakeSync:
     """Stands in for a snapshot's installer with the homes-based API."""
 
-    def __init__(self, drift=(), fail=False):
-        self.drift, self.fail = list(drift), fail
+    def __init__(self, drift=(), fail=False, reload_fail=False):
+        self.drift, self.fail, self.reload_fail = list(drift), fail, reload_fail
         self.gaps, self.changes = [], []
         self.synced, self.installs, self.reloads, self.homes_seen = 0, 0, [], []
         self.external_skills = SimpleNamespace(cli_gaps=lambda homes: list(self.gaps), install_cli=self.install_cli)
@@ -47,6 +47,8 @@ class FakeSync:
         return list(self.drift)
 
     def publish_pi_reload(self, pi_home, drift):
+        if self.reload_fail:
+            raise RuntimeError('Pi configuration installed, but open sessions were not notified; run /reload in them: disk full')
         self.reloads.append((pi_home, drift))
 
 
@@ -279,6 +281,57 @@ class RemoteReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'runtime links could not be published'):
                 self.synchronize(root, sources, sync)
         self.assertEqual(sync.reloads, [(root / 'pi', ['extension'])])
+
+    def test_a_failed_profile_recording_still_sends_the_pi_reload_notice(self):
+        replace, mkstemp = os.replace, tempfile.mkstemp
+
+        def fail_replacing(name):
+            def fake(source, target):
+                if Path(target).name == name:
+                    raise OSError('disk full')
+                replace(source, target)
+            return patch.object(remote.os, 'replace', side_effect=fake)
+
+        def fail_temporary_state():
+            def fake(*args, **kwargs):
+                if kwargs.get('prefix') == '.active-sources-':
+                    raise OSError('disk full')
+                return mkstemp(*args, **kwargs)
+            return patch.object(remote.tempfile, 'mkstemp', side_effect=fake)
+
+        for name, fail in [('temporary state', fail_temporary_state),
+                           ('active-sources.json', lambda: fail_replacing('active-sources.json')),
+                           ('current-profile', lambda: fail_replacing('current-profile'))]:
+            with self.subTest(failure=name):
+                root, pair = self.runtime_fixture()
+                sources = pair('a', 'b')
+                sync = FakeSync(drift=['extension'])
+                with fail():
+                    with self.assertRaisesRegex(RuntimeError, 'active profile could not be recorded: disk full'):
+                        self.synchronize(root, sources, sync)
+                self.assertEqual(sync.reloads, [(root / 'pi', ['extension'])])
+                sync.drift = []
+                self.synchronize(root, sources, sync)
+                self.assertEqual((root / 'current-profile').resolve(), sources['public'])
+
+    def test_a_failed_cleanup_still_sends_the_pi_reload_notice(self):
+        root, pair = self.runtime_fixture()
+        sources = pair('a', 'b')
+        sync = FakeSync(drift=['extension'])
+        with patch.object(remote.json, 'dump', side_effect=OSError('disk full')), \
+                patch.object(remote.Path, 'unlink', side_effect=OSError('read-only')):
+            with self.assertRaisesRegex(OSError, 'read-only'):
+                self.synchronize(root, sources, sync)
+        self.assertEqual(sync.reloads, [(root / 'pi', ['extension'])])
+
+    def test_both_failures_are_reported_together(self):
+        root, pair = self.runtime_fixture()
+        sources = pair('a', 'b')
+        sync = FakeSync(drift=['extension'], reload_fail=True)
+        with patch.object(remote.tempfile, 'mkstemp', side_effect=OSError('disk full')):
+            with self.assertRaisesRegex(RuntimeError, 'active profile could not be recorded: disk full .*run /reload') as raised:
+                self.synchronize(root, sources, sync)
+        self.assertIsInstance(raised.exception.__cause__, RuntimeError)
 
     def test_unmanaged_runtime_paths_are_refused_before_installing(self):
         for create in (lambda root: (root / 'runtime').mkdir(),

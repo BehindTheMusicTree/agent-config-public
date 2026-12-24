@@ -320,6 +320,26 @@ def external_gaps(sources, homes):
     return cli_gaps(load_snapshot_sync(sources['public'], 'external_gaps'), homes)
 
 
+def record_active_profile(base, sources):
+    """Record the installed sources in the profile state, then point current-profile at the public one."""
+    filename = None
+    try:
+        fd, filename = tempfile.mkstemp(prefix='.active-sources-', dir=base)
+        with os.fdopen(fd, 'w') as stream:
+            json.dump({'version': 1, 'sources': {name: str(path) for name, path in sources.items()}}, stream, indent=2)
+            stream.write('\n')
+        os.replace(filename, base / 'active-sources.json')
+        with tempfile.TemporaryDirectory(prefix='.profile-active-', dir=base) as temporary:
+            link = Path(temporary) / 'current-profile'
+            link.symlink_to(sources['public'], target_is_directory=True)
+            os.replace(link, base / 'current-profile')
+    except OSError as error:
+        raise RuntimeError(f'Sources installed but active profile could not be recorded: {error}') from error
+    finally:
+        if filename:
+            Path(filename).unlink(missing_ok=True)
+
+
 def synchronize_profile(profile, releases, homes, adopt_from=None, install_cli=False):
     with synchronization_lock(releases):
         state = releases.parent / 'active-sources.json'
@@ -349,20 +369,15 @@ def synchronize_profile(profile, releases, homes, adopt_from=None, install_cli=F
         local = local_arguments(sync, releases)
         pi_drift_before = sync.pi_drift(sources, homes['pi'], **local) if 'pi' in homes else []
         sync.synchronize_sources(sources, homes=homes, adopt_from=adopt_from, **local)
-        fd, filename = tempfile.mkstemp(prefix='.active-sources-', dir=releases.parent)
         try:
-            with os.fdopen(fd, 'w') as stream:
-                json.dump({'version': 1, 'sources': {name: str(path) for name, path in sources.items()}}, stream, indent=2)
-                stream.write('\n')
-            os.replace(filename, state)
-            with tempfile.TemporaryDirectory(prefix='.profile-active-', dir=releases.parent) as temporary:
-                link = Path(temporary) / 'current-profile'
-                link.symlink_to(sources['public'], target_is_directory=True)
-                os.replace(link, active)
-        except OSError as error:
-            raise RuntimeError(f'Sources installed but active profile could not be recorded: {error}') from error
-        finally:
-            Path(filename).unlink(missing_ok=True)
+            record_active_profile(releases.parent, sources)
+        except Exception as recording_error:
+            # A retry computes no drift, so a failed recording must not swallow the reload.
+            try:
+                sync.publish_pi_reload(homes.get('pi'), pi_drift_before)
+            except Exception as notice_error:
+                raise RuntimeError(f'{recording_error} {notice_error}') from notice_error
+            raise recording_error
         sync.publish_pi_reload(homes.get('pi'), pi_drift_before)
         # After the notice: a retry computes no drift, so a failure here must not swallow the reload.
         try:
