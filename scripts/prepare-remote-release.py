@@ -243,6 +243,73 @@ def check_runtime(base, sources):
         raise ValueError('Runtime links do not match the active sources')
 
 
+def settings_path(releases):
+    return releases.parent / 'local-settings.json'
+
+
+def require_local_support(sync):
+    if 'local' not in inspect.signature(sync.synchronize_sources).parameters:
+        raise ValueError('The release to install predates local settings; reset them with scripts/local-settings.py reset')
+
+
+def local_arguments(sync, releases):
+    """Return the installer's keyword arguments for the machine's local settings; none when there is no file."""
+    path = settings_path(releases)
+    if not (path.exists() or path.is_symlink()):
+        return {}
+    require_local_support(sync)
+    return {'local': sync.local_settings.read(path)}
+
+
+def active_sources(releases):
+    """Return the validated snapshots recorded in the active profile state."""
+    state_path = releases.parent / 'active-sources.json'
+    if state_path.is_symlink():
+        raise ValueError(f'Refusing symlinked profile state: {state_path}')
+    state = json.loads(state_path.read_text())
+    if state.get('version') != 1 or set(state.get('sources', {})) != {'public', 'private'}:
+        raise ValueError('Invalid active profile state')
+    sources = {}
+    for name, path in state['sources'].items():
+        source = Path(path)
+        expected_parent = (releases / 'sources' / name).resolve()
+        if not source.is_absolute() or source.is_symlink() or source.resolve().parent != expected_parent:
+            raise ValueError(f'Invalid active source: {name}')
+        sources[name] = source.resolve()
+    return sources
+
+
+def apply_local_settings(releases, homes, change, *, replace=False):
+    """Change the local settings and reinstall the active sources with them, without contacting GitHub.
+
+    change maps the current settings to the new ones; replace starts from an empty file, so an unreadable one can
+    still be reset. A failed installation restores the previous file.
+    """
+    with synchronization_lock(releases):
+        sources = active_sources(releases)
+        sync = load_snapshot_sync(sources['public'], 'sync_local_settings')
+        require_installer(sync)
+        require_local_support(sync)
+        path = settings_path(releases)
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f'Refusing unmanaged local settings: {path}')
+        before = path.read_text(encoding='utf-8') if path.exists() else None
+        current = {'version': 1} if replace else sync.local_settings.read(path) or {'version': 1}
+        candidate = sync.local_settings.validate(change(current), path)
+        local = candidate if len(candidate) > 1 else None
+        # Validates the candidate and every write before the file changes.
+        sync.plan_sources(sources, homes=homes, local=local)
+        drift = sync.pi_drift(sources, homes['pi'], local=local) if 'pi' in homes else []
+        sync.local_settings.write(path, candidate)
+        try:
+            sync.synchronize_sources(sources, homes=homes, local=local)
+        except BaseException:
+            sync.local_settings.write_text(path, before)
+            raise
+        sync.publish_pi_reload(homes.get('pi'), drift)
+        return candidate
+
+
 def cli_gaps(sync, homes):
     """Return the graphify CLI gaps; snapshots from before external skills declare none."""
     external = getattr(sync, 'external_skills', None)
@@ -279,8 +346,9 @@ def synchronize_profile(profile, releases, homes, adopt_from=None, install_cli=F
         require_installer(sync)
         if install_cli and sync.external_skills.cli_gaps(homes):
             sync.external_skills.install_cli()
-        pi_drift_before = sync.pi_drift(sources, homes['pi']) if 'pi' in homes else []
-        sync.synchronize_sources(sources, homes=homes, adopt_from=adopt_from)
+        local = local_arguments(sync, releases)
+        pi_drift_before = sync.pi_drift(sources, homes['pi'], **local) if 'pi' in homes else []
+        sync.synchronize_sources(sources, homes=homes, adopt_from=adopt_from, **local)
         fd, filename = tempfile.mkstemp(prefix='.active-sources-', dir=releases.parent)
         try:
             with os.fdopen(fd, 'w') as stream:
@@ -305,19 +373,7 @@ def synchronize_profile(profile, releases, homes, adopt_from=None, install_cli=F
 
 
 def check_profile(profile, releases, homes, require_cli=True):
-    state_path = releases.parent / 'active-sources.json'
-    if state_path.is_symlink():
-        raise ValueError(f'Refusing symlinked profile state: {state_path}')
-    state = json.loads(state_path.read_text())
-    if state.get('version') != 1 or set(state.get('sources', {})) != {'public', 'private'}:
-        raise ValueError('Invalid active profile state')
-    sources = {}
-    for name, path in state['sources'].items():
-        source = Path(path)
-        expected_parent = (releases / 'sources' / name).resolve()
-        if not source.is_absolute() or source.is_symlink() or source.resolve().parent != expected_parent:
-            raise ValueError(f'Invalid active source: {name}')
-        sources[name] = source.resolve()
+    sources = active_sources(releases)
     active = releases.parent / 'current-profile'
     if not active.is_symlink() or active.resolve() != sources['public']:
         raise ValueError('Active profile updater does not match the public release')
@@ -329,7 +385,7 @@ def check_profile(profile, releases, homes, require_cli=True):
                 raise ValueError(f'Active snapshot does not match published release: {name}')
     sync = load_snapshot_sync(sources['public'], 'sync_profile_check')
     require_installer(sync)
-    targets, changes = sync.plan_sources(sources, homes=homes)
+    targets, changes = sync.plan_sources(sources, homes=homes, **local_arguments(sync, releases))
     if any(links for _, _, links in targets) or changes:
         raise ValueError('Skills, instructions, global Git ignores, the compaction settings, the Pi packages or the Pi and Kiro hooks differ from active sources')
     if require_cli:

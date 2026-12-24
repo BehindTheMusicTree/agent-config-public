@@ -20,8 +20,48 @@ MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 CLAUDE_FAMILY = re.compile(r'claude-(haiku|sonnet|opus)-([0-9][A-Za-z0-9._-]*)')
 
 
-def load(roots):
-    """Return the validated matrix of the single source providing it, or None when none does."""
+def parse_cell(cell, path, provider, depth, cap):
+    model, _, effort = cell.partition('/') if isinstance(cell, str) else ('', '', '')
+    allowed = PROVIDER_EFFORTS[provider]
+    if not MODEL.fullmatch(model) or effort not in allowed:
+        raise ValueError(f'{path}: {provider}.{depth} must be "<model>/<effort>" with an effort among {", ".join(allowed)}')
+    if EFFORTS.index(effort) > EFFORTS.index(cap):
+        raise ValueError(f'{path}: {provider}.{depth} effort {effort} exceeds maxEffort {cap}')
+    if provider == 'anthropic' and not CLAUDE_FAMILY.fullmatch(model):
+        raise ValueError(f'{path}: {provider}.{depth} must be a claude-<haiku|sonnet|opus>-<version> model ID')
+    return model, effort
+
+
+def apply_local(matrix, overrides):
+    """Replace released cells with the machine's local ones; a local cell never adds a row or a depth."""
+    try:
+        if matrix is None:
+            raise ValueError(f'local settings: no source provides {MATRIX_PATH}')
+        names = []
+        for provider, cells in overrides.items():
+            if provider not in matrix['models']:
+                raise ValueError(f'local settings: the review model matrix has no {provider!r} row')
+            for depth, cell in cells.items():
+                if depth not in DEPTHS:
+                    raise ValueError(f'local settings: unknown review depth {depth!r}; expected one of {", ".join(DEPTHS)}')
+                matrix['models'][provider][depth] = parse_cell(cell, 'local settings', provider, depth, matrix['maxEffort'])
+                names.append(f'{provider}.{depth}')
+    except ValueError as error:
+        raise ValueError(f'{error}; change or reset it with scripts/local-settings.py') from error
+    return {**matrix, 'local': sorted(names)}
+
+
+def load(roots, local=None):
+    """Return the validated matrix of the single source providing it, or None when none does.
+
+    Cells of local's "reviewModels" replace the released ones and are named in the result's "local" list.
+    """
+    matrix = load_released(roots)
+    overrides = (local or {}).get('reviewModels')
+    return apply_local(matrix, overrides) if overrides else matrix
+
+
+def load_released(roots):
     roots = list(roots)
     providers = [root for root in roots if (root / MATRIX_PATH).exists() or (root / MATRIX_PATH).is_symlink()]
     if len(providers) > 1:
@@ -51,16 +91,7 @@ def load(roots):
             raise ValueError(f'{path}: {provider} must define exactly the depths {", ".join(DEPTHS)}')
         matrix[provider] = {}
         for depth in DEPTHS:
-            cell = cells[depth]
-            model, _, effort = cell.partition('/') if isinstance(cell, str) else ('', '', '')
-            allowed = PROVIDER_EFFORTS[provider]
-            if not MODEL.fullmatch(model) or effort not in allowed:
-                raise ValueError(f'{path}: {provider}.{depth} must be "<model>/<effort>" with an effort among {", ".join(allowed)}')
-            if EFFORTS.index(effort) > EFFORTS.index(cap):
-                raise ValueError(f'{path}: {provider}.{depth} effort {effort} exceeds maxEffort {cap}')
-            if provider == 'anthropic' and not CLAUDE_FAMILY.fullmatch(model):
-                raise ValueError(f'{path}: {provider}.{depth} must be a claude-<haiku|sonnet|opus>-<version> model ID')
-            matrix[provider][depth] = (model, effort)
+            matrix[provider][depth] = parse_cell(cells[depth], path, provider, depth, cap)
     return {'maxEffort': cap, 'models': matrix}
 
 
@@ -91,4 +122,7 @@ def render(matrix):
         anthropic = matrix['models']['anthropic'].items()
         kiro_ids = ', '.join(f'{depth} `{kiro_model(model)}`' for depth, (model, _) in anthropic)
         lines += ['', f'Kiro model IDs for the anthropic row: {kiro_ids}.']
+    if matrix.get('local'):
+        names = ', '.join(f'`{name}`' for name in matrix['local'])
+        lines += ['', f'Set locally on this machine, not in the repository: {names}.']
     return '\n'.join(lines)

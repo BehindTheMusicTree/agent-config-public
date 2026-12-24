@@ -360,7 +360,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
     def write_extension(self, probe_ms=600_000):
         """Renders the extension with its own quota deadline, so a slow fake probe cannot change a routing result."""
         text, count = re.subn(r'(?m)^const QUOTA_PROBE_MS = [\d_]+;$', f'const QUOTA_PROBE_MS = {probe_ms};',
-                              pi_extension.render_handoff(self.root / 'source'))
+                              pi_extension.render_handoff(self.root / 'source', local=self.local))
         self.assertEqual(count, 1)
         self.extension.write_text(text)
 
@@ -411,6 +411,8 @@ class PiHandoffExtensionTests(unittest.TestCase):
     ROUTE_MODELS = ['openai-codex/gpt-6.3-astra', 'anthropic/claude-opus-5-6', 'anthropic/claude-haiku-5-5',
                     'openai-codex/gpt-6.2-sol']
     USAGE_LIMIT = 'You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min.'
+
+    local = None
 
     def use_routes(self, routes, **extra):
         """Ships the quota routes with the extension's source and renders the extension again."""
@@ -1081,6 +1083,17 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertIn(f'Current choice: {self.BOOSTED} at medium {reason}', preview[0][1])
         self.assertIn('Current choice: openai-codex/gpt-6.3-astra at medium (openai-codex preferred for diag).',
                       diag[0][1])
+
+    def test_a_local_boost_and_a_local_route_are_reported_as_set_locally(self):
+        self.local = {'boost': {'provider': 'anthropic', 'mode': 'max', 'until': '2999-01-01T00:00:00+00:00'},
+                      'routes': {'diag': ['anthropic/claude-opus-5-6:medium', 'openai-codex/gpt-6.3-astra:medium']}}
+        self.use_boost('2000-01-01T00:00:00+00:00')
+        self.with_quota_probe({'anthropic': ['available'], 'openai-codex': ['available']})
+        implement, diag, plan = self.run_steps(self.preview('implement'), self.preview('diag'), self.preview('plan'))
+        self.assertIn('(anthropic preferred for implement, max limit boost until 2999-01-01T00:00:00.000Z, set locally)',
+                      implement[0][1])
+        self.assertIn('(anthropic preferred for diag, set locally)', diag[0][1])
+        self.assertIn('(openai-codex preferred for plan)', plan[0][1])
 
     def test_exhausted_boosted_provider_falls_back(self):
         self.use_boost('2999-01-01T00:00:00+00:00')

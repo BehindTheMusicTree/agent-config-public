@@ -65,6 +65,24 @@ class ReviewModelsTests(unittest.TestCase):
                 self.assertIn('above `medium`', text)
                 self.assertNotIn('Claude Code', text)
 
+    def test_local_cell_replaces_the_released_one_and_is_named(self):
+        root = self.source('private', MATRIX)
+        local = {'reviewModels': {'anthropic': {'standard': 'claude-opus-5-6/low'}}}
+        self.assertEqual(review_models.load([root], local)['models']['anthropic']['standard'], ('claude-opus-5-6', 'low'))
+        text = installer.render_sources({'public': ROOT, 'private': root}, 'pi', local)['AGENTS.md']
+        self.assertIn('| anthropic | claude-opus-5-6/low | claude-opus-5-6/medium |', text)
+        self.assertIn('Set locally on this machine, not in the repository: `anthropic.standard`.', text)
+
+    def test_invalid_local_cells_are_rejected(self):
+        root = self.source('private', MATRIX)
+        for message, cells in (('exceeds maxEffort', {'anthropic': {'deep': 'claude-opus-5-6/high'}}),
+                               ('no \'nvidia\' row', {'nvidia': {'deep': 'a/medium'}}),
+                               ('unknown review depth', {'anthropic': {'light': 'claude-opus-5-6/low'}})):
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                review_models.load([root], {'reviewModels': cells})
+        with self.assertRaisesRegex(ValueError, 'no source provides'):
+            review_models.load([self.source('empty')], {'reviewModels': {'anthropic': {'deep': 'claude-opus-5-6/low'}}})
+
     def test_kiro_model_ids_use_catalog_dots(self):
         self.assertEqual(review_models.kiro_model('claude-sonnet-5-6'), 'claude-sonnet-5.6')
         self.assertEqual(review_models.kiro_model('claude-opus-4-8'), 'claude-opus-4.8')

@@ -49,6 +49,11 @@ class CompactLimitTests(unittest.TestCase):
     def test_policy_is_absent_without_a_provider(self):
         self.assertIsNone(compact.load_policy([self.engine]))
 
+    def test_a_local_route_model_needs_a_declared_window(self):
+        local = {'routes': {'plan': ['anthropic/claude-opus-9:medium', 'openai-codex/gpt-6.2-sol:medium']}}
+        with self.assertRaisesRegex(ValueError, r'anthropic/claude-opus-9 \(local settings plan\)'):
+            compact.load_policy([self.engine, self.private], local)
+
     def test_rejects_invalid_duplicate_or_incoherent_policies(self):
         bad = [
             {**POLICY, 'targetTokens': True},
