@@ -314,6 +314,16 @@ class RemoteReleaseTests(unittest.TestCase):
                 self.synchronize(root, sources, sync)
                 self.assertEqual((root / 'current-profile').resolve(), sources['public'])
 
+    def test_a_failed_cleanup_still_sends_the_pi_reload_notice(self):
+        root, pair = self.runtime_fixture()
+        sources = pair('a', 'b')
+        sync = FakeSync(drift=['extension'])
+        with patch.object(remote.json, 'dump', side_effect=OSError('disk full')), \
+                patch.object(remote.Path, 'unlink', side_effect=OSError('read-only')):
+            with self.assertRaisesRegex(OSError, 'read-only'):
+                self.synchronize(root, sources, sync)
+        self.assertEqual(sync.reloads, [(root / 'pi', ['extension'])])
+
     def test_both_failures_are_reported_together(self):
         root, pair = self.runtime_fixture()
         sources = pair('a', 'b')
