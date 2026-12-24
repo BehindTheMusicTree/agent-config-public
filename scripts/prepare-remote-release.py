@@ -371,11 +371,11 @@ def synchronize_profile(profile, releases, homes, adopt_from=None, install_cli=F
         sync.synchronize_sources(sources, homes=homes, adopt_from=adopt_from, **local)
         try:
             record_active_profile(releases.parent, sources)
-        except RuntimeError as recording_error:
+        except Exception as recording_error:
             # A retry computes no drift, so a failed recording must not swallow the reload.
             try:
                 sync.publish_pi_reload(homes.get('pi'), pi_drift_before)
-            except RuntimeError as notice_error:
+            except Exception as notice_error:
                 raise RuntimeError(f'{recording_error} {notice_error}') from notice_error
             raise recording_error
         sync.publish_pi_reload(homes.get('pi'), pi_drift_before)
