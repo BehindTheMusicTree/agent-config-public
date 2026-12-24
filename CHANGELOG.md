@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [10.1.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v10.0.0...v10.1.0) (2026-12-24)
+
+
+### Features
+
+* **pi:** set boost, routes and review models locally without a release ([#421](https://github.com/BehindTheMusicTree/agent-config-public/issues/421)) ([ed7d18a](https://github.com/BehindTheMusicTree/agent-config-public/commit/ed7d18ab0ef7db46080ba0fd5746f3253414d907))
+
 ## [10.0.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v9.0.3...v10.0.0) (2026-12-24)
 
 
