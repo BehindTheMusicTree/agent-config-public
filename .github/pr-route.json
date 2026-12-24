@@ -1,5 +1,5 @@
 {
-  "skip_files": ["README.md", "CONTRIBUTING.md", "CHANGELOG.md", "LICENSE"],
+  "skip_files": ["CONTRIBUTING.md", "CHANGELOG.md", "LICENSE"],
   "skip_prefixes": [],
   "skip_suffixes": [],
   "build_inputs": [".github/pr-route.json", "scripts/lint.sh"]
