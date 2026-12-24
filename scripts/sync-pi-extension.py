@@ -566,6 +566,8 @@ type ActiveRoute = { phase: string; cells: [RouteCell, RouteCell]; index: 0 | 1;
 const ROUTES: Record<string, [RouteCell, RouteCell]> | null = %(routes)s;
 // Routes that replace ROUTES for their phases while a provider's limits are boosted, until `until` (epoch ms).
 const BOOST: { provider: string; mode: string; until: number; routes: Record<string, [RouteCell, RouteCell]> } | null = %(boost)s;
+// What the machine's local settings replaced, so a routing reason can say so.
+const LOCAL: { phases: string[]; boost: boolean } = %(local)s;
 const activeBoost = (phase: string) => (BOOST && Date.now() < BOOST.until && BOOST.routes[phase] ? BOOST : null);
 const routeOf = (phase: string) => activeBoost(phase)?.routes[phase] ?? ROUTES?.[phase];
 // Pi provider -> Handoff models column.
@@ -1442,9 +1444,11 @@ export default function (pi: ExtensionAPI) {
     }
     // The cells were picked before the probe: only name the boost when they are its own.
     const boost = BOOST?.routes[phase] === cells ? `, ${BOOST.mode} limit boost until ${new Date(BOOST.until).toISOString()}` : "";
+    const local = (boost ? LOCAL.boost : LOCAL.phases.includes(phase) && ROUTES?.[phase] === cells)
+      ? ", set locally" : "";
     const reason = second
       ? `${preferred.provider} quota exhausted${unread(fallback, second)}`
-      : `${preferred.provider} preferred for ${phase}${boost}${unread(preferred, first)}`;
+      : `${preferred.provider} preferred for ${phase}${boost}${local}${unread(preferred, first)}`;
     return { index: (exhausted ? 1 : 0) as 0 | 1, cell: exhausted ? fallback : preferred, reason };
   };
   const routePhase = async (ctx: ExtensionContext, phase: string, route: [RouteCell, RouteCell]) => {
@@ -1778,7 +1782,7 @@ def publish_reload(pi_home):
         Path(name).unlink(missing_ok=True)
 
 
-def render_handoff(root, table_roots=None):
+def render_handoff(root, table_roots=None, local=None):
     """Render the handoff extension from root's offer settings and the Handoff models table of table_roots."""
     threshold, auto_threshold, timeout = _load('context_size', 'context-size.py').load_pi_settings(root)
     handoff_models = _load('handoff_models', 'handoff_models.py')
@@ -1793,8 +1797,10 @@ def render_handoff(root, table_roots=None):
         'phase_models': json.dumps(handoff_models.phase_models(table)) if table else 'null',
         'execution_models': json.dumps(handoff_models.execution_models(table) if table else {}),
         'execution_phases': json.dumps(handoff_models.EXECUTION_PHASES),
-        'routes': json.dumps(_routes_json(pi_routes.load(route_roots))),
-        'boost': json.dumps(_boost_json(pi_routes.load_boost(route_roots))),
+        'routes': json.dumps(_routes_json(pi_routes.load(route_roots, local))),
+        'boost': json.dumps(_boost_json(pi_routes.load_boost(route_roots, local))),
+        'local': json.dumps({'phases': sorted((local or {}).get('routes', {})),
+                             'boost': bool((local or {}).get('boost'))}),
     }
 
 
@@ -1822,7 +1828,7 @@ def render(root):
     return TEMPLATE % {'marker': MARKER, 'script': json.dumps(str((root / SCRIPT).resolve())), 'notice': json.dumps(notice)}
 
 
-def prepare(pi_home, root=ROOT, table_roots=None):
+def prepare(pi_home, root=ROOT, table_roots=None, local=None):
     """Return (path, before, after) snapshots compatible with install-instructions.apply().
 
     root ships the hooks and the offer settings; table_roots (default: root) are the sources searched for the
@@ -1834,7 +1840,7 @@ def prepare(pi_home, root=ROOT, table_roots=None):
         raise ValueError(f'Missing graphify notice: {root / NOTICE}')
     changes = [
         _change(pi_home, NAME, MARKER, render(root)),
-        _change(pi_home, HANDOFF_NAME, HANDOFF_MARKER, render_handoff(root, table_roots)),
+        _change(pi_home, HANDOFF_NAME, HANDOFF_MARKER, render_handoff(root, table_roots, local)),
         _change(pi_home, RELOAD_NAME, RELOAD_MARKER, render_reload(pi_home)),
         _change(pi_home, WORKTREE_GUARD_NAME, WORKTREE_GUARD_MARKER, render_worktree_guard()),
     ]
@@ -1875,7 +1881,10 @@ def main():
     # Without --source, a checkout-only search would silently drop a table shipped by another profile source.
     table_roots = ([path.expanduser().resolve() for path in args.source] if args.source
                    else profile_sources(args.profile_state.expanduser()))
-    changes = prepare(args.pi_home.expanduser().resolve(), ROOT, table_roots)
+    # Without --source the installed profile is checked, so its local settings apply too.
+    local = None if args.source else _load('local_settings', 'local_settings.py').read(
+        args.profile_state.expanduser().parent / 'local-settings.json')
+    changes = prepare(args.pi_home.expanduser().resolve(), ROOT, table_roots, local)
     if not changes:
         print('Up to date: Pi extensions are installed')
         return 0

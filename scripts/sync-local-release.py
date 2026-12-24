@@ -30,6 +30,7 @@ pi_packages = load('pi_packages', 'pi_packages.py')
 pi_extension = load('pi_extension', 'sync-pi-extension.py')
 kiro_hooks = load('kiro_hooks', 'sync-kiro-hooks.py')
 external_skills = load('external_skills', 'sync-external-skills.py')
+local_settings = load('local_settings', 'local_settings.py')
 
 
 def selected_homes(homes):
@@ -65,18 +66,18 @@ def external_paths(home, agent):
     return [path for path, _, _ in external_skills.prepare({agent: home})] if home else []
 
 
-def kiro_compaction_paths(roots, kiro_home):
-    policy = compact.load_policy(roots)
+def kiro_compaction_paths(roots, kiro_home, local=None):
+    policy = compact.load_policy(roots, local)
     return [path for path, _, _ in compact.prepare_kiro(policy, kiro_home)] if policy else []
 
 
-def pi_settings_paths(roots, pi_home):
+def pi_settings_paths(roots, pi_home, local=None):
     roots = list(roots)
-    policy = compact.load_policy(roots)
+    policy = compact.load_policy(roots, local)
     return [path for path, _, _ in compact.prepare_pi(policy, pi_home, pi_packages.load_required(roots))]
 
 
-def plan_sources(sources, *, homes, adopt_from=None, remove_sources=(), legacy=False):
+def plan_sources(sources, *, homes, adopt_from=None, remove_sources=(), legacy=False, local=None):
     """Plan every write without touching disk: (targets, changes).
 
     targets is a list of (skills directory, desired links, link changes) per enabled home; changes is the flat list of
@@ -90,15 +91,15 @@ def plan_sources(sources, *, homes, adopt_from=None, remove_sources=(), legacy=F
         targets.append((home / 'skills', desired, links))
     changes = []
     for agent, home in homes.items():
-        changes.extend(instructions.prepare(home, instructions.render_sources(sources, agent), agent=agent))
-    policy = compact.load_policy(sources.values())
+        changes.extend(instructions.prepare(home, instructions.render_sources(sources, agent, local), agent=agent))
+    policy = compact.load_policy(sources.values(), local)
     if policy is not None and 'kiro' in homes:
         changes.extend(compact.prepare_kiro(policy, homes['kiro']))
     if 'pi' in homes:
         changes.extend(compact.prepare_pi(policy, homes['pi'], pi_packages.load_required(sources.values())))
     root = hooks_root(sources)
     if 'pi' in homes:
-        changes.extend(pi_extension.prepare(homes['pi'], root, list(sources.values())))
+        changes.extend(pi_extension.prepare(homes['pi'], root, list(sources.values()), local))
     if 'kiro' in homes:
         changes.extend(kiro_hooks.prepare(homes['kiro'], root))
     changes.extend(external_skills.prepare({agent: homes.get(agent) for agent in AGENTS}))
@@ -108,23 +109,23 @@ def plan_sources(sources, *, homes, adopt_from=None, remove_sources=(), legacy=F
     return targets, changes
 
 
-def kiro_drift(sources, kiro_home):
+def kiro_drift(sources, kiro_home, *, local=None):
     """Return the Kiro paths that differ from the composed sources; an empty list means no drift."""
     links = skills.plan_sources(sources, kiro_home / 'skills')[1]
-    files = instructions.prepare(kiro_home, instructions.render_sources(sources, 'kiro'), agent='kiro')
+    files = instructions.prepare(kiro_home, instructions.render_sources(sources, 'kiro', local), agent='kiro')
     return ([link for link, _, _ in links] + [path for path, _, _ in files]
-            + kiro_compaction_paths(sources.values(), kiro_home)
+            + kiro_compaction_paths(sources.values(), kiro_home, local)
             + [path for path, _, _ in kiro_hooks.prepare(kiro_home, hooks_root(sources))]
             + external_paths(kiro_home, 'kiro'))
 
 
-def pi_drift(sources, pi_home):
+def pi_drift(sources, pi_home, *, local=None):
     """Return the Pi paths that differ from the composed sources; an empty list means no drift."""
     links = skills.plan_sources(sources, pi_home / 'skills')[1]
-    files = instructions.prepare(pi_home, instructions.render_sources(sources, 'pi'), agent='pi')
+    files = instructions.prepare(pi_home, instructions.render_sources(sources, 'pi', local), agent='pi')
     return ([link for link, _, _ in links] + [path for path, _, _ in files]
-            + pi_settings_paths(sources.values(), pi_home)
-            + [path for path, _, _ in pi_extension.prepare(pi_home, hooks_root(sources), list(sources.values()))]
+            + pi_settings_paths(sources.values(), pi_home, local)
+            + [path for path, _, _ in pi_extension.prepare(pi_home, hooks_root(sources), list(sources.values()), local)]
             + external_paths(pi_home, 'pi'))
 
 
@@ -167,8 +168,9 @@ def _apply_plan(targets, changes):
         raise
 
 
-def synchronize_sources(sources, *, homes, adopt_from=None, remove_sources=()):
-    targets, changes = plan_sources(sources, homes=homes, adopt_from=adopt_from, remove_sources=remove_sources)
+def synchronize_sources(sources, *, homes, adopt_from=None, remove_sources=(), local=None):
+    targets, changes = plan_sources(sources, homes=homes, adopt_from=adopt_from, remove_sources=remove_sources,
+                                    local=local)
     _apply_plan(targets, changes)
     return sources
 

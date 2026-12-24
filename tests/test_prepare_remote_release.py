@@ -50,6 +50,29 @@ class FakeSync:
         self.reloads.append((pi_home, drift))
 
 
+class LocalSync(FakeSync):
+    """An installer that takes local settings, recording what it receives."""
+
+    def __init__(self):
+        super().__init__()
+        self.locals = []
+        real = remote.load_snapshot_sync(ROOT, 'local_sync_fixture').local_settings
+        self.local_settings = SimpleNamespace(read=lambda path: {'version': 1, 'boost': None}, validate=real.validate,
+                                              write=real.write, write_text=real.write_text)
+
+    def synchronize_sources(self, sources, *, homes, adopt_from=None, remove_sources=(), local=None):
+        self.locals.append(local)
+        return super().synchronize_sources(sources, homes=homes, adopt_from=adopt_from)
+
+    def plan_sources(self, sources, *, homes, adopt_from=None, remove_sources=(), local=None):
+        self.locals.append(local)
+        return super().plan_sources(sources, homes=homes)
+
+    def pi_drift(self, sources, pi_home, *, local=None):
+        self.locals.append(local)
+        return super().pi_drift(sources, pi_home)
+
+
 class RemoteReleaseTests(unittest.TestCase):
     def test_repository_reuse_and_redirect_are_rejected(self):
         response = subprocess.CompletedProcess([], 0, stdout=json.dumps({'id': 'R_replaced', 'nameWithOwner': 'org/public'}))
@@ -113,6 +136,42 @@ class RemoteReleaseTests(unittest.TestCase):
                 remote.synchronize_profile({}, releases, homes)
                 self.assertEqual(sync.reloads, [(root / 'pi', ['changed'])])
                 self.assertEqual(sync.homes_seen, [homes])
+
+    def test_local_settings_reach_the_installer_on_sync_and_check(self):
+        root, pair = self.runtime_fixture()
+        sources = pair('a', 'b')
+        (root / 'local-settings.json').write_text('{}')
+        sync = LocalSync()
+        self.synchronize(root, sources, sync)
+        with patch.object(remote, 'prepare_profile', return_value=sources), \
+                patch.object(remote, 'load_snapshot_sync', return_value=sync):
+            remote.check_profile({}, root / 'releases', {'kiro': root / 'kiro', 'pi': root / 'pi'})
+        self.assertEqual(sync.locals, [{'version': 1, 'boost': None}] * len(sync.locals))
+        self.assertGreaterEqual(len(sync.locals), 3)
+
+    def test_a_snapshot_without_local_settings_support_is_refused(self):
+        root, pair = self.runtime_fixture()
+        (root / 'local-settings.json').write_text('{}')
+        sync = FakeSync()
+        with self.assertRaisesRegex(ValueError, 'predates local settings'):
+            self.synchronize(root, pair('a', 'b'), sync)
+        self.assertEqual(sync.synced, 0)
+
+    def test_a_failed_local_change_restores_the_file_and_signals_nothing(self):
+        root, pair = self.runtime_fixture()
+        sources = pair('a', 'b')
+        homes = {'kiro': root / 'kiro', 'pi': root / 'pi'}
+        sync = LocalSync()
+        self.synchronize(root, sources, sync)
+        sync.fail, sync.reloads = True, []
+        with patch.object(remote, 'load_snapshot_sync', return_value=sync):
+            with self.assertRaisesRegex(RuntimeError, 'install failed'):
+                remote.apply_local_settings(root / 'releases', homes, lambda data: {**data, 'boost': None})
+        self.assertFalse((root / 'local-settings.json').exists())
+        self.assertEqual(sync.reloads, [])
+        with patch.object(remote, 'load_snapshot_sync', return_value=sync), remote.synchronization_lock(root / 'releases'):
+            with self.assertRaisesRegex(ValueError, 'Another synchronization is running'):
+                remote.apply_local_settings(root / 'releases', homes, lambda data: data)
 
     def test_profile_activation_and_check_use_same_snapshot_pair(self):
         with tempfile.TemporaryDirectory() as directory:

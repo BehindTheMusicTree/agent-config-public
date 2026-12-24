@@ -15,6 +15,7 @@ from datetime import datetime
 
 ROUTES_PATH = 'settings/pi-routes.json'
 BOOST_MODES = ('max', 'medium')
+LOCAL_LABEL = 'local settings'
 PHASES = ('plan', 'plan-complex', 'diag', 'review-deep', 'implement', 'pr-bump-release')
 PROVIDER_EFFORTS = {
     'anthropic': ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
@@ -103,27 +104,64 @@ def parse(path, data):
     return routes, boost
 
 
-def _read(roots):
+def parse_local(path, data, local):
+    """Return (routes, active boost or None) of a valid released file with the machine's local settings applied.
+
+    A local route wins over the active boost for its phase.
+    """
+    routes, boost = parse(path, data)
+    local = local or {}
+    try:
+        if 'boost' in local:
+            profiles = parse_profiles(path, data['boostRoutes'], routes) if 'boostRoutes' in data else {}
+            boost = (None if local['boost'] is None
+                     else parse_active_boost(LOCAL_LABEL, local['boost'], profiles))
+        overrides = parse_routes(LOCAL_LABEL, local['routes'], 'routes') if 'routes' in local else {}
+        unrouted = sorted(set(overrides) - set(routes))
+        if unrouted:
+            raise ValueError(f'{LOCAL_LABEL}: {unrouted[0]} is not a routed phase')
+    except ValueError as error:
+        raise ValueError(f'{error}; change or reset it with scripts/local-settings.py') from error
+    if overrides:
+        routes = {**routes, **overrides}
+        if boost:
+            kept = {phase: cells for phase, cells in boost['routes'].items() if phase not in overrides}
+            boost = {**boost, 'routes': kept} if kept else None
+    return routes, boost
+
+
+def _read(roots, local=None):
     found = [root / ROUTES_PATH for root in roots if (root / ROUTES_PATH).is_file()]
     if len(found) > 1:
         raise ValueError(f'Exactly one source may provide {ROUTES_PATH}, found {len(found)}')
     if not found:
+        if local and ('boost' in local or 'routes' in local):
+            raise ValueError(f'{LOCAL_LABEL}: no source provides {ROUTES_PATH}; reset them with scripts/local-settings.py')
         return None
     path = found[0]
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
     except json.JSONDecodeError as error:
         raise ValueError(f'{path}: invalid JSON: {error}') from error
-    return parse(path, data)
+    return parse_local(path, data, local)
 
 
-def load(roots):
+def load_profiles(roots):
+    """Return {provider: [mode]} of the boost profiles of the single source shipping the file."""
+    found = [root / ROUTES_PATH for root in roots if (root / ROUTES_PATH).is_file()]
+    if _read(roots) is None:
+        return {}
+    data = json.loads(found[0].read_text(encoding='utf-8'))
+    return {provider: sorted(modes) for provider, modes in data.get('boostRoutes', {}).items()}
+
+
+def load(roots, local=None):
     """Return {phase: (preferred, fallback)} from the single source shipping the file, or None when none does."""
-    parsed = _read(roots)
+    parsed = _read(roots, local)
     return parsed[0] if parsed else None
 
 
-def load_boost(roots):
-    """Return {provider, mode, until (epoch ms), routes} for the file's activeBoost, expired or not, or None."""
-    parsed = _read(roots)
+def load_boost(roots, local=None):
+    """Return {provider, mode, until (epoch ms), routes} for the active boost, expired or not, or None."""
+    parsed = _read(roots, local)
     return parsed[1] if parsed else None

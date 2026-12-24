@@ -283,6 +283,21 @@ class LocalReleaseTests(unittest.TestCase):
         (self.pi / 'settings.json').write_text(json.dumps({'theme': 'dark', 'packages': ['npm:mine']}))
         self.assertEqual(sync.pi_drift({'public': source}, self.pi), [self.pi / 'settings.json'])
 
+    def test_local_settings_are_part_of_the_installed_state(self):
+        (self.repo / 'settings/review-models.json').write_text(json.dumps({'maxEffort': 'medium', 'models': {
+            'anthropic': {'standard': 'claude-sonnet-5-6/medium', 'deep': 'claude-opus-5-6/medium'}}}))
+        self.commit_tag('matrix')
+        source = self.execute()
+        local = {'version': 1, 'reviewModels': {'anthropic': {'standard': 'claude-opus-5-6/low'}}}
+        sources = {'default': source}
+        sync.synchronize_sources(sources, homes=self.homes(), local=local)
+        self.assertEqual(sync.pi_drift(sources, self.pi, local=local), [])
+        self.assertEqual(sync.kiro_drift(sources, self.kiro, local=local), [])
+        self.assertIn(self.pi / 'AGENTS.md', sync.pi_drift(sources, self.pi))
+        self.assertIn(self.kiro / 'steering/AGENTS.md', sync.kiro_drift(sources, self.kiro))
+        sync.synchronize_sources(sources, homes=self.homes())
+        self.assertEqual(sync.pi_drift(sources, self.pi), [])
+
     def test_failed_pi_install_restores_skills_and_instructions(self):
         with patch.object(sync.instructions, 'apply', side_effect=PermissionError('denied')):
             with self.assertRaises(PermissionError):

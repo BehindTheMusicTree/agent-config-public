@@ -31,6 +31,9 @@ CLAUDE_TIERS = ('opus', 'sonnet', 'haiku')
 CODEX_MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 # Set before the local imports below: the snapshot must not gain bytecode caches.
 sys.dont_write_bytecode = True
+_ROUTES_SPEC = importlib.util.spec_from_file_location('pi_routes', Path(__file__).resolve().parent / 'pi_routes.py')
+pi_routes = importlib.util.module_from_spec(_ROUTES_SPEC)
+_ROUTES_SPEC.loader.exec_module(pi_routes)
 _REVIEW_SPEC = importlib.util.spec_from_file_location('review_models', Path(__file__).resolve().parent / 'review_models.py')
 review_models = importlib.util.module_from_spec(_REVIEW_SPEC)
 _REVIEW_SPEC.loader.exec_module(review_models)
@@ -81,16 +84,23 @@ def handoff_requirements(root, requirements):
             add_requirement(requirements, label, pattern, 'Handoff models', phase)
 
 
-def uncovered_pi_models(roots, windows):
+def uncovered_pi_models(roots, windows, local=None):
     """Describe each Pi model used by the sources whose piContextWindows key is missing."""
     requirements = {}
     for root in roots:
         handoff_requirements(root, requirements)
-    matrix = review_models.load(roots)
+    for phase, cells in (local or {}).get('routes', {}).items():
+        for cell in cells:
+            pi_routes.parse_cell(cell, 'local settings', phase)
+            label = cell.rsplit(':', 1)[0]
+            add_requirement(requirements, label, re.compile(re.escape(label)), 'local settings', phase)
+    matrix = review_models.load(roots, local)
     for provider, depths in (matrix['models'] if matrix else {}).items():
         for depth, (model, _) in depths.items():
             label = f'{provider}/{model}'
-            add_requirement(requirements, label, re.compile(re.escape(label)), 'review-models', f'{provider}.{depth}')
+            origin = f'{provider}.{depth}'
+            kind = 'local settings' if origin in matrix.get('local', ()) else 'review-models'
+            add_requirement(requirements, label, re.compile(re.escape(label)), kind, origin)
     missing = []
     for label, entry in sorted(requirements.items()):
         if any(entry['pattern'].fullmatch(model) for model in windows):
@@ -100,7 +110,7 @@ def uncovered_pi_models(roots, windows):
     return missing
 
 
-def load_policy(roots):
+def load_policy(roots, local=None):
     """Return the validated compaction policy of the single source providing it, or None when none does."""
     roots = list(roots)
     providers = [root for root in roots if (root / POLICY_PATH).exists() or (root / POLICY_PATH).is_symlink()]
@@ -136,9 +146,11 @@ def load_policy(roots):
     unknown = [model for model in align if model not in windows]
     if unknown:
         raise ValueError(f'{path}: alignPiWindows entries missing from piContextWindows: {unknown}')
-    missing = uncovered_pi_models(roots, windows)
+    missing = uncovered_pi_models(roots, windows, local)
     if missing:
-        raise ValueError(f'{path}: piContextWindows misses models used in Pi: {", ".join(missing)}')
+        hint = ('; change or reset the local settings with scripts/local-settings.py'
+                if any('local settings' in item for item in missing) else '')
+        raise ValueError(f'{path}: piContextWindows misses models used in Pi: {", ".join(missing)}{hint}')
     kiro_window = data.get('kiroContextWindow')
     kiro_tokens = kiro_threshold = None
     if 'kiroContextWindow' in data:

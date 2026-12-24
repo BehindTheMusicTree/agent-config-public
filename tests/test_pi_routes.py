@@ -81,6 +81,32 @@ class PiRoutesTests(unittest.TestCase):
         data = {**VALID, **BOOST, 'activeBoost': {**BOOST['activeBoost'], 'until': '2000-01-01T00:00:00+00:00'}}
         self.assertEqual(pi_routes.load_boost([self.source('a', json.dumps(data))])['until'], 946684800000)
 
+    def test_local_boost_replaces_the_released_one(self):
+        root = self.source('a', json.dumps({**VALID, **BOOST}))
+        local = {'boost': {'provider': 'anthropic', 'mode': 'medium', 'until': '2000-01-01T00:00:00+00:00'}}
+        self.assertEqual(pi_routes.load_boost([root], local)['mode'], 'medium')
+        self.assertIsNone(pi_routes.load_boost([root], {'boost': None}))
+
+    def test_local_route_wins_over_the_active_boost(self):
+        root = self.source('a', json.dumps({**VALID, **BOOST}))
+        cells = ['anthropic/claude-opus-5-6:medium', 'openai-codex/gpt-6.2-sol:medium']
+        local = {'routes': {'implement': cells}}
+        self.assertEqual(pi_routes.load([root], local)['implement'][0]['id'], 'claude-opus-5-6')
+        # implement is the only boosted phase, so nothing is left to boost.
+        self.assertIsNone(pi_routes.load_boost([root], local))
+
+    def test_invalid_local_settings_fail_fast(self):
+        root = self.source('a', json.dumps({**VALID, **BOOST}))
+        cells = ['anthropic/claude-opus-5-6:medium', 'openai-codex/gpt-6.2-sol:medium']
+        for message, local in (
+                ('not a routed phase', {'routes': {'diag': cells}}),
+                ('another provider', {'routes': {'implement': [cells[0], cells[0]]}}),
+                ('no boostRoutes profile', {'boost': {'provider': 'openai-codex', 'mode': 'max', 'until': '2027-01-01T00:00:00+00:00'}})):
+            with self.subTest(message), self.assertRaisesRegex(ValueError, f'local settings.*{message}.*local-settings.py'):
+                pi_routes.load([root], local)
+        with self.assertRaisesRegex(ValueError, 'no source provides'):
+            pi_routes.load([self.base / 'empty'], {'boost': None})
+
     def test_invalid_boosts_fail_fast(self):
         cell = BOOST['boostRoutes']['anthropic']['max']['implement']
         profiles = lambda value: {**VALID, 'boostRoutes': value}
