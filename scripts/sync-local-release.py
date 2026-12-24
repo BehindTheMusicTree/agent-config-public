@@ -207,7 +207,7 @@ def main():
         print(f'Synchronization failed: {error}', file=sys.stderr)
         return 1
     print(f'Installed Pi and Kiro skills and global instructions from {source}')
-    print('Reload Pi (/reload) and restart Kiro to activate the release.')
+    print("Open Pi sessions reload themselves once idle if Pi's files changed; restart Kiro to activate the release.")
     return 0
 
 
