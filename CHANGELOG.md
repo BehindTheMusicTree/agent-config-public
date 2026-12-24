@@ -4,6 +4,17 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [10.0.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v9.0.3...v10.0.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **pi:** add max and medium boost modes ([#417](https://github.com/BehindTheMusicTree/agent-config-public/issues/417))
+
+### Features
+
+* **pi:** add max and medium boost modes ([#417](https://github.com/BehindTheMusicTree/agent-config-public/issues/417)) ([bea909b](https://github.com/BehindTheMusicTree/agent-config-public/commit/bea909b1ba36fb0d1f86467936de073383f5831d))
+
 ## [9.0.3](https://github.com/BehindTheMusicTree/agent-config-public/compare/v9.0.2...v9.0.3) (2026-12-23)
 
 
