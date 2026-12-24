@@ -121,6 +121,11 @@ class InstructionsTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertIn(expected, text)
 
+    def test_pi_instructions_say_pi_reloads_itself_after_a_sync(self):
+        content = installer.render(ROOT, 'pi')['AGENTS.md']
+        self.assertIn('After a release or profile sync, or a local settings change, changes Pi\'s files, Pi reloads itself once the session is idle with no pending dialogue; '
+                      'ask the user to run `/reload` only when that reload or its notification fails, or after installing with the manual scripts.', content)
+
     def test_planning_levels_have_one_owner(self):
         plans = (ROOT / 'instructions/rules/implementation-plans.md').read_text()
         pi = (ROOT / 'adapters/pi.md').read_text()
