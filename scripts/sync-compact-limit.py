@@ -31,6 +31,9 @@ CLAUDE_TIERS = ('opus', 'sonnet', 'haiku')
 CODEX_MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 # Set before the local imports below: the snapshot must not gain bytecode caches.
 sys.dont_write_bytecode = True
+_ROUTES_SPEC = importlib.util.spec_from_file_location('pi_routes', Path(__file__).resolve().parent / 'pi_routes.py')
+pi_routes = importlib.util.module_from_spec(_ROUTES_SPEC)
+_ROUTES_SPEC.loader.exec_module(pi_routes)
 _REVIEW_SPEC = importlib.util.spec_from_file_location('review_models', Path(__file__).resolve().parent / 'review_models.py')
 review_models = importlib.util.module_from_spec(_REVIEW_SPEC)
 _REVIEW_SPEC.loader.exec_module(review_models)
@@ -88,6 +91,7 @@ def uncovered_pi_models(roots, windows, local=None):
         handoff_requirements(root, requirements)
     for phase, cells in (local or {}).get('routes', {}).items():
         for cell in cells:
+            pi_routes.parse_cell(cell, 'local settings', phase)
             label = cell.rsplit(':', 1)[0]
             add_requirement(requirements, label, re.compile(re.escape(label)), 'local settings', phase)
     matrix = review_models.load(roots, local)

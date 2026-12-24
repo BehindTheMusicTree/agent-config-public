@@ -116,15 +116,24 @@ def show(releases):
     local = local_settings.read(remote.settings_path(releases)) or {}
     origin = lambda is_local: 'local' if is_local else 'repository'
     boost = pi_routes.load_boost(roots, local)
-    if boost is None:
+    now = datetime.now(timezone.utc)
+    if boost is None and local.get('boost'):
+        # Local routes replaced every phase of the stored boost, so it has no effect.
+        stored = local['boost']
+        until = datetime.fromisoformat(stored['until'])
+        state = ', expired' if until <= now else ''
+        lines = [f'boost: {stored["provider"]} {stored["mode"]} until {until.isoformat()}{state} '
+                 f'(local, overridden by local routes)']
+    elif boost is None:
         lines = [f'boost: none ({origin("boost" in local)})']
     else:
         until = datetime.fromtimestamp(boost['until'] / 1000, timezone.utc)
-        state = ', expired' if until <= datetime.now(timezone.utc) else ''
+        state = ', expired' if until <= now else ''
         lines = [f'boost: {boost["provider"]} {boost["mode"]} until {until.isoformat()}{state} ({origin("boost" in local)})']
+    active = boost if boost and boost['until'] > now.timestamp() * 1000 else None
     cell = lambda c: f'{c["provider"]}/{c["id"]}:{c["effort"]}'
     for phase, (preferred, fallback) in (pi_routes.load(roots, local) or {}).items():
-        boosted = boost and boost['routes'].get(phase)
+        boosted = active and active['routes'].get(phase)
         note = f'; boosted: {cell(boosted[0])}, {cell(boosted[1])}' if boosted else ''
         lines.append(f'route {phase}: {cell(preferred)}, {cell(fallback)} ({origin(phase in local.get("routes", {}))}){note}')
     matrix = review_models.load(roots, local)

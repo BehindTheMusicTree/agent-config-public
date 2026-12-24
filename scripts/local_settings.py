@@ -21,12 +21,15 @@ def validate(data, path=FILE):
         raise ValueError(f'{path}: unknown key {unknown[0]!r}; expected one of {", ".join(KEYS)}')
     if 'boost' in data and data['boost'] is not None and not isinstance(data['boost'], dict):
         raise ValueError(f'{path}: "boost" must be an object or null')
-    if 'routes' in data and (not isinstance(data['routes'], dict) or not data['routes']):
+    if 'routes' in data and (not isinstance(data['routes'], dict) or not data['routes'] or not all(
+            isinstance(cells, list) and len(cells) == 2 and all(isinstance(cell, str) for cell in cells)
+            for cells in data['routes'].values())):
         raise ValueError(f'{path}: "routes" must map phases to [preferred, fallback]')
     if 'reviewModels' in data:
         providers = data['reviewModels']
         if (not isinstance(providers, dict) or not providers
-                or not all(isinstance(cells, dict) and cells for cells in providers.values())):
+                or not all(isinstance(cells, dict) and cells and all(isinstance(cell, str) for cell in cells.values())
+                           for cells in providers.values())):
             raise ValueError(f'{path}: "reviewModels" must map providers to depths')
     return data
 

@@ -54,6 +54,11 @@ class CompactLimitTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'anthropic/claude-opus-9 \(local settings plan\)'):
             compact.load_policy([self.engine, self.private], local)
 
+    def test_a_malformed_local_route_cell_is_named_as_such(self):
+        local = {'routes': {'plan': ['foo', 'bar']}}
+        with self.assertRaisesRegex(ValueError, r'local settings: plan must be "<provider>/<model-id>:<effort>"'):
+            compact.load_policy([self.engine, self.private], local)
+
     def test_rejects_invalid_duplicate_or_incoherent_policies(self):
         bad = [
             {**POLICY, 'targetTokens': True},

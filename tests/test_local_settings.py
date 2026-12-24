@@ -46,7 +46,9 @@ class FileTests(unittest.TestCase):
 
     def test_invalid_shapes_and_links_are_refused(self):
         for text in ('{', '[]', '{"version": 2}', '{"version": 1, "extra": 1}', '{"version": 1, "boost": "max"}',
-                     '{"version": 1, "routes": {}}', '{"version": 1, "reviewModels": {"anthropic": {}}}'):
+                     '{"version": 1, "routes": {}}', '{"version": 1, "routes": {"plan": 5}}',
+                     '{"version": 1, "routes": {"plan": [1, 2]}}', '{"version": 1, "reviewModels": {"anthropic": {}}}',
+                     '{"version": 1, "reviewModels": {"anthropic": {"standard": 3}}}'):
             with self.subTest(text):
                 self.path.write_text(text)
                 with self.assertRaises(ValueError):
