@@ -17,8 +17,11 @@ VALID = {'routes': {
 
 
 BOOST = {
-    'boostRoutes': {'anthropic': {'implement': ['anthropic/claude-sonnet-5-6:medium', 'openai-codex/gpt-6.2-sol:medium']}},
-    'activeBoost': {'provider': 'anthropic', 'until': '2027-01-03T16:00:00-08:00'},
+    'boostRoutes': {'anthropic': {
+        'max': {'implement': ['anthropic/claude-sonnet-5-6:medium', 'openai-codex/gpt-6.2-sol:medium']},
+        'medium': {'implement': ['anthropic/claude-haiku-5-5:high', 'openai-codex/gpt-6.2-sol:medium']},
+    }},
+    'activeBoost': {'provider': 'anthropic', 'mode': 'max', 'until': '2027-01-03T16:00:00-08:00'},
 }
 
 
@@ -57,9 +60,16 @@ class PiRoutesTests(unittest.TestCase):
 
     def test_active_boost_is_parsed_with_its_end_in_epoch_milliseconds(self):
         boost = pi_routes.load_boost([self.source('a', json.dumps({**VALID, **BOOST}))])
-        self.assertEqual((boost['provider'], boost['until']), ('anthropic', 1799020800000))
+        self.assertEqual((boost['provider'], boost['mode'], boost['until']), ('anthropic', 'max', 1799020800000))
         self.assertEqual(boost['routes']['implement'][0],
                          {'provider': 'anthropic', 'id': 'claude-sonnet-5-6', 'effort': 'medium'})
+
+    def test_active_mode_selects_its_own_routes(self):
+        data = {**VALID, **BOOST, 'activeBoost': {**BOOST['activeBoost'], 'mode': 'medium'}}
+        boost = pi_routes.load_boost([self.source('a', json.dumps(data))])
+        self.assertEqual(boost['mode'], 'medium')
+        self.assertEqual(boost['routes']['implement'][0],
+                         {'provider': 'anthropic', 'id': 'claude-haiku-5-5', 'effort': 'high'})
 
     def test_no_active_boost_means_none(self):
         profiles_only = {**VALID, 'boostRoutes': BOOST['boostRoutes']}
@@ -68,25 +78,35 @@ class PiRoutesTests(unittest.TestCase):
         self.assertIsNone(pi_routes.load_boost([self.source('b', json.dumps(profiles_only))]))
 
     def test_expired_boost_stays_valid(self):
-        data = {**VALID, **BOOST, 'activeBoost': {'provider': 'anthropic', 'until': '2000-01-01T00:00:00+00:00'}}
+        data = {**VALID, **BOOST, 'activeBoost': {**BOOST['activeBoost'], 'until': '2000-01-01T00:00:00+00:00'}}
         self.assertEqual(pi_routes.load_boost([self.source('a', json.dumps(data))])['until'], 946684800000)
 
     def test_invalid_boosts_fail_fast(self):
-        cell = BOOST['boostRoutes']['anthropic']['implement']
+        cell = BOOST['boostRoutes']['anthropic']['max']['implement']
         profiles = lambda value: {**VALID, 'boostRoutes': value}
         active = lambda **value: {**VALID, **BOOST, 'activeBoost': value}
+        end = '2027-01-01T00:00:00+00:00'
+        current = lambda **value: active(**{'provider': 'anthropic', 'mode': 'max', 'until': end, **value})
         bad = {
-            'unknown boost provider': (profiles({'mistral': {'implement': cell}}), 'unknown provider'),
-            'empty profile': (profiles({'anthropic': {}}), 'must map phases'),
+            'unknown boost provider': (profiles({'mistral': {'max': {'implement': cell}}}), 'unknown provider'),
+            'former format': (profiles({'anthropic': {'implement': cell}}), "unknown mode 'implement'"),
+            'unknown mode': (profiles({'anthropic': {'turbo': {'implement': cell}}}), "unknown mode 'turbo'"),
+            'no modes': (profiles({'anthropic': {}}), 'must map modes'),
+            'empty profile': (profiles({'anthropic': {'max': {}}}), 'must map phases'),
             'empty profiles': (profiles({}), 'boostRoutes'),
-            'unrouted phase': (profiles({'anthropic': {'diag': cell}}), 'not routed'),
-            'preferred on another provider': (profiles({'openai-codex': {'implement': cell}}), 'must prefer'),
-            'missing profile': (active(provider='openai-codex', until='2027-01-01T00:00:00+00:00'), 'no boostRoutes'),
+            'unrouted phase': (profiles({'anthropic': {'max': {'diag': cell}}}), 'not routed'),
+            'preferred on another provider': (profiles({'openai-codex': {'max': {'implement': cell}}}), 'must prefer'),
+            'missing profile': (current(provider='openai-codex'), 'no boostRoutes'),
+            'mode the provider omits': ({**profiles({'anthropic': {'max': {'implement': cell}}}),
+                                         'activeBoost': {'provider': 'anthropic', 'mode': 'medium', 'until': end}},
+                                        "in mode 'medium'"),
+            'non-string mode': (current(mode=1), 'no boostRoutes'),
+            'active without mode': (active(provider='anthropic', until=end), 'activeBoost'),
             'active without profiles': ({**VALID, 'activeBoost': BOOST['activeBoost']}, 'no boostRoutes'),
-            'no offset': (active(provider='anthropic', until='2027-01-03T16:00:00'), 'offset'),
-            'unreadable date': (active(provider='anthropic', until='soon'), 'offset'),
-            'non-string date': (active(provider='anthropic', until=1), 'offset'),
-            'extra key': (active(provider='anthropic', until='2027-01-01T00:00:00+00:00', note='x'), 'activeBoost'),
+            'no offset': (current(until='2027-01-03T16:00:00'), 'offset'),
+            'unreadable date': (current(until='soon'), 'offset'),
+            'non-string date': (current(until=1), 'offset'),
+            'extra key': (current(note='x'), 'activeBoost'),
         }
         for name, (data, message) in bad.items():
             with self.subTest(name), self.assertRaisesRegex(ValueError, message):

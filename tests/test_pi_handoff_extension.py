@@ -420,9 +420,9 @@ class PiHandoffExtensionTests(unittest.TestCase):
 
     def use_boost(self, until):
         """ROUTED with an Anthropic boost on implement, ending at until."""
-        self.use_routes(self.ROUTED, boostRoutes={'anthropic': {
-            'implement': ['anthropic/claude-sonnet-5-6:medium', 'openai-codex/gpt-6.2-sol:medium']}},
-            activeBoost={'provider': 'anthropic', 'until': until})
+        self.use_routes(self.ROUTED, boostRoutes={'anthropic': {'max': {
+            'implement': ['anthropic/claude-sonnet-5-6:medium', 'openai-codex/gpt-6.2-sol:medium']}}},
+            activeBoost={'provider': 'anthropic', 'mode': 'max', 'until': until})
         self.ROUTE_MODELS = type(self).ROUTE_MODELS + ['anthropic/claude-sonnet-5-6']
 
     def with_quota_probe(self, plan):
@@ -1074,7 +1074,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.with_quota_probe({'anthropic': ['available'], 'openai-codex': ['available']})
         implement, preview, diag = self.run_steps(self.use_phase('implement', 'anthropic/claude-opus-5-6'),
                                                   self.preview('implement'), self.preview('diag'))
-        reason = '(anthropic preferred for implement, limit boost until 2999-01-01T00:00:00.000Z)'
+        reason = '(anthropic preferred for implement, max limit boost until 2999-01-01T00:00:00.000Z)'
         self.assertEqual(implement, [
             ['setModel', self.BOOSTED], ['setThinkingLevel', 'medium'],
             ['toolResult', f'Switched from anthropic/claude-opus-5-6 at medium to {self.BOOSTED} at medium {reason}.']])

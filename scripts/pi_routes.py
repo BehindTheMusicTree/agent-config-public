@@ -5,14 +5,16 @@ At most one source ships the file. It maps each routed Pi phase to a preferred a
 installation instead of routing at session time. Without the file, Pi keeps the phase defaults of the Handoff
 models table.
 
-`boostRoutes` optionally maps a provider to routes that prefer it while its limits are boosted, and `activeBoost`
-(`{"provider", "until"}`) applies one of these profiles until a date; the extension ends it on its own.
+`boostRoutes` optionally maps a provider and a mode (`max` or `medium`) to routes that prefer the provider while its
+limits are boosted, and `activeBoost` (`{"provider", "mode", "until"}`) applies one of these profiles until a date;
+the extension ends it on its own.
 """
 import json
 import re
 from datetime import datetime
 
 ROUTES_PATH = 'settings/pi-routes.json'
+BOOST_MODES = ('max', 'medium')
 PHASES = ('plan', 'plan-complex', 'diag', 'review-deep', 'implement', 'pr-bump-release')
 PROVIDER_EFFORTS = {
     'anthropic': ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
@@ -56,32 +58,39 @@ def parse_profiles(path, profiles, routes):
     if not isinstance(profiles, dict) or not profiles:
         raise ValueError(f'{path}: "boostRoutes" must map providers to routes')
     parsed = {}
-    for provider, profile in profiles.items():
-        label = f'boostRoutes.{provider}'
+    for provider, modes in profiles.items():
         if provider not in PROVIDER_EFFORTS:
             raise ValueError(f'{path}: "boostRoutes" has unknown provider {provider!r}; expected one of {", ".join(PROVIDER_EFFORTS)}')
-        parsed[provider] = parse_routes(path, profile, label)
-        for phase, (preferred, _) in parsed[provider].items():
-            if phase not in routes:
-                raise ValueError(f'{path}: {label}.{phase} boosts a phase that is not routed')
-            if preferred['provider'] != provider:
-                raise ValueError(f'{path}: {label}.{phase} must prefer a {provider} cell')
+        if not isinstance(modes, dict) or not modes:
+            raise ValueError(f'{path}: "boostRoutes.{provider}" must map modes to routes')
+        parsed[provider] = {}
+        for mode, profile in modes.items():
+            if mode not in BOOST_MODES:
+                raise ValueError(f'{path}: "boostRoutes.{provider}" has unknown mode {mode!r}; expected one of {", ".join(BOOST_MODES)}')
+            label = f'boostRoutes.{provider}.{mode}'
+            parsed[provider][mode] = parse_routes(path, profile, label)
+            for phase, (preferred, _) in parsed[provider][mode].items():
+                if phase not in routes:
+                    raise ValueError(f'{path}: {label}.{phase} boosts a phase that is not routed')
+                if preferred['provider'] != provider:
+                    raise ValueError(f'{path}: {label}.{phase} must prefer a {provider} cell')
     return parsed
 
 
 def parse_active_boost(path, active, profiles):
-    if not isinstance(active, dict) or set(active) != {'provider', 'until'}:
-        raise ValueError(f'{path}: "activeBoost" must have exactly "provider" and "until"')
-    provider, until = active['provider'], active['until']
-    if not isinstance(provider, str) or provider not in profiles:
-        raise ValueError(f'{path}: "activeBoost" has no boostRoutes profile for provider {provider!r}')
+    if not isinstance(active, dict) or set(active) != {'provider', 'mode', 'until'}:
+        raise ValueError(f'{path}: "activeBoost" must have exactly "provider", "mode" and "until"')
+    provider, mode, until = active['provider'], active['mode'], active['until']
+    if not isinstance(provider, str) or not isinstance(mode, str) or mode not in profiles.get(provider, {}):
+        raise ValueError(f'{path}: "activeBoost" has no boostRoutes profile for provider {provider!r} in mode {mode!r}')
     try:
         end = datetime.fromisoformat(until)
     except (TypeError, ValueError):
         end = None
     if end is None or end.tzinfo is None:
         raise ValueError(f'{path}: "activeBoost.until" must be an ISO 8601 date with a UTC offset, got {until!r}')
-    return {'provider': provider, 'until': int(end.timestamp() * 1000), 'routes': profiles[provider]}
+    return {'provider': provider, 'mode': mode, 'until': int(end.timestamp() * 1000),
+            'routes': profiles[provider][mode]}
 
 
 def parse(path, data):
@@ -115,6 +124,6 @@ def load(roots):
 
 
 def load_boost(roots):
-    """Return {provider, until (epoch ms), routes} for the file's activeBoost, expired or not, or None."""
+    """Return {provider, mode, until (epoch ms), routes} for the file's activeBoost, expired or not, or None."""
     parsed = _read(roots)
     return parsed[1] if parsed else None
