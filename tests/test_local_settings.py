@@ -132,6 +132,14 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(((self.pi / 'AGENTS.md').read_text(), self.handoff_extension()), released)
         self.assertEqual(list(self.releases.rglob('__pycache__')), [])
 
+    def test_show_names_a_repository_boost_that_local_routes_replace(self):
+        self.write('pi-routes.json', {**ROUTES, 'activeBoost': {
+            'provider': 'anthropic', 'mode': 'medium', 'until': '2999-01-01T00:00:00+00:00'}})
+        output = self.succeed('route', 'plan', 'anthropic/claude-opus-5-6:medium', 'openai-codex/gpt-6.3-astra:medium')
+        self.assertIn('boost: anthropic medium until 2999-01-01T00:00:00+00:00 (repository, overridden by local routes)',
+                      output)
+        self.assertNotIn('boosted:', output)
+
     def test_a_mode_of_one_provider_needs_no_provider_and_a_shared_one_does(self):
         self.succeed('boost', 'medium', '--until', '2999-01-01T00:00:00+00:00')
         self.assertEqual(json.loads(self.settings.read_text())['boost']['provider'], 'anthropic')

@@ -117,19 +117,26 @@ def show(releases):
     origin = lambda is_local: 'local' if is_local else 'repository'
     boost = pi_routes.load_boost(roots, local)
     now = datetime.now(timezone.utc)
-    if boost is None and local.get('boost'):
-        # Local routes replaced every phase of the stored boost, so it has no effect.
-        stored = local['boost']
-        until = datetime.fromisoformat(stored['until'])
+
+    def describe(provider, mode, until, source):
         state = ', expired' if until <= now else ''
-        lines = [f'boost: {stored["provider"]} {stored["mode"]} until {until.isoformat()}{state} '
-                 f'(local, overridden by local routes)']
-    elif boost is None:
-        lines = [f'boost: none ({origin("boost" in local)})']
-    else:
+        return f'boost: {provider} {mode} until {until.isoformat()}{state} ({source})'
+
+    if boost is not None:
         until = datetime.fromtimestamp(boost['until'] / 1000, timezone.utc)
-        state = ', expired' if until <= now else ''
-        lines = [f'boost: {boost["provider"]} {boost["mode"]} until {until.isoformat()}{state} ({origin("boost" in local)})']
+        lines = [describe(boost['provider'], boost['mode'], until, origin('boost' in local))]
+    elif local.get('boost'):
+        # Local routes replaced every phase the boost covers, so it has no effect.
+        stored = local['boost']
+        lines = [describe(stored['provider'], stored['mode'], datetime.fromisoformat(stored['until']),
+                          'local, overridden by local routes')]
+    elif 'boost' in local:
+        lines = ['boost: none (local)']
+    elif 'routes' in local and (released := pi_routes.load_boost(roots)) is not None:
+        until = datetime.fromtimestamp(released['until'] / 1000, timezone.utc)
+        lines = [describe(released['provider'], released['mode'], until, 'repository, overridden by local routes')]
+    else:
+        lines = ['boost: none (repository)']
     active = boost if boost and boost['until'] > now.timestamp() * 1000 else None
     cell = lambda c: f'{c["provider"]}/{c["id"]}:{c["effort"]}'
     for phase, (preferred, fallback) in (pi_routes.load(roots, local) or {}).items():
