@@ -280,6 +280,38 @@ class RemoteReleaseTests(unittest.TestCase):
                 self.synchronize(root, sources, sync)
         self.assertEqual(sync.reloads, [(root / 'pi', ['extension'])])
 
+    def test_a_failed_profile_recording_still_sends_the_pi_reload_notice(self):
+        replace, mkstemp = os.replace, tempfile.mkstemp
+
+        def fail_replacing(name):
+            def fake(source, target):
+                if Path(target).name == name:
+                    raise OSError('disk full')
+                replace(source, target)
+            return patch.object(remote.os, 'replace', side_effect=fake)
+
+        def fail_temporary_state():
+            def fake(*args, **kwargs):
+                if kwargs.get('prefix') == '.active-sources-':
+                    raise OSError('disk full')
+                return mkstemp(*args, **kwargs)
+            return patch.object(remote.tempfile, 'mkstemp', side_effect=fake)
+
+        for name, fail in [('temporary state', fail_temporary_state),
+                           ('active-sources.json', lambda: fail_replacing('active-sources.json')),
+                           ('current-profile', lambda: fail_replacing('current-profile'))]:
+            with self.subTest(failure=name):
+                root, pair = self.runtime_fixture()
+                sources = pair('a', 'b')
+                sync = FakeSync(drift=['extension'])
+                with fail():
+                    with self.assertRaisesRegex(RuntimeError, 'active profile could not be recorded: disk full'):
+                        self.synchronize(root, sources, sync)
+                self.assertEqual(sync.reloads, [(root / 'pi', ['extension'])])
+                sync.drift = []
+                self.synchronize(root, sources, sync)
+                self.assertEqual((root / 'current-profile').resolve(), sources['public'])
+
     def test_unmanaged_runtime_paths_are_refused_before_installing(self):
         for create in (lambda root: (root / 'runtime').mkdir(),
                        lambda root: (root / 'runtime').symlink_to(root),
