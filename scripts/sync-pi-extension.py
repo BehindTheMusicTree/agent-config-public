@@ -565,7 +565,7 @@ type RouteCell = { provider: string; id: string; effort: ThinkingLevel };
 type ActiveRoute = { phase: string; cells: [RouteCell, RouteCell]; index: 0 | 1; failedOver: boolean };
 const ROUTES: Record<string, [RouteCell, RouteCell]> | null = %(routes)s;
 // Routes that replace ROUTES for their phases while a provider's limits are boosted, until `until` (epoch ms).
-const BOOST: { provider: string; until: number; routes: Record<string, [RouteCell, RouteCell]> } | null = %(boost)s;
+const BOOST: { provider: string; mode: string; until: number; routes: Record<string, [RouteCell, RouteCell]> } | null = %(boost)s;
 const activeBoost = (phase: string) => (BOOST && Date.now() < BOOST.until && BOOST.routes[phase] ? BOOST : null);
 const routeOf = (phase: string) => activeBoost(phase)?.routes[phase] ?? ROUTES?.[phase];
 // Pi provider -> Handoff models column.
@@ -1441,7 +1441,7 @@ export default function (pi: ExtensionAPI) {
       throw new Error(`both ${preferred.provider} and ${fallback.provider} quotas are exhausted for phase ${phase}`);
     }
     // The cells were picked before the probe: only name the boost when they are its own.
-    const boost = BOOST?.routes[phase] === cells ? `, limit boost until ${new Date(BOOST.until).toISOString()}` : "";
+    const boost = BOOST?.routes[phase] === cells ? `, ${BOOST.mode} limit boost until ${new Date(BOOST.until).toISOString()}` : "";
     const reason = second
       ? `${preferred.provider} quota exhausted${unread(fallback, second)}`
       : `${preferred.provider} preferred for ${phase}${boost}${unread(preferred, first)}`;
