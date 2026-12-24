@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [10.1.3](https://github.com/BehindTheMusicTree/agent-config-public/compare/v10.1.2...v10.1.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **sync:** stop asking for a manual Pi reload after a release sync ([#433](https://github.com/BehindTheMusicTree/agent-config-public/issues/433)) ([5aba9eb](https://github.com/BehindTheMusicTree/agent-config-public/commit/5aba9eb2ec01bc0981cd26461bde27aa8d93d72a))
+
 ## [10.1.2](https://github.com/BehindTheMusicTree/agent-config-public/compare/v10.1.1...v10.1.2) (2026-12-24)
 
 
