@@ -7,7 +7,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   route:
-    uses: BehindTheMusicTree/github-workflows/.github/workflows/pr-route.yml@03d0a1f97aa68d74a1da827e578e940207c6f4b9 # v7.0.1
+    uses: BehindTheMusicTree/github-workflows/.github/workflows/pr-route.yml@67341094a1f298a4f95da7b6ec695a56239bff75 # v7.0.3
 
   validate:
     timeout-minutes: 10
