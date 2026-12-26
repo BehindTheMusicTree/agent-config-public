@@ -22,7 +22,7 @@
 #   clean-repos.sh sessions [git-root] --only-path <abs path>...
 #   clean-repos.sh caller-agent [git-root]
 #
-# `sessions` reports who uses each linked worktree named by --only-path, without
+# `sessions` reports who uses each checkout named by --only-path, without
 # fetching, signaling or removing anything, as
 # `session<TAB>path<TAB>state<TAB>detail` with state unknown, agent,
 # process-churn, caller, busy, leftover or idle. `caller-agent` prints
@@ -425,6 +425,17 @@ classify_process_snapshot() {
       }
       return 0
     }
+    # A `sessions` run and its children only read the worktrees they name or enter.
+    function session_reader(p,    hops, n, a, i, b) {
+      for (; (p in command) && !(p in own) && hops++ <= count; p = parent[p]) {
+        n = split(command[p], a, /[ \t]+/)
+        for (i = 1; i <= 2 && i < n; i++) {
+          b = a[i]; sub(/.*\//, "", b)
+          if (b == "clean-repos.sh" && a[i + 1] == "sessions") return 1
+        }
+      }
+      return 0
+    }
     BEGIN {
       path = ENVIRON["WT_PATH"]; real = ENVIRON["WT_REAL"]
       n = split(ENVIRON["WT_CHAIN"], chain, "\n")
@@ -491,7 +502,7 @@ classify_process_snapshot() {
       # A tool shell under an agent keeps counting on its argv: that work belongs to the agent.
       for (p in own) if (agent(command[p]) != "") has_agent = 1
       for (pid in live) {
-        if (!live[pid]) continue
+        if (!live[pid] || session_reader(pid)) continue
         matches = argv_match[pid] || cwd_match[pid] || root_fd[pid]
         if (pid in own) {
           argv_only = !has_agent && !cwd_match[pid] && !root_fd[pid] && (pid in cwd_observed || checked_cwd[pid] == current[pid]) && plain_shell(command[pid])
@@ -1121,7 +1132,7 @@ read_worktrees() {
 original_chain="$(startup_chain)" || original_chain=""
 
 if [[ "$mode" == caller-agent ]]; then
-  table="$(LC_ALL=C ps -ww -axo pid=,ppid=,lstart=,command= 2>/dev/null)" && [[ -n "$table" ]] \
+  table="$(TZ=UTC0 LC_ALL=C ps -ww -axo pid=,ppid=,lstart=,command= 2>/dev/null)" && [[ -n "$table" ]] \
     || { echo "cannot read the process table" >&2; exit 1; }
   printf '%s\n' "$table" | awk -v self="$$" "$awk_agent"'
     $1 ~ /^[1-9][0-9]*$/ {
@@ -1172,7 +1183,7 @@ for repo in "$git_root"/*/; do
     read_worktrees || continue
     has_target=false
     for i in "${!worktree_paths[@]}"; do
-      [[ "${worktree_paths[$i]}" != "$main_worktree" ]] || continue
+      [[ "${worktree_paths[$i]}" != "$main_worktree" || "$mode" == sessions ]] || continue
       if contains "$(canonical_path "${worktree_paths[$i]}")" "${only_paths[@]}"; then
         has_target=true
         only_branches+=("${worktree_branches[$i]}")
@@ -1186,7 +1197,6 @@ for repo in "$git_root"/*/; do
 
   if [[ "$mode" == sessions ]]; then
     for p in ${worktree_paths[@]+"${worktree_paths[@]}"} ${detached_paths[@]+"${detached_paths[@]}"}; do
-      [[ "$p" != "$main_worktree" ]] || continue
       ! contains "$(canonical_path "$p")" "${only_paths[@]}" || report_session "$p"
     done
     continue

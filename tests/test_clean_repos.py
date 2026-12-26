@@ -218,6 +218,22 @@ class CleanReposTests(unittest.TestCase):
         self.assertEqual(result[str(idle)], ('idle', ''))
         self.assertNotIn(str(other), result)
 
+    def test_sessions_reports_the_primary_checkout(self):
+        self.assertEqual(self.sessions(self.repo)[str(self.repo)], ('idle', ''))
+
+    def test_sessions_ignores_a_concurrent_sessions_run(self):
+        path = self.add_worktree('feature/a', merged=False)
+        other = self.bin / 'clean-repos.sh'
+        other.write_text('#!/usr/bin/env bash\nsleep 300; true\n')
+        other.chmod(0o755)
+        # The path must not show in the agent's own argv, only in the run below it.
+        launcher = self.bin / 'launch.sh'
+        launcher.write_text(f'bash "{other}" sessions "{self.root}" --only-path "{path}"; true\n')
+        self.start_agent('pi', self.root, '--run', 'bash', str(launcher))
+        self.wait_until(lambda: str(other) in subprocess.check_output(['ps', '-ww', '-axo', 'command='], text=True),
+                        'concurrent sessions run')
+        self.assertEqual(self.sessions(path)[str(path)], ('idle', ''))
+
     def test_sessions_neither_fetches_nor_removes(self):
         path = self.add_worktree('feature/a', merged=True)
         proc = self.start_process(path)

@@ -124,7 +124,7 @@ class NextIssueTests(unittest.TestCase):
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
         started = subprocess.check_output(['ps', '-o', 'lstart=', '-p', str(proc.pid)], text=True,
-                                          env={**os.environ, 'LC_ALL': 'C'})
+                                          env={**os.environ, 'LC_ALL': 'C', 'TZ': 'UTC0'})
         return proc, f'{proc.pid}\t{" ".join(started.split())}\tpi'
 
     def popen(self, *args, caller=None):
@@ -166,6 +166,23 @@ class NextIssueTests(unittest.TestCase):
         self.assertEqual(found[5]['branch'], 'feature/other-name')
         self.assertEqual((found[4]['action'], found[4]['branch']), ('start', None))
         self.assertEqual((found[77]['action'], found[77]['worktree']), ('resume', str(detached)))
+
+    def test_rebase_prunable_and_dependabot(self):
+        app = self.repo()
+        rebasing = self.worktree(app, 'feature/other-name')
+        gone = self.worktree(app, 'feature/2-gone')
+        shutil.rmtree(gone)
+        gitdir = Path(subprocess.check_output(['git', '-C', str(rebasing), 'rev-parse', '--absolute-git-dir'],
+                                              text=True).strip())
+        git(rebasing, 'checkout', '-q', '--detach')
+        (gitdir / 'rebase-merge').mkdir()
+        (gitdir / 'rebase-merge/head-name').write_text('refs/heads/feature/other-name\n')
+        self.data['issues'] = [issue(1, closing=[pr(9, 'feature/other-name', draft=True)]), issue(2), issue(5)]
+        self.data['prs'] = [pr(20, 'dependabot/github_actions/checkout-5')]
+        found = {int(c['issue'].split('#')[1]): c for c in self.listing()['candidates']}
+        self.assertEqual(found[1]['worktree'], str(rebasing))
+        self.assertEqual((found[2]['branch'], found[2]['worktree']), ('feature/2-gone', None))
+        self.assertIn(5, found)
 
     def test_hidden_clone_is_ignored_like_clean_repos_does(self):
         app = self.repo()

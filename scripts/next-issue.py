@@ -72,19 +72,40 @@ def issue_key(issue):
 
 def branch_number(branch):
     name = branch.rsplit('/', 1)[-1]
+    if branch.startswith('dependabot/'):
+        return None
     # A trailing number after another number is a version (`…-v7-0-4`), not an issue.
     match = re.match(r'^([1-9][0-9]*)(?:-|$)', name) or re.search(r'(?<![0-9])-([1-9][0-9]*)$', name)
     return int(match[1]) if match else None
 
 
+def operation_branches(path):
+    """Branches a rebase or bisect holds while HEAD is detached, as `git_operation_branches` in clean-repos.sh."""
+    gitdir = Path(run('git', '-C', path, 'rev-parse', '--absolute-git-dir').strip())
+    branches = []
+    for name in ('rebase-merge/head-name', 'rebase-merge/update-refs', 'rebase-apply/head-name', 'BISECT_START'):
+        file = gitdir / name
+        if file.is_file():
+            for line in file.read_text().splitlines():
+                if line.startswith('refs/heads/'):
+                    branches.append(line.removeprefix('refs/heads/'))
+                elif name == 'BISECT_START':
+                    branches.append(line)
+    return branches
+
+
 def indexed_worktrees(repo):
+    """(path, branch) pairs, with an empty branch for a detached HEAD outside any operation."""
     raw = run('git', '-C', repo, 'worktree', 'list', '--porcelain', '-z')
     for record in raw.split('\0\0'):
         fields = dict(tuple(line.split(' ', 1)) if ' ' in line else (line, '')
                       for line in record.split('\0') if line)
-        if 'worktree' in fields and 'bare' not in fields:
+        # A prunable entry is a worktree deleted by hand: nothing can be using it.
+        if 'worktree' in fields and not {'bare', 'prunable'} & fields.keys():
+            path = Path(fields['worktree']).resolve()
             branch = fields.get('branch', '').removeprefix('refs/heads/')
-            yield Path(fields['worktree']).resolve(), branch
+            for held in [branch] if branch else operation_branches(path) or ['']:
+                yield path, held
 
 
 def local_repos(root, org):
@@ -143,6 +164,7 @@ def local_work(issue, prs, repos):
     found += [(None, p) for p, b in worktrees if not b and p != checkout
                and branch_number(p.name.partition('-')[2]) == issue['number']]
     checked_out = {b for b, _ in found}
+    found = list(dict.fromkeys(found))
     found.extend((b, None) for b in matches - checked_out)
     return checkout, sorted(found, key=lambda pair: (pair[1] is None, pair[0] or '', str(pair[1])))
 
@@ -177,7 +199,7 @@ def caller_agent(root):
 def process_starts():
     starts = {}
     # Same locale as `clean-repos.sh caller-agent`, whose start times these are compared with.
-    for line in run('ps', '-axo', 'pid=,stat=,lstart=', env={**os.environ, 'LC_ALL': 'C'}).splitlines():
+    for line in run('ps', '-axo', 'pid=,stat=,lstart=', env={**os.environ, 'LC_ALL': 'C', 'TZ': 'UTC0'}).splitlines():
         pid, state, *started = line.split()
         if not state.startswith('Z'):
             starts[int(pid)] = ' '.join(started)
@@ -361,18 +383,18 @@ def claim_issue(args):
     related = related_prs(issue, open_prs(owner))
     warnings = policy_exclusions(issue, related)
     path = claim_path(issue_key(issue))
+    checkout, work = local_work(issue, related, local_repos(args.git_root, owner))
+    sessions = session_states(args.git_root, (p for _, p in work if p))
+    occupied = any(state in OCCUPIED - {'caller'} for state, _ in sessions.values())
+    latest = latest_branch_prs((issue['repository']['nameWithOwner'], b) for b, _ in work if b)
+    data = candidate(issue, None, related, checkout, work, latest)
+    # No GitHub call under the lock: it would block every other list, claim and release.
     with claim_lock():
-        starts = process_starts()
-        existing = read_claim(path, starts)
+        existing = read_claim(path, process_starts())
         if existing and not same_agent(existing, caller):
             return refuse('claimed')
-        repos = local_repos(args.git_root, owner)
-        checkout, work = local_work(issue, related, repos)
-        sessions = session_states(args.git_root, (p for _, p in work if p))
-        if any(state in OCCUPIED - {'caller'} for state, _ in sessions.values()):
+        if occupied:
             return refuse('session')
-        latest = latest_branch_prs((issue['repository']['nameWithOwner'], b) for b, _ in work if b)
-        data = candidate(issue, None, related, checkout, work, latest)
         if not existing:
             write_claim(path, {'issue': issue_key(issue), **caller, 'claimed_at': datetime.now(timezone.utc).isoformat()})
     return {'status': 'claimed', **data, 'warnings': warnings}, 0
