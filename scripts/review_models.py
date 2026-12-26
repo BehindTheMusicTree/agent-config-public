@@ -9,7 +9,7 @@ reviewers keep each client's documented default.
 import json
 import re
 from collections.abc import Iterable
-from typing import Any, cast
+from typing import Any
 from pathlib import Path
 
 MATRIX_PATH = 'settings/review-models.json'
@@ -35,7 +35,7 @@ def parse_cell(cell: str, path: Path | str, provider: str, depth: str, cap: str)
     return model, effort
 
 
-def apply_local(matrix: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+def apply_local(matrix: dict[str, Any] | None, overrides: dict[str, Any]) -> dict[str, Any]:
     """Replace released cells with the machine's local ones; a local cell never adds a row or a depth."""
     try:
         if matrix is None:
@@ -61,7 +61,7 @@ def load(roots: Iterable[Path], local: dict[str, Any] | None = None) -> dict[str
     """
     matrix = load_released(roots)
     overrides = (local or {}).get('reviewModels')
-    return apply_local(cast(dict[str, Any], matrix), overrides) if overrides else matrix
+    return apply_local(matrix, overrides) if overrides else matrix
 
 
 def load_released(roots: Iterable[Path]) -> dict[str, Any] | None:
