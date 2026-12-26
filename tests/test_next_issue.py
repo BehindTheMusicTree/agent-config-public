@@ -197,7 +197,7 @@ class NextIssueTests(unittest.TestCase):
         git(app, 'worktree', 'lock', str(locked))
         shutil.rmtree(locked)
         self.data['issues'] = [issue(8), issue(77)]
-        locked_issue, bisected_issue = self.listing()['candidates']
+        bisected_issue, locked_issue = self.listing()['candidates']
         self.assertEqual((locked_issue['branch'], locked_issue['worktree']), ('feature/8-locked', None))
         self.assertEqual(bisected_issue['worktree'], str(bisected))
 
