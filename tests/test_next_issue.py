@@ -196,8 +196,10 @@ class NextIssueTests(unittest.TestCase):
         git(locked, 'checkout', '-q', '--detach')
         git(app, 'worktree', 'lock', str(locked))
         shutil.rmtree(locked)
-        self.data['issues'] = [issue(77)]
-        self.assertEqual(self.listing()['candidates'][0]['worktree'], str(bisected))
+        self.data['issues'] = [issue(8), issue(77)]
+        locked_issue, bisected_issue = self.listing()['candidates']
+        self.assertEqual((locked_issue['branch'], locked_issue['worktree']), ('feature/8-locked', None))
+        self.assertEqual(bisected_issue['worktree'], str(bisected))
 
     def test_hidden_clone_is_ignored_like_clean_repos_does(self):
         app = self.repo()

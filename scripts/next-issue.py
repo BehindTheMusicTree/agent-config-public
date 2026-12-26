@@ -100,13 +100,14 @@ def indexed_worktrees(repo, local_branches):
     for record in raw.split('\0\0'):
         fields = dict(tuple(line.split(' ', 1)) if ' ' in line else (line, '')
                       for line in record.split('\0') if line)
-        # A prunable entry is a worktree deleted by hand: nothing can be using it.
+        # A deleted worktree cannot be in use. Git calls it prunable unless it is locked.
         if 'worktree' in fields and not {'bare', 'prunable'} & fields.keys():
             path = Path(fields['worktree']).resolve()
+            if not path.is_dir():
+                continue
             branch = fields.get('branch', '').removeprefix('refs/heads/')
             held_branches = [branch] if branch else []
-            # A locked worktree whose directory is gone is not prunable, and has nothing to ask.
-            if not branch and path.is_dir():
+            if not branch:
                 # A bisect started from a detached HEAD records a commit, not a branch.
                 held_branches = [b for b in operation_branches(path) if b in local_branches]
             for held in held_branches or ['']:
