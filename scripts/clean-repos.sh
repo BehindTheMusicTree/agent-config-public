@@ -19,6 +19,15 @@
 # Usage:
 #   clean-repos.sh scan  [git-root] [options]
 #   clean-repos.sh apply [git-root] [options]
+#   clean-repos.sh sessions [git-root] --only-path <abs path>...
+#   clean-repos.sh caller-agent [git-root]
+#
+# `sessions` reports who uses each checkout named by --only-path, without
+# fetching, signaling or removing anything, as
+# `session<TAB>path<TAB>state<TAB>detail` with state unknown, agent,
+# process-churn, caller, busy, leftover or idle. `caller-agent` prints
+# `pid<TAB>start time<TAB>name` of the nearest agent above this process and
+# exits 1 when there is none.
 #
 # Options (repeatable where noted):
 #   --exclude <branch|path>  never touch this branch name, in any repo, or the
@@ -69,8 +78,14 @@
 # git-root defaults to ~/git.
 set -euo pipefail
 
-mode="${1:?usage: clean-repos.sh <scan|apply> [git-root] [options]}"
+usage='usage: clean-repos.sh <scan|apply|sessions|caller-agent> [git-root] [options]'
+mode="${1:?$usage}"
 shift
+# Anything but `scan` takes the deleting branches, so an unknown mode must stop here.
+case "$mode" in
+  scan | apply | sessions | caller-agent) ;;
+  *) echo "$usage" >&2; exit 2 ;;
+esac
 git_root="$HOME/git"
 if [[ $# -gt 0 && "$1" != --* ]]; then
   git_root="$1"
@@ -143,6 +158,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+[[ "$mode" != sessions || ${#only_paths[@]} -gt 0 ]] || { echo "sessions needs at least one --only-path" >&2; exit 2; }
 [[ "$stale_empty_days" =~ ^[0-9]+$ ]] || { echo "--stale-empty-days needs a non-negative integer: $stale_empty_days" >&2; exit 1; }
 [[ "$handoff_days" =~ ^[0-9]+$ ]] || { echo "--handoff-days needs a non-negative integer: $handoff_days" >&2; exit 1; }
 [[ "$min_idle_minutes" =~ ^[0-9]+$ ]] || { echo "--min-idle-minutes needs a non-negative integer: $min_idle_minutes" >&2; exit 1; }
@@ -341,6 +357,26 @@ process_table() {
   LC_ALL=C ps -ww -axo pid=,ppid=,stat=,lstart=,command= 2>/dev/null
 }
 
+# awk test naming the agent (claude, codex, pi, kiro) a command line runs.
+awk_agent='
+    function agent(cmd,    n, a, i, b) {
+      n = split(cmd, a, /[ \t]+/)
+      for (i = 1; i <= 2 && i <= n; i++) {
+        b = a[i]; sub(/.*\//, "", b)
+        if (b == "claude" || b == "codex" || b == "pi" || b == "kiro" || b == "kiro-cli" || b == "kiro-cli-chat") return b
+      }
+      # Pi installed as an npm package can show its script path instead of its name.
+      if (a[1] ~ /(^|\/)(node|bun)$/) {
+        for (i = 2; i <= n; i++) {
+          if (a[i] ~ /^-/) continue
+          if (a[i] ~ /\/@earendil-works\/pi-coding-agent\/dist\/bundle\/cli\.js$/) return "pi"
+          break
+        }
+      }
+      return ""
+    }
+'
+
 classify_process_snapshot() {
   local path="$1" physical="$2" nested="$3" previous="$4" cwd_records="$5" targeted_cwds="$6"
   local root_fds="$7" table
@@ -348,7 +384,7 @@ classify_process_snapshot() {
   table="$(process_table)" && [[ -n "$table" ]] || { echo unknown; return; }
 
   if ! printf '%s\n' "$previous" '@ps' "$table" '@cwd' "$cwd_records" "$targeted_cwds" '@root-fds' "$root_fds" | WT_PATH="$path" WT_REAL="$physical" \
-    WT_ENTRY="$entry_cwd" WT_CHAIN="$original_chain" WT_NESTED="$nested" awk -v self="$$" -v q="'" '
+    WT_ENTRY="$entry_cwd" WT_CHAIN="$original_chain" WT_NESTED="$nested" awk -v self="$$" -v q="'" "$awk_agent"'
     function inside(n, p,    i) {
       if (!(n == p || index(n, p "/") == 1)) return 0
       for (i in child) if (child[i] != "" && (n == child[i] || index(n, child[i] "/") == 1)) return 0
@@ -374,22 +410,6 @@ classify_process_snapshot() {
       }
       return 0
     }
-    function agent(cmd,    n, a, i, b) {
-      n = split(cmd, a, /[ \t]+/)
-      for (i = 1; i <= 2 && i <= n; i++) {
-        b = a[i]; sub(/.*\//, "", b)
-        if (b == "claude" || b == "codex" || b == "pi" || b == "kiro" || b == "kiro-cli" || b == "kiro-cli-chat") return b
-      }
-      # Pi installed as an npm package can show its script path instead of its name.
-      if (a[1] ~ /(^|\/)(node|bun)$/) {
-        for (i = 2; i <= n; i++) {
-          if (a[i] ~ /^-/) continue
-          if (a[i] ~ /\/@earendil-works\/pi-coding-agent\/dist\/bundle\/cli\.js$/) return "pi"
-          break
-        }
-      }
-      return ""
-    }
     # A plain shell that only names the worktree in its argv (e.g. a wrapper that
     # runs clean-repos for it) is not using the worktree when its cwd is observed elsewhere.
     function plain_shell(cmd,    a, b) {
@@ -402,6 +422,18 @@ classify_process_snapshot() {
       for (i = 1; i <= 3 && i <= n; i++) {
         b = a[i]; sub(/.*\//, "", b)
         if (b == "clean-repos.sh" || b == "worktree-sweep.sh") return 1
+      }
+      return 0
+    }
+    # A `sessions` run and its children only read the worktrees they name or enter.
+    # The shell must come first: `ps` drops quoting, so an agent prompt can read the same.
+    function session_reader(p,    hops, a, sh, b) {
+      for (; (p in command) && !(p in own) && hops++ <= count; p = parent[p]) {
+        if (agent(command[p]) != "") return 0
+        split(command[p], a, /[ \t]+/)
+        sh = a[1]; sub(/.*\//, "", sh)
+        b = a[2]; sub(/.*\//, "", b)
+        if (sh == "bash" && b == "clean-repos.sh" && a[3] == "sessions") return 1
       }
       return 0
     }
@@ -471,7 +503,7 @@ classify_process_snapshot() {
       # A tool shell under an agent keeps counting on its argv: that work belongs to the agent.
       for (p in own) if (agent(command[p]) != "") has_agent = 1
       for (pid in live) {
-        if (!live[pid]) continue
+        if (!live[pid] || session_reader(pid)) continue
         matches = argv_match[pid] || cwd_match[pid] || root_fd[pid]
         if (pid in own) {
           argv_only = !has_agent && !cwd_match[pid] && !root_fd[pid] && (pid in cwd_observed || checked_cwd[pid] == current[pid]) && plain_shell(command[pid])
@@ -1100,6 +1132,40 @@ read_worktrees() {
 
 original_chain="$(startup_chain)" || original_chain=""
 
+if [[ "$mode" == caller-agent ]]; then
+  table="$(TZ=UTC0 LC_ALL=C ps -ww -axo pid=,ppid=,lstart=,command= 2>/dev/null)" && [[ -n "$table" ]] \
+    || { echo "cannot read the process table" >&2; exit 1; }
+  printf '%s\n' "$table" | awk -v self="$$" "$awk_agent"'
+    $1 ~ /^[1-9][0-9]*$/ {
+      parent[$1] = $2
+      started[$1] = $3 " " $4 " " $5 " " $6 " " $7
+      line = $0
+      for (i = 1; i <= 7; i++) sub(/^[ \t]*[^ \t]+/, "", line)
+      sub(/^[ \t]+/, "", line)
+      command[$1] = line
+    }
+    END {
+      for (p = parent[self]; (p in command) && !seen[p]++; p = parent[p]) {
+        name = agent(command[p])
+        if (name != "") { print p "\t" started[p] "\t" name; exit 0 }
+      }
+      exit 1
+    }' || exit 1
+  exit 0
+fi
+
+report_session() {
+  local path="$1" state found=idle kind
+  state="$(classify_worktree_processes "$path")"
+  for kind in unknown agent process-churn caller busy leftover; do
+    if awk -F '\t' -v k="$kind" '$1 == k { found = 1 } END { exit !found }' <<< "$state"; then
+      found="$kind"
+      break
+    fi
+  done
+  printf 'session\t%s\t%s\t%s\n' "$(canonical_path "$path")" "$found" "$(show_agents "$state")"
+}
+
 scanned=0; with_candidates=0; clean=0; errors=0; unmerged_total=0; kept_unmerged=0
 deleted_local=0; deleted_remote=0; removed_worktrees=0; skipped=0; deleted_handoffs=0
 
@@ -1127,7 +1193,19 @@ for repo in "$git_root"/*/; do
     for p in ${detached_paths[@]+"${detached_paths[@]}"}; do
       contains "$(canonical_path "$p")" "${only_paths[@]}" && has_target=true
     done
+    # `sessions` also reports the primary checkout, detached or not.
+    [[ "$mode" != sessions ]] || ! contains "$(canonical_path "$main_worktree")" "${only_paths[@]}" || has_target=true
     $has_target || continue
+  fi
+
+  if [[ "$mode" == sessions ]]; then
+    reported_main=""
+    for p in "$main_worktree" ${worktree_paths[@]+"${worktree_paths[@]}"} ${detached_paths[@]+"${detached_paths[@]}"}; do
+      [[ "$p" != "$main_worktree" || -z "${reported_main:-}" ]] || continue
+      [[ "$p" != "$main_worktree" ]] || reported_main=1
+      ! contains "$(canonical_path "$p")" "${only_paths[@]}" || report_session "$p"
+    done
+    continue
   fi
 
   scanned=$((scanned + 1))
@@ -1857,6 +1935,8 @@ for repo in "$git_root"/*/; do
     fi
   fi
 done
+
+[[ "$mode" != sessions ]] || exit 0
 
 # Stores whose recorded repository no longer exists (its parent directory still
 # does). A store without a marker is never removed; a moved or renamed clone gets

@@ -184,6 +184,86 @@ class CleanReposTests(unittest.TestCase):
     def branch_exists(self, branch):
         return bool(git(self.repo, 'branch', '--list', branch).strip())
 
+    def run_raw(self, *argv):
+        env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}'}
+        return subprocess.run([shutil.which('bash'), str(SCRIPT), *argv], env=env, text=True, capture_output=True)
+
+    def sessions(self, *paths):
+        args = [a for path in paths for a in ('--only-path', str(path))]
+        output = self.run_script('sessions', *args)
+        rows = [line.split('\t') for line in output.splitlines()]
+        return {row[1]: (row[2], row[3]) for row in rows if row[0] == 'session'}
+
+    def test_unknown_mode_stops_before_removing_anything(self):
+        path = self.add_worktree('feature/a', merged=True)
+        result = self.run_raw('scna', str(self.root))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertTrue(path.exists())
+        self.assertTrue(self.branch_exists('feature/a'))
+
+    def test_sessions_needs_a_path(self):
+        self.assertEqual(self.run_raw('sessions', str(self.root)).returncode, 2)
+
+    def test_sessions_reports_requested_worktrees_only(self):
+        used = self.add_worktree('feature/used', merged=False)
+        left = self.add_worktree('feature/left', merged=False)
+        idle = self.add_worktree('feature/idle', merged=False)
+        other = self.add_worktree('feature/other', merged=False)
+        self.start_agent('pi', used)
+        self.start_process(left)
+        result = self.sessions(used, left, idle)
+        self.assertEqual(result[str(used)][0], 'agent')
+        self.assertIn('pi', result[str(used)][1])
+        self.assertEqual(result[str(left)][0], 'leftover')
+        self.assertEqual(result[str(idle)], ('idle', ''))
+        self.assertNotIn(str(other), result)
+
+    def test_sessions_reports_the_primary_checkout(self):
+        self.assertEqual(self.sessions(self.repo)[str(self.repo)], ('idle', ''))
+        git(self.repo, 'checkout', '-q', '--detach')
+        self.assertEqual(self.sessions(self.repo)[str(self.repo)], ('idle', ''))
+
+    def test_an_agent_prompt_is_not_a_sessions_run(self):
+        path = self.add_worktree('feature/a', merged=True)
+        proc = self.start_agent('claude', path, 'clean-repos.sh', 'sessions', 'reports', 'idle')
+        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertIn(f'keep-worktree={path} branch=feature/a reason=agent-session', output)
+        self.assertIsNone(proc.poll())
+        self.assertTrue(path.exists())
+
+    def test_sessions_ignores_a_concurrent_sessions_run(self):
+        path = self.add_worktree('feature/a', merged=False)
+        other = self.bin / 'clean-repos.sh'
+        other.write_text('#!/usr/bin/env bash\nsleep 300; true\n')
+        other.chmod(0o755)
+        # The path must not show in the agent's own argv, only in the run below it.
+        launcher = self.bin / 'launch.sh'
+        launcher.write_text(f'bash "{other}" sessions "{self.root}" --only-path "{path}"; true\n')
+        self.start_agent('pi', self.root, '--run', 'bash', str(launcher))
+        self.wait_until(lambda: str(other) in subprocess.check_output(['ps', '-ww', '-axo', 'command='], text=True),
+                        'concurrent sessions run')
+        self.assertEqual(self.sessions(path)[str(path)], ('idle', ''))
+
+    def test_sessions_neither_fetches_nor_removes(self):
+        path = self.add_worktree('feature/a', merged=True)
+        proc = self.start_process(path)
+        git(self.repo, 'remote', 'set-url', 'origin', str(self.root / 'missing.git'))
+        output = self.run_script('sessions', '--only-path', str(path))
+        self.assertIn(f'session\t{path}\tleftover', output)
+        self.assertNotIn('summary', output)
+        self.assertIsNone(proc.poll())
+        self.assertTrue(path.exists())
+        self.assertTrue(self.branch_exists('feature/a'))
+
+    def test_caller_agent_names_the_nearest_agent(self):
+        out = self.bin / 'caller.txt'
+        proc = self.start_agent('pi', self.root, '--run', 'bash', '-c',
+                                f'bash "{SCRIPT}" caller-agent "{self.root}" > "{out}"; sleep 300')
+        self.wait_until(lambda: out.exists() and out.read_text().endswith('\n'), 'caller-agent output')
+        pid, started, name = out.read_text().rstrip('\n').split('\t')
+        self.assertEqual((pid, name), (str(proc.pid), 'pi'))
+        self.assertEqual(len(started.split()), 5)
+
     def test_recent_empty_worktree_is_kept(self):
         path = self.add_empty_worktree('feature/fresh', days_old=0)
         git(self.repo, 'push', '-q', 'origin', 'feature/fresh')
