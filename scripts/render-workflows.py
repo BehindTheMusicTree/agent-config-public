@@ -6,13 +6,14 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 
-def sha256(path):
+def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def retired_commands(root, previous):
+def retired_commands(root: Path, previous: dict[str, Any]) -> list[Path]:
     # Former Claude command files are removed only when they are exactly the files
     # this manifest recorded; anything else under commands/ is left for a human.
     commands = root / 'commands'
@@ -33,7 +34,7 @@ def retired_commands(root, previous):
     return removals
 
 
-def render(root, apply):
+def render(root: Path, apply: bool) -> list[str]:
     sources = root / 'workflows'
     if not sources.is_dir():
         raise ValueError('Missing workflows directory')
@@ -83,7 +84,7 @@ def render(root, apply):
             if str(path) in errors and path.exists():
                 if previous.get(str(path.relative_to(root))) != sha256(path):
                     raise ValueError(f'Unmanaged or modified output: {path}')
-        changes = dict(outputs)
+        changes: dict[Path, str | None] = dict(outputs)
         changes.update({path: None for path in removals})
         changes[manifest] = manifest_content
         originals = {path: path.read_bytes() if path.exists() else None for path in changes if str(path) in errors}
@@ -91,20 +92,22 @@ def render(root, apply):
         try:
             for path in originals:
                 written.append(path)
-                if changes[path] is None:
+                planned = changes[path]
+                if planned is None:
                     path.unlink(missing_ok=True)
                     continue
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(changes[path])
+                path.write_text(planned)
         except OSError as exc:
             failures = []
             for path in reversed(written):
                 try:
-                    if originals[path] is None:
+                    original = originals[path]
+                    if original is None:
                         path.unlink(missing_ok=True)
-                    elif not path.is_file() or path.read_bytes() != originals[path]:
+                    elif not path.is_file() or path.read_bytes() != original:
                         path.parent.mkdir(parents=True, exist_ok=True)
-                        path.write_bytes(originals[path])
+                        path.write_bytes(original)
                 except OSError as rollback_error:
                     failures.append(f'{path}: {rollback_error}')
             if failures:
@@ -113,7 +116,7 @@ def render(root, apply):
     return errors
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument('--apply', action='store_true')

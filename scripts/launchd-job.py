@@ -6,9 +6,10 @@ import re
 import subprocess
 import sys
 import tempfile
+from typing import Any
 
 
-def environment(path):
+def environment(path: str) -> dict[str, str]:
     variables = {'PATH': path}
     for key in ('HOME', 'GH_CONFIG_DIR'):
         if os.environ.get(key):
@@ -16,7 +17,7 @@ def environment(path):
     return variables
 
 
-def loaded_path(label):
+def loaded_path(label: str) -> Path | None:
     # launchd identifies a job by its label only, so the file it was loaded from is the sole proof of ownership.
     result = subprocess.run(['launchctl', 'print', f'gui/{os.getuid()}/{label}'], capture_output=True, text=True, check=False)
     if result.returncode:
@@ -28,17 +29,17 @@ def loaded_path(label):
     raise RuntimeError(f'Cannot read the loaded path of {label}')
 
 
-def refuse_foreign_job(label, target):
+def refuse_foreign_job(label: str, target: Path) -> bool:
     loaded = loaded_path(label)
     if loaded is not None and os.path.realpath(loaded) != os.path.realpath(target):
         raise ValueError(f'Refusing to touch {label}: loaded from {loaded}, not {target}')
     return loaded is not None
 
 
-def install(config, agents, marker):
+def install(config: dict[str, Any], agents: Path, marker: Path) -> Path:
     if sys.platform != 'darwin':
         raise ValueError('Automatic scheduling is supported on macOS only')
-    label = config['Label']
+    label: str = config['Label']
     target = agents / (label + '.plist')
     data = plistlib.dumps(config)
     if target.is_symlink() or marker.is_symlink():
@@ -83,7 +84,7 @@ def install(config, agents, marker):
     return target
 
 
-def uninstall(label, agents, marker):
+def uninstall(label: str, agents: Path, marker: Path) -> None:
     target = agents / (label + '.plist')
     if target.is_symlink() or marker.is_symlink():
         raise ValueError('Refusing symlinked scheduler files')

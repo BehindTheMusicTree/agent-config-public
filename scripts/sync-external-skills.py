@@ -15,7 +15,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import TypedDict
+from typing import Any, TypedDict
+from collections.abc import Callable
 
 sys.dont_write_bytecode = True
 MANIFEST = '.agent-config-external.json'
@@ -60,11 +61,11 @@ PROVIDERS: dict[str, Provider] = {
 HOME_VARIABLES = ('PI_CODING_AGENT_DIR', 'XDG_CONFIG_HOME')
 
 
-def digest(text):
+def digest(text: str) -> str:
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
-def snapshot(path):
+def snapshot(path: Path) -> dict[str, Any] | None:
     if path.is_symlink():
         raise ValueError(f'Refusing symlinked external skill file: {path}')
     if not path.exists():
@@ -74,7 +75,7 @@ def snapshot(path):
     return {'text': path.read_text(encoding='utf-8'), 'mode': path.stat().st_mode & 0o777}
 
 
-def cli_environment(extra=None):
+def cli_environment(extra: dict[str, str] | None = None) -> dict[str, str]:
     """Environment for the CLI: agent-home variables are removed and its own skill refresh is disabled."""
     environment = {key: value for key, value in os.environ.items() if key not in HOME_VARIABLES}
     environment['GRAPHIFY_NO_AUTO_REFRESH'] = '1'
@@ -82,7 +83,7 @@ def cli_environment(extra=None):
     return environment
 
 
-def cli_version(executable):
+def cli_version(executable: str) -> str | None:
     """Return the version the CLI reports (its last word, e.g. 0.9.129), or None when it reports none."""
     try:
         result = subprocess.run([executable, '--version'], env=cli_environment(), capture_output=True, text=True,
@@ -93,7 +94,7 @@ def cli_version(executable):
     return words[-1] if result.returncode == 0 and words else None
 
 
-def cli_problem(provider):
+def cli_problem(provider: str) -> str | None:
     """Return why the provider's CLI cannot produce the pinned skill, or None when it can."""
     spec = PROVIDERS[provider]
     executable = shutil.which(spec['command'])
@@ -105,7 +106,7 @@ def cli_problem(provider):
     return None
 
 
-def cli_gaps(homes):
+def cli_gaps(homes: dict[str, Path]) -> list[str]:
     """Describe each provider whose CLI is missing or not pinned, for the agents that have a home."""
     gaps = []
     for provider, spec in PROVIDERS.items():
@@ -116,7 +117,7 @@ def cli_gaps(homes):
     return gaps
 
 
-def install_cli(provider='graphify'):
+def install_cli(provider: str = 'graphify') -> None:
     """Install the pinned CLI with uv. Only an interactive synchronization may call this, never a scheduled one."""
     spec = PROVIDERS[provider]
     requirement = f'{spec["package"]}=={spec["version"]}'
@@ -136,7 +137,7 @@ def install_cli(provider='graphify'):
         raise ValueError(f'Installed {requirement} still fails: {problem}')
 
 
-def generate(provider, agent, warn):
+def generate(provider: str, agent: str, warn: Callable[[str], object]) -> dict[str, str] | None:
     """Return {relative path: text} for one provider and agent, or None when the CLI cannot produce the pinned skill."""
     spec = PROVIDERS[provider]
     problem = cli_problem(provider)
@@ -172,7 +173,7 @@ def generate(provider, agent, warn):
         return files
 
 
-def load_manifest(skills_dir):
+def load_manifest(skills_dir: Path) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     path = skills_dir / MANIFEST
     current = snapshot(path)
     if current is None:
@@ -194,7 +195,7 @@ def load_manifest(skills_dir):
     return current, data
 
 
-def kiro_steering(home, recorded):
+def kiro_steering(home: Path, recorded: str | None) -> tuple[tuple[Path, dict[str, Any] | None, dict[str, Any]] | None, str]:
     """Return (change, digest) for the managed Kiro steering file, given the digest recorded in the manifest."""
     steering_dir = home / 'steering'
     if steering_dir.is_symlink():
@@ -209,7 +210,7 @@ def kiro_steering(home, recorded):
     return change, digest(KIRO_STEERING_TEXT)
 
 
-def prepare_home(provider, agent, home, warn):
+def prepare_home(provider: str, agent: str, home: Path, warn: Callable[[str], object]) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
     """Return (path, before, after) snapshots for one agent home, or [] when nothing changes."""
     if not home:
         return []
@@ -226,7 +227,7 @@ def prepare_home(provider, agent, home, warn):
         steering_change, steering_digest = kiro_steering(home, entry.get('kiro_steering_sha256'))
     if manifest_path.name in files:
         raise ValueError(f'skill={provider}: reserved manifest name in generated files')
-    changes: list[tuple[Path, dict | None, dict | None]] = []
+    changes: list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]] = []
     new_files = {}
     base = skills_dir / provider
     if base.is_symlink():
@@ -249,7 +250,7 @@ def prepare_home(provider, agent, home, warn):
     if steering_change:
         changes.append(steering_change)
     if new_files:
-        new_entry = {'files': new_files}
+        new_entry: dict[str, Any] = {'files': new_files}
         if steering_digest:
             new_entry['kiro_steering_sha256'] = steering_digest
         manifest['skills'][provider] = new_entry
@@ -263,7 +264,7 @@ def prepare_home(provider, agent, home, warn):
     return changes
 
 
-def prepare(homes, warn=None):
+def prepare(homes: dict[str, Path], warn: Callable[[str], object] | None = None) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
     """Return (path, before, after) snapshots for every declared provider and agent home.
 
     homes maps an agent name (kiro, pi) to its home directory, or None when that agent is not synchronized.

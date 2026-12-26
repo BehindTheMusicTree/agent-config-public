@@ -18,18 +18,18 @@ ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 TIMESTAMP = re.compile(r'\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\s*')
 
 
-def gh_json(*args):
+def gh_json(*args: str) -> Any:
     result = subprocess.run(['gh', *args], capture_output=True, text=True, timeout=120)
     if result.returncode:
         raise ValueError(f'gh exited {result.returncode}: {result.stderr[-1500:]}')
     return json.loads(result.stdout)
 
 
-def clip(line):
+def clip(line: str) -> dict[str, Any]:
     return {'text': line.rstrip('\n')[:500], 'truncated': len(line.rstrip('\n')) > 500}
 
 
-def index_log(path, max_groups):
+def index_log(path: Path, max_groups: int) -> dict[str, Any]:
     groups: dict[str, dict[str, Any]] = {}
     tail: deque[dict[str, Any]] = deque(maxlen=20)
     with path.open(errors='replace') as stream:
@@ -60,7 +60,7 @@ def index_log(path, max_groups):
     }
 
 
-def code_scanning_check(repo, check_run_id, head_sha, directory):
+def code_scanning_check(repo: str, check_run_id: str, head_sha: str, directory: Path) -> dict[str, Any] | None:
     """Return alert evidence for a GitHub code-scanning check run, or None for any other app."""
     run = gh_json('api', f'repos/{repo}/check-runs/{check_run_id}')
     if (run.get('app') or {}).get('slug') != 'github-advanced-security':
@@ -87,7 +87,7 @@ def code_scanning_check(repo, check_run_id, head_sha, directory):
             'annotations': str(path) if path else None}
 
 
-def collect(pr, repo, output_root, max_groups):
+def collect(pr: str, repo: str, output_root: Path, max_groups: int) -> dict[str, Any]:
     metadata = gh_json('pr', 'view', pr, '--repo', repo, '--json', 'number,url,headRefOid,statusCheckRollup')
     directory = Path(tempfile.mkdtemp(prefix=f'pr-{metadata["number"]}-', dir=output_root))
     result = {'repository': repo, 'pr': metadata['url'], 'head_sha': metadata['headRefOid'],
@@ -169,7 +169,7 @@ def collect(pr, repo, output_root, max_groups):
     return result
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('pr', help='PR number')
     parser.add_argument('--repo', required=True, help='GitHub owner/repository')

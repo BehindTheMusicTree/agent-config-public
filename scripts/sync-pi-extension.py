@@ -34,6 +34,9 @@ from pathlib import Path
 import sys
 import tempfile
 import uuid
+from collections.abc import Iterable
+from types import ModuleType
+from typing import Any
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
@@ -1653,7 +1656,7 @@ export default function (pi: ExtensionAPI) {
 '''
 
 
-def _load(name, filename):
+def _load(name: str, filename: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location(name, ROOT / 'scripts' / filename)
     if spec is None or spec.loader is None:
         raise ImportError(f'Cannot load {filename}')
@@ -1662,14 +1665,17 @@ def _load(name, filename):
     return module
 
 
-def _routes_json(routes):
+def _routes_json(routes: dict[str, Any] | None) -> dict[str, Any] | None:
     if routes is None:
         return None
-    cell = lambda c: {'provider': c['provider'], 'id': c['id'], 'effort': c['effort']}
+
+    def cell(c: dict[str, Any]) -> dict[str, Any]:
+        return {'provider': c['provider'], 'id': c['id'], 'effort': c['effort']}
+
     return {phase: [cell(preferred), cell(fallback)] for phase, (preferred, fallback) in routes.items()}
 
 
-def _boost_json(boost):
+def _boost_json(boost: dict[str, Any] | None) -> dict[str, Any] | None:
     if boost is None:
         return None
     return {**boost, 'routes': _routes_json(boost['routes'])}
@@ -1765,11 +1771,11 @@ export default function (pi: ExtensionAPI) {
 """
 
 
-def render_reload(pi_home):
+def render_reload(pi_home: Path) -> str:
     return RELOAD_TEMPLATE % {'marker': RELOAD_MARKER, 'token': json.dumps(str((pi_home / RELOAD_TOKEN).resolve()))}
 
 
-def publish_reload(pi_home):
+def publish_reload(pi_home: Path) -> None:
     """Replace the reload token atomically so open sessions see a change; an unmanaged token path is refused."""
     path = pi_home / RELOAD_TOKEN
     if path.is_symlink() or (path.exists() and not path.is_file()):
@@ -1783,7 +1789,7 @@ def publish_reload(pi_home):
         Path(name).unlink(missing_ok=True)
 
 
-def render_handoff(root, table_roots=None, local=None):
+def render_handoff(root: Path, table_roots: Iterable[Path] | None = None, local: dict[str, Any] | None = None) -> str:
     """Render the handoff extension from root's offer settings and the Handoff models table of table_roots."""
     threshold, auto_threshold, timeout = _load('context_size', 'context-size.py').load_pi_settings(root)
     handoff_models = _load('handoff_models', 'handoff_models.py')
@@ -1805,16 +1811,16 @@ def render_handoff(root, table_roots=None, local=None):
     }
 
 
-def render_worktree_guard():
+def render_worktree_guard() -> str:
     return WORKTREE_GUARD_TEMPLATE % {'marker': WORKTREE_GUARD_MARKER}
 
 
-def _change(pi_home, name, marker, text):
+def _change(pi_home: Path, name: str, marker: str, text: str) -> tuple[Path, dict[str, Any] | None, dict[str, Any]] | None:
     """Return the (path, before, after) change for one managed file, or None when it is already up to date."""
     path = pi_home / 'extensions' / name
     if path.is_symlink() or not path.resolve().is_relative_to(pi_home.resolve()):
         raise ValueError(f'Refusing to edit symlinked or external Pi extension: {path}')
-    before = None
+    before: dict[str, Any] | None = None
     if path.exists():
         before = {'text': path.read_text(encoding='utf-8'), 'mode': path.stat().st_mode & 0o777}
         if before['text'].split('\n', 1)[0] != marker:
@@ -1824,12 +1830,12 @@ def _change(pi_home, name, marker, text):
     return (path, before, {'text': text, 'mode': before['mode'] if before else 0o644})
 
 
-def render(root):
+def render(root: Path) -> str:
     notice = (root / NOTICE).read_text(encoding='utf-8').strip()
     return TEMPLATE % {'marker': MARKER, 'script': json.dumps(str((root / SCRIPT).resolve())), 'notice': json.dumps(notice)}
 
 
-def prepare(pi_home, root=ROOT, table_roots=None, local=None):
+def prepare(pi_home: Path, root: Path = ROOT, table_roots: Iterable[Path] | None = None, local: dict[str, Any] | None = None) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
     """Return (path, before, after) snapshots compatible with install-instructions.apply().
 
     root ships the hooks and the offer settings; table_roots (default: root) are the sources searched for the
@@ -1848,7 +1854,7 @@ def prepare(pi_home, root=ROOT, table_roots=None, local=None):
     return [change for change in changes if change]
 
 
-def profile_sources(state):
+def profile_sources(state: Path) -> list[Path]:
     """Return the sources recorded in the active profile state, which together ship the Handoff models table."""
     hint = 'pass --source for each source of the installed instructions'
     if not state.is_file():
@@ -1866,7 +1872,7 @@ def profile_sources(state):
     return [root.resolve() for root in roots]
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pi-home', type=Path, default=Path(os.environ.get('PI_CODING_AGENT_DIR', Path.home() / '.pi/agent')))
     parser.add_argument('--source', type=Path, action='append',

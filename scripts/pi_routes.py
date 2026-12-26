@@ -12,6 +12,9 @@ the extension ends it on its own.
 import json
 import re
 from datetime import datetime
+from collections.abc import Iterable
+from typing import Any
+from pathlib import Path
 
 ROUTES_PATH = 'settings/pi-routes.json'
 BOOST_MODES = ('max', 'medium')
@@ -24,7 +27,7 @@ PROVIDER_EFFORTS = {
 CELL = re.compile(r'(?P<provider>[a-z-]+)/(?P<id>[A-Za-z0-9][A-Za-z0-9._-]*):(?P<effort>[a-z]+)')
 
 
-def parse_cell(text, path, label):
+def parse_cell(text: str, path: Path | str, label: str) -> dict[str, Any]:
     match = CELL.fullmatch(text) if isinstance(text, str) else None
     if match is None:
         raise ValueError(f'{path}: {label} must be "<provider>/<model-id>:<effort>", got {text!r}')
@@ -36,7 +39,7 @@ def parse_cell(text, path, label):
     return {'provider': provider, 'id': match['id'], 'effort': effort}
 
 
-def parse_routes(path, routes, label):
+def parse_routes(path: Path | str, routes: Any, label: str) -> dict[str, Any]:
     if not isinstance(routes, dict) or not routes:
         raise ValueError(f'{path}: "{label}" must map phases to [preferred, fallback]')
     prefix = '' if label == 'routes' else f'{label}.'
@@ -55,10 +58,10 @@ def parse_routes(path, routes, label):
     return parsed
 
 
-def parse_profiles(path, profiles, routes):
+def parse_profiles(path: Path, profiles: Any, routes: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(profiles, dict) or not profiles:
         raise ValueError(f'{path}: "boostRoutes" must map providers to routes')
-    parsed: dict[str, dict] = {}
+    parsed: dict[str, dict[str, Any]] = {}
     for provider, modes in profiles.items():
         if provider not in PROVIDER_EFFORTS:
             raise ValueError(f'{path}: "boostRoutes" has unknown provider {provider!r}; expected one of {", ".join(PROVIDER_EFFORTS)}')
@@ -78,7 +81,7 @@ def parse_profiles(path, profiles, routes):
     return parsed
 
 
-def parse_active_boost(path, active, profiles):
+def parse_active_boost(path: Path | str, active: Any, profiles: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(active, dict) or set(active) != {'provider', 'mode', 'until'}:
         raise ValueError(f'{path}: "activeBoost" must have exactly "provider", "mode" and "until"')
     provider, mode, until = active['provider'], active['mode'], active['until']
@@ -94,7 +97,7 @@ def parse_active_boost(path, active, profiles):
             'routes': profiles[provider][mode]}
 
 
-def parse(path, data):
+def parse(path: Path, data: Any) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return (routes, active boost or None)."""
     if not isinstance(data, dict) or 'routes' not in data or set(data) - {'routes', 'boostRoutes', 'activeBoost'}:
         raise ValueError(f'{path}: expected a "routes" object, optionally with "boostRoutes" and "activeBoost"')
@@ -104,7 +107,7 @@ def parse(path, data):
     return routes, boost
 
 
-def parse_local(path, data, local):
+def parse_local(path: Path, data: Any, local: Any) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return (routes, active boost or None) of a valid released file with the machine's local settings applied.
 
     A local route wins over the active boost for its phase.
@@ -130,7 +133,7 @@ def parse_local(path, data, local):
     return routes, boost
 
 
-def _read(roots, local=None):
+def _read(roots: Iterable[Path], local: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
     found = [root / ROUTES_PATH for root in roots if (root / ROUTES_PATH).is_file()]
     if len(found) > 1:
         raise ValueError(f'Exactly one source may provide {ROUTES_PATH}, found {len(found)}')
@@ -146,7 +149,7 @@ def _read(roots, local=None):
     return parse_local(path, data, local)
 
 
-def load_profiles(roots):
+def load_profiles(roots: Iterable[Path]) -> dict[str, list[str]]:
     """Return {provider: [mode]} of the boost profiles of the single source shipping the file."""
     found = [root / ROUTES_PATH for root in roots if (root / ROUTES_PATH).is_file()]
     if _read(roots) is None:
@@ -155,13 +158,13 @@ def load_profiles(roots):
     return {provider: sorted(modes) for provider, modes in data.get('boostRoutes', {}).items()}
 
 
-def load(roots, local=None):
+def load(roots: Iterable[Path], local: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Return {phase: (preferred, fallback)} from the single source shipping the file, or None when none does."""
     parsed = _read(roots, local)
     return parsed[0] if parsed else None
 
 
-def load_boost(roots, local=None):
+def load_boost(roots: Iterable[Path], local: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Return {provider, mode, until (epoch ms), routes} for the active boost, expired or not, or None."""
     parsed = _read(roots, local)
     return parsed[1] if parsed else None

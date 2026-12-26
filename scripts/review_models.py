@@ -8,6 +8,9 @@ reviewers keep each client's documented default.
 """
 import json
 import re
+from collections.abc import Iterable
+from typing import Any, cast
+from pathlib import Path
 
 MATRIX_PATH = 'settings/review-models.json'
 DEPTHS = ('standard', 'deep')
@@ -20,7 +23,7 @@ MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 CLAUDE_FAMILY = re.compile(r'claude-(haiku|sonnet|opus)-([0-9][A-Za-z0-9._-]*)')
 
 
-def parse_cell(cell, path, provider, depth, cap):
+def parse_cell(cell: str, path: Path | str, provider: str, depth: str, cap: str) -> tuple[str, str]:
     model, _, effort = cell.partition('/') if isinstance(cell, str) else ('', '', '')
     allowed = PROVIDER_EFFORTS[provider]
     if not MODEL.fullmatch(model) or effort not in allowed:
@@ -32,7 +35,7 @@ def parse_cell(cell, path, provider, depth, cap):
     return model, effort
 
 
-def apply_local(matrix, overrides):
+def apply_local(matrix: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
     """Replace released cells with the machine's local ones; a local cell never adds a row or a depth."""
     try:
         if matrix is None:
@@ -51,17 +54,17 @@ def apply_local(matrix, overrides):
     return {**matrix, 'local': sorted(names)}
 
 
-def load(roots, local=None):
+def load(roots: Iterable[Path], local: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Return the validated matrix of the single source providing it, or None when none does.
 
     Cells of local's "reviewModels" replace the released ones and are named in the result's "local" list.
     """
     matrix = load_released(roots)
     overrides = (local or {}).get('reviewModels')
-    return apply_local(matrix, overrides) if overrides else matrix
+    return apply_local(cast(dict[str, Any], matrix), overrides) if overrides else matrix
 
 
-def load_released(roots):
+def load_released(roots: Iterable[Path]) -> dict[str, Any] | None:
     roots = list(roots)
     providers = [root for root in roots if (root / MATRIX_PATH).exists() or (root / MATRIX_PATH).is_symlink()]
     if len(providers) > 1:
@@ -95,7 +98,7 @@ def load_released(roots):
     return {'maxEffort': cap, 'models': matrix}
 
 
-def kiro_model(model):
+def kiro_model(model: str) -> str:
     """Kiro catalog ID of a Claude model: the version separator is a dot (claude-sonnet-5-6 -> claude-sonnet-5.6)."""
     match = CLAUDE_FAMILY.fullmatch(model)
     if match is None:
@@ -103,7 +106,7 @@ def kiro_model(model):
     return f'claude-{match.group(1)}-' + re.sub(r'(?<=\d)-(?=\d)', '.', match.group(2))
 
 
-def render(matrix):
+def render(matrix: dict[str, Any] | None) -> str | None:
     """Return the instruction section describing the matrix, or None without one."""
     if matrix is None:
         return None

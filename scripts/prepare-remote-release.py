@@ -13,6 +13,9 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable, Iterator
+from types import ModuleType
+from typing import Any, cast
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,7 +26,7 @@ release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
 
-def load_snapshot_sync(snapshot, name):
+def load_snapshot_sync(snapshot: Path, name: str) -> ModuleType:
     """Load the installer from the verified snapshot being installed, not from the checkout
     that launched this script: packaging and verification must match the release's own
     contents, or a release that adds plugin content is silently installed incomplete."""
@@ -42,7 +45,7 @@ TAG = re.compile(r'v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)')
 REPOSITORY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*')
 
 
-def published_tag(repo, version=None):
+def published_tag(repo: str, version: str | None = None) -> str:
     if not REPOSITORY.fullmatch(repo):
         raise ValueError(f'Invalid GitHub repository: {repo}')
     if version is not None and not TAG.fullmatch(version):
@@ -63,7 +66,7 @@ def published_tag(repo, version=None):
     return tag
 
 
-def fetch_tag(remote, tag, directory):
+def fetch_tag(remote: str, tag: str, directory: Path) -> None:
     if not TAG.fullmatch(tag):
         raise ValueError(f'Invalid stable release tag: {tag}')
     subprocess.run(['git', 'init', '--bare', '-q', str(directory)], check=True, capture_output=True)
@@ -72,15 +75,15 @@ def fetch_tag(remote, tag, directory):
                    check=True, capture_output=True)
 
 
-def prepare_remote(repo, version, releases):
+def prepare_remote(repo: str, version: str, releases: Path) -> Path:
     tag = published_tag(repo, version)
     with tempfile.TemporaryDirectory(prefix='agent-config-remote-') as temp:
         checkout = Path(temp) / 'repository.git'
         fetch_tag(f'https://github.com/{repo}.git', tag, checkout)
-        return release.prepare(checkout, tag, releases)
+        return cast(Path, release.prepare(checkout, tag, releases))
 
 
-def verify_repository(repo, expected_id):
+def verify_repository(repo: str, expected_id: int) -> None:
     if not isinstance(expected_id, str) or not re.fullmatch(r'R_[A-Za-z0-9_-]+', expected_id):
         raise ValueError(f'Invalid immutable repository id: {repo}')
     result = subprocess.run(['gh', 'repo', 'view', repo, '--json', 'id,nameWithOwner'],
@@ -90,7 +93,7 @@ def verify_repository(repo, expected_id):
         raise ValueError(f'Repository identity changed; update the profile explicitly: {repo}')
 
 
-def prepare_profile(profile, releases):
+def prepare_profile(profile: str, releases: Path) -> dict[str, Path]:
     if not isinstance(profile, dict) or set(profile) != {'version', 'public', 'private'} or profile['version'] != 1:
         raise ValueError('Invalid release profile')
     public = profile['public']
@@ -118,7 +121,7 @@ def prepare_profile(profile, releases):
 
 
 @contextlib.contextmanager
-def synchronization_lock(releases):
+def synchronization_lock(releases: Path) -> Iterator[None]:
     root = releases.parent
     root.mkdir(parents=True, exist_ok=True)
     with (root / '.sync.lock').open('a') as lock:
@@ -129,7 +132,7 @@ def synchronization_lock(releases):
         yield
 
 
-def require_installer(sync):
+def require_installer(sync: ModuleType) -> None:
     """Refuse a release snapshot that predates the Pi and Kiro installer; its code must not run against these homes."""
     if 'homes' not in inspect.signature(sync.synchronize_sources).parameters:
         raise ValueError('The active release predates the Pi and Kiro-only installer; migrate it manually before synchronizing')
@@ -139,7 +142,7 @@ ALERT_STATE = 'auto-sync-alert.json'
 ALERT_TITLE = 'agent-config'
 
 
-def notify(message):
+def notify(message: str) -> bool:
     """Show a macOS notification; the text is an argv item, never interpolated into the script."""
     text = ' '.join(message.split())[:200]
     try:
@@ -155,7 +158,7 @@ def notify(message):
     return True
 
 
-def update_alert(releases, message):
+def update_alert(releases: Path, message: str | None) -> None:
     """Alert once per distinct problem, and once more when a run succeeds after an alerted one.
 
     message is None for a healthy run. The state lives next to active-sources.json, outside every repository.
@@ -185,23 +188,23 @@ def update_alert(releases, message):
         Path(filename).unlink(missing_ok=True)
 
 
-def record_outcome(releases, message):
+def record_outcome(releases: Path, message: str | None) -> None:
     try:
         update_alert(releases, message)
     except (OSError, ValueError) as error:
         sys.stderr.write(f'alert state not updated: {error}\n')
 
 
-def runtime_roots(base):
+def runtime_roots(base: Path) -> dict[str, Path]:
     """Source paths that stay valid across releases; lexical on purpose, so they are never resolved."""
     return {name: base / 'runtime' / name for name in ('public', 'private')}
 
 
-def runtime_pair(base, sources):
+def runtime_pair(base: Path, sources: dict[str, Path]) -> Path:
     return base / 'runtime-pairs' / f'{sources["public"].name}-{sources["private"].name}'
 
 
-def require_managed_runtime(base):
+def require_managed_runtime(base: Path) -> None:
     pairs = base / 'runtime-pairs'
     if pairs.is_symlink() or (pairs.exists() and not pairs.is_dir()):
         raise ValueError(f'Refusing unmanaged runtime pairs: {pairs}')
@@ -211,14 +214,14 @@ def require_managed_runtime(base):
         raise ValueError(f'Refusing unmanaged runtime link: {runtime}')
 
 
-def pair_matches(pair, sources):
+def pair_matches(pair: Path, sources: dict[str, Path]) -> bool:
     return (pair.is_dir() and not pair.is_symlink()
             and sorted(path.name for path in pair.iterdir()) == sorted(sources)
             and all((pair / name).is_symlink() and os.readlink(pair / name) == str(source)
                     for name, source in sources.items()))
 
 
-def publish_runtime(base, sources):
+def publish_runtime(base: Path, sources: dict[str, Path]) -> None:
     """Point base/runtime at both sources in one atomic replace, so the two owners switch together."""
     require_managed_runtime(base)
     pair = runtime_pair(base, sources)
@@ -239,7 +242,7 @@ def publish_runtime(base, sources):
         os.replace(link, base / 'runtime')
 
 
-def check_runtime(base, sources):
+def check_runtime(base: Path, sources: dict[str, Path]) -> None:
     require_managed_runtime(base)
     pair = runtime_pair(base, sources)
     runtime = base / 'runtime'
@@ -247,16 +250,16 @@ def check_runtime(base, sources):
         raise ValueError('Runtime links do not match the active sources')
 
 
-def settings_path(releases):
+def settings_path(releases: Path) -> Path:
     return releases.parent / 'local-settings.json'
 
 
-def require_local_support(sync):
+def require_local_support(sync: ModuleType) -> None:
     if 'local' not in inspect.signature(sync.synchronize_sources).parameters:
         raise ValueError('The release to install predates local settings; reset them with scripts/local-settings.py reset')
 
 
-def local_arguments(sync, releases):
+def local_arguments(sync: ModuleType, releases: Path) -> dict[str, Any]:
     """Return the installer's keyword arguments for the machine's local settings; none when there is no file."""
     path = settings_path(releases)
     if not (path.exists() or path.is_symlink()):
@@ -265,7 +268,7 @@ def local_arguments(sync, releases):
     return {'local': sync.local_settings.read(path)}
 
 
-def active_sources(releases):
+def active_sources(releases: Path) -> dict[str, Path]:
     """Return the validated snapshots recorded in the active profile state."""
     state_path = releases.parent / 'active-sources.json'
     if state_path.is_symlink():
@@ -283,7 +286,7 @@ def active_sources(releases):
     return sources
 
 
-def apply_local_settings(releases, homes, change, *, replace=False):
+def apply_local_settings(releases: Path, homes: dict[str, Path], change: Callable[[dict[str, Any]], dict[str, Any]], *, replace: bool = False) -> dict[str, Any]:
     """Change the local settings and reinstall the active sources with them, without contacting GitHub.
 
     change maps the current settings to the new ones; replace starts from an empty file, so an unreadable one can
@@ -311,20 +314,20 @@ def apply_local_settings(releases, homes, change, *, replace=False):
             sync.local_settings.write_text(path, before)
             raise
         sync.publish_pi_reload(homes.get('pi'), drift)
-        return candidate
+        return cast(dict[str, Any], candidate)
 
 
-def cli_gaps(sync, homes):
+def cli_gaps(sync: ModuleType, homes: dict[str, Path]) -> list[str]:
     """Return the graphify CLI gaps; snapshots from before external skills declare none."""
     external = getattr(sync, 'external_skills', None)
     return external.cli_gaps(homes) if external else []
 
 
-def external_gaps(sources, homes):
+def external_gaps(sources: dict[str, Path], homes: dict[str, Path]) -> list[str]:
     return cli_gaps(load_snapshot_sync(sources['public'], 'external_gaps'), homes)
 
 
-def record_active_profile(base, sources):
+def record_active_profile(base: Path, sources: dict[str, Path]) -> None:
     """Record the installed sources in the profile state, then point current-profile at the public one."""
     filename = None
     try:
@@ -344,7 +347,7 @@ def record_active_profile(base, sources):
             Path(filename).unlink(missing_ok=True)
 
 
-def synchronize_profile(profile, releases, homes, adopt_from=None, install_cli=False):
+def synchronize_profile(profile: str, releases: Path, homes: dict[str, Path], adopt_from: str | None = None, install_cli: bool = False) -> dict[str, Path]:
     with synchronization_lock(releases):
         state = releases.parent / 'active-sources.json'
         if state.is_symlink() or (state.exists() and not state.is_file()):
@@ -391,7 +394,7 @@ def synchronize_profile(profile, releases, homes, adopt_from=None, install_cli=F
         return sources
 
 
-def check_profile(profile, releases, homes, require_cli=True):
+def check_profile(profile: str, releases: Path, homes: dict[str, Path], require_cli: bool = True) -> dict[str, Path]:
     sources = active_sources(releases)
     active = releases.parent / 'current-profile'
     if not active.is_symlink() or active.resolve() != sources['public']:
@@ -414,7 +417,7 @@ def check_profile(profile, releases, homes, require_cli=True):
     return sources
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', type=Path, required=True, help='JSON profile containing public and private repositories')
     mode = parser.add_mutually_exclusive_group()

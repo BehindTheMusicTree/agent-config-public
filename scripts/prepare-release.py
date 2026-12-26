@@ -12,13 +12,14 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from typing import Any
 
 
-def git(repo, *args, binary=False):
+def git(repo: Path, *args: str, binary: bool = False) -> Any:
     return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, text=not binary).stdout
 
 
-def tree_digest(directory):
+def tree_digest(directory: Path) -> str:
     result = hashlib.sha256()
     for path in sorted(directory.rglob('*')):
         if path.is_symlink():
@@ -31,10 +32,10 @@ def tree_digest(directory):
     return result.hexdigest()
 
 
-def prepare(repo, tag, releases):
+def prepare(repo: Path, tag: str, releases: Path) -> Path:
     if not re.fullmatch(r'v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)', tag):
         raise ValueError(f'Invalid stable release tag: {tag}')
-    commit = git(repo, 'rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}').strip()
+    commit: str = git(repo, 'rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}').strip()
     try:
         version = json.loads(git(repo, 'show', f'{commit}:version.json'))['version']
     except subprocess.CalledProcessError as error:
@@ -74,7 +75,7 @@ def prepare(repo, tag, releases):
     return target
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('tag')
     parser.add_argument('--repo', type=Path, default=Path(__file__).resolve().parent.parent)

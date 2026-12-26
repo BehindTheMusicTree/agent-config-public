@@ -12,12 +12,15 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from collections.abc import Callable
+from types import ModuleType
+from typing import Any, cast
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def load(name, filename):
+def load(name: str, filename: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location(name, ROOT / 'scripts' / filename)
     if spec is None or spec.loader is None:
         raise ImportError(f'Cannot load {filename}')
@@ -32,7 +35,7 @@ pi_routes = load('pi_routes', 'pi_routes.py')
 review_models = load('review_models', 'review_models.py')
 
 
-def parse_args(argv=None):
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--releases', type=Path, default=Path.home() / '.local/share/agent-config/releases')
     parser.add_argument('--kiro-home', type=Path, default=Path.home() / '.kiro')
@@ -66,17 +69,17 @@ def parse_args(argv=None):
     return args
 
 
-def boost_provider(releases, mode, provider):
+def boost_provider(releases: Path, mode: str, provider: str | None) -> str:
     if provider:
         return provider
     profiles = pi_routes.load_profiles(remote.active_sources(releases).values())
     providers = sorted(name for name, modes in profiles.items() if mode in modes)
     if len(providers) != 1:
         raise ValueError(f'--provider is required: mode {mode!r} is defined by {", ".join(providers) or "no provider"}')
-    return providers[0]
+    return cast(str, providers[0])
 
 
-def drop(data, key, names):
+def drop(data: dict[str, Any], key: str, names: list[str]) -> None:
     """Remove data[key], or the entry that names lead to, with the objects left empty."""
     if key not in data:
         raise ValueError(f'No local setting to reset for {key}')
@@ -92,10 +95,10 @@ def drop(data, key, names):
     del data[key]
 
 
-def change_for(args, releases):
+def change_for(args: argparse.Namespace, releases: Path) -> Callable[[dict[str, Any]], dict[str, Any]]:
     """Return the function that turns the current settings into the requested ones."""
-    def change(current):
-        data = json.loads(json.dumps(current))
+    def change(current: dict[str, Any]) -> dict[str, Any]:
+        data: dict[str, Any] = json.loads(json.dumps(current))
         if args.command == 'boost':
             data['boost'] = None if args.mode == 'off' else {
                 'provider': boost_provider(releases, args.mode, args.provider), 'mode': args.mode, 'until': args.until}
@@ -112,15 +115,18 @@ def change_for(args, releases):
     return change
 
 
-def show(releases):
+def show(releases: Path) -> list[str]:
     """Return the lines describing the effective boost, routes and review models."""
     roots = list(remote.active_sources(releases).values())
     local = local_settings.read(remote.settings_path(releases)) or {}
-    origin = lambda is_local: 'local' if is_local else 'repository'
+
+    def origin(is_local: bool) -> str:
+        return 'local' if is_local else 'repository'
+
     boost = pi_routes.load_boost(roots, local)
     now = datetime.now(timezone.utc)
 
-    def describe(provider, mode, until, source):
+    def describe(provider: str, mode: str, until: datetime, source: str) -> str:
         state = ', expired' if until <= now else ''
         return f'boost: {provider} {mode} until {until.isoformat()}{state} ({source})'
 
@@ -140,7 +146,10 @@ def show(releases):
     else:
         lines = ['boost: none (repository)']
     active = boost if boost and boost['until'] > now.timestamp() * 1000 else None
-    cell = lambda c: f'{c["provider"]}/{c["id"]}:{c["effort"]}'
+
+    def cell(c: dict[str, Any]) -> str:
+        return f'{c["provider"]}/{c["id"]}:{c["effort"]}'
+
     for phase, (preferred, fallback) in (pi_routes.load(roots, local) or {}).items():
         boosted = active and active['routes'].get(phase)
         note = f'; boosted: {cell(boosted[0])}, {cell(boosted[1])}' if boosted else ''
@@ -153,7 +162,7 @@ def show(releases):
     return lines
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     releases = args.releases.expanduser().resolve()
     homes = {'kiro': args.kiro_home.expanduser().resolve(), 'pi': args.pi_home.expanduser().resolve()}

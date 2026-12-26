@@ -10,16 +10,17 @@ import sys
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
+from typing import Any
 
 
 class APIError(ValueError):
-    def __init__(self, status):
+    def __init__(self, status: int) -> None:
         super().__init__(f'GitHub API request failed (HTTP {status})')
         self.status = status
 
 
 class GitHub:
-    def __init__(self, repository, token, api_url):
+    def __init__(self, repository: str, token: str, api_url: str) -> None:
         if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository) or not token:
             raise ValueError('Repository and GitHub token are required')
         if not api_url.startswith('https://'):
@@ -27,7 +28,7 @@ class GitHub:
         self.base = f'{api_url.rstrip("/")}/repos/{repository}'
         self.token = token
 
-    def request(self, method, path, data=None):
+    def request(self, method: str, path: str, data: dict[str, Any] | None = None) -> Any:
         request = Request(self.base + path, method=method,
                           data=json.dumps(data).encode() if data is not None else None,
                           headers={'Authorization': f'Bearer {self.token}',
@@ -41,7 +42,7 @@ class GitHub:
             raise APIError(error.code) from None
 
 
-def release_notes(changelog, tag):
+def release_notes(changelog: str, tag: str) -> str:
     if not re.fullmatch(r'v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', tag):
         raise ValueError('Expected a stable vX.Y.Z tag')
     lines = changelog.splitlines()
@@ -67,13 +68,13 @@ def release_notes(changelog, tag):
     return body
 
 
-def verify_release(release, tag):
+def verify_release(release: dict[str, Any], tag: str) -> None:
     if (release['tag_name'] != tag or release['draft'] is not False or
             release['prerelease'] is not False or not release['published_at']):
         raise ValueError('Existing release is not the expected published stable release')
 
 
-def publish(api, tag, commit, notes):
+def publish(api: Any, tag: str, commit: str, notes: str) -> str:
     if not re.fullmatch(r'[0-9a-f]{40}', commit) or commit == '0' * 40:
         raise ValueError('Expected the exact tag commit SHA')
     path = '/releases/tags/' + quote(tag, safe='')
@@ -101,7 +102,7 @@ def publish(api, tag, commit, notes):
     return 'created'
 
 
-def main():
+def main() -> None:
     tag = os.environ['GITHUB_REF_NAME']
     notes = release_notes(Path('CHANGELOG.md').read_text(encoding='utf-8'), tag)
     api = GitHub(os.environ['GITHUB_REPOSITORY'], os.environ['GH_TOKEN'], os.environ['GITHUB_API_URL'])

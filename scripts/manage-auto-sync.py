@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from typing import Any, cast
 
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('launchd_job', Path(__file__).resolve().parent / 'launchd-job.py')
@@ -18,7 +19,7 @@ spec.loader.exec_module(launchd_job)
 LABEL = 'org.behindthemusictree.agent-config.sync'
 
 
-def build_plist(active, state, interval, path, profile, kiro_home=None, pi_home=None):
+def build_plist(active: Path, state: Path, interval: int, path: str, profile: Path | None, kiro_home: Path | None = None, pi_home: Path | None = None) -> dict[str, Any]:
     if interval < 300:
         raise ValueError('Sync interval must be at least 300 seconds')
     if profile is None:
@@ -54,16 +55,16 @@ def build_plist(active, state, interval, path, profile, kiro_home=None, pi_home=
     }
 
 
-def install(active, state, agents, interval, path, profile, kiro_home=None, pi_home=None):
+def install(active: Path, state: Path, agents: Path, interval: int, path: str, profile: Path | None, kiro_home: Path | None = None, pi_home: Path | None = None) -> Path:
     config = build_plist(active, state, interval, path, profile, kiro_home, pi_home)
-    return launchd_job.install(config, agents, state / 'launchd-installed.plist')
+    return cast(Path, launchd_job.install(config, agents, state / 'launchd-installed.plist'))
 
 
-def uninstall(state, agents):
+def uninstall(state: Path, agents: Path) -> None:
     launchd_job.uninstall(LABEL, agents, state / 'launchd-installed.plist')
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['install', 'uninstall'])
     parser.add_argument('--state', type=Path, default=Path.home() / '.local/share/agent-config')

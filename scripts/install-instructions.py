@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE = '.agent-config-instructions.json'
@@ -27,11 +28,11 @@ review_models = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(review_models)
 
 
-def digest(text):
+def digest(text: str | None) -> str | None:
     return hashlib.sha256(text.encode('utf-8')).hexdigest() if text is not None else None
 
 
-def read_source(root, relative):
+def read_source(root: Path, relative: str) -> str:
     path = (root / relative).resolve()
     if not path.is_relative_to(root.resolve()) or not path.is_file():
         raise ValueError(f'Missing or external instruction source: {relative}')
@@ -41,7 +42,7 @@ def read_source(root, relative):
     return text
 
 
-def load_scopes(root):
+def load_scopes(root: Path) -> dict[str, Any]:
     rules = json.loads((root / 'instructions/scopes.json').read_text())
     if not isinstance(rules, dict) or not rules:
         raise ValueError('scopes.json must contain named rules')
@@ -62,16 +63,16 @@ def load_scopes(root):
     return rules
 
 
-def reject_workflow_policies(root):
+def reject_workflow_policies(root: Path) -> None:
     if (root / 'instructions/workflows').exists():
         raise ValueError(f'Workflow policies are no longer supported; merge them into the workflow sources: {root / "instructions/workflows"}')
 
 
-def entry_name(agent):
+def entry_name(agent: str) -> str:
     return 'steering/AGENTS.md' if agent == 'kiro' else 'AGENTS.md'
 
 
-def native_rule(agent, relative, rule, notice, body):
+def native_rule(agent: str, relative: str, rule: dict[str, Any], notice: str, body: str) -> tuple[str, str] | None:
     """Return a rule file the client loads itself, or None when the rule must be routed from the entrypoint."""
     if agent == 'kiro' and 'paths' in rule:
         header = '---\ninclusion: fileMatch\nfileMatchPattern: ' + json.dumps(rule['paths']) + '\n---\n\n'
@@ -83,11 +84,11 @@ def native_rule(agent, relative, rule, notice, body):
     return relative, header + notice + '\n' + body + '\n'
 
 
-def rule_directory(agent):
+def rule_directory(agent: str) -> str:
     return 'steering' if agent == 'kiro' else 'rules'
 
 
-def render(root, agent):
+def render(root: Path, agent: str) -> dict[str, str]:
     root = root.resolve()
     reject_workflow_policies(root)
     common = read_source(root, 'instructions/global.md')
@@ -111,7 +112,7 @@ def render(root, agent):
     return outputs
 
 
-def render_sources(sources, agent, local=None):
+def render_sources(sources: dict[str, Any], agent: str, local: dict[str, Any] | None = None) -> dict[str, str]:
     if not sources:
         raise ValueError('No instruction sources specified')
     entry = entry_name(agent)
@@ -160,7 +161,7 @@ AGENT_PATHS = {
 }
 
 
-def safe_target(home, relative, legacy=False):
+def safe_target(home: Path, relative: str, legacy: bool = False) -> Path:
     if (relative not in ('AGENTS.md', 'steering/AGENTS.md', STATE)
             and not re.fullmatch(r'(?:rules|steering)/agent-config-[a-z0-9-]+\.md', relative)
             and not (legacy and LEGACY_POLICY.fullmatch(relative))):
@@ -171,13 +172,13 @@ def safe_target(home, relative, legacy=False):
     return target
 
 
-def snapshot(path):
+def snapshot(path: Path) -> dict[str, Any] | None:
     if not path.exists():
         return None
     return {'text': path.read_text(encoding='utf-8'), 'mode': path.stat().st_mode & 0o777}
 
 
-def prepare_git_ignore():
+def prepare_git_ignore() -> list[tuple[Path, dict[str, Any] | None, dict[str, Any]]]:
     """Append the agent-directory rules to Git's global excludes file without changing Git config."""
     result = subprocess.run(['git', 'config', '--global', '--includes', '--path', '--get', 'core.excludesFile'],
                             capture_output=True, text=True)
@@ -206,7 +207,7 @@ def prepare_git_ignore():
     return [(path, before, after)]
 
 
-def write_snapshot(path, value):
+def write_snapshot(path: Path, value: dict[str, Any] | None) -> None:
     if value is None:
         path.unlink(missing_ok=True)
         return
@@ -221,7 +222,7 @@ def write_snapshot(path, value):
         Path(temp).unlink(missing_ok=True)
 
 
-def prepare(home, outputs, restore=False, agent=None):
+def prepare(home: Path, outputs: dict[str, str], restore: bool = False, agent: str | None = None) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
     if agent is not None:
         unexpected = [relative for relative in outputs if not AGENT_PATHS[agent].fullmatch(relative)]
         if unexpected:
@@ -233,7 +234,7 @@ def prepare(home, outputs, restore=False, agent=None):
         raise ValueError(f'Unsupported installation state: {state_path}')
     managed = state['files']
     desired = {} if restore else outputs
-    changes: list[tuple[Path, dict | None, dict | None]] = []
+    changes: list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]] = []
     new_files = {}
     for relative in sorted(set(managed) | set(desired)):
         path = safe_target(home, relative, legacy=relative not in desired)
@@ -243,7 +244,7 @@ def prepare(home, outputs, restore=False, agent=None):
         if old and digest(current) != old['installed_sha256']:
             raise ValueError(f'Locally modified or missing managed file; preserve edits before reinstalling: {path}')
         if relative in desired:
-            after = {'text': desired[relative], 'mode': before['mode'] if before else 0o600}
+            after: dict[str, Any] = {'text': desired[relative], 'mode': before['mode'] if before else 0o600}
             original = old['original'] if old else before
             new_files[relative] = {'installed_sha256': digest(after['text']), 'original': original}
         else:
@@ -259,7 +260,7 @@ def prepare(home, outputs, restore=False, agent=None):
     return changes
 
 
-def apply(changes):
+def apply(changes: list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]) -> None:
     written = []
     try:
         for path, before, after in changes:
@@ -273,7 +274,7 @@ def apply(changes):
         raise
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--agent', choices=['kiro', 'pi', 'all'], default='all', help='all means kiro and pi')
     parser.add_argument('--kiro-home', type=Path, default=Path.home() / '.kiro')

@@ -5,6 +5,9 @@ Claude model under the `claude` column and a Codex model under the `codex` colum
 table; without it, nothing depends on it at installation time.
 """
 import re
+from collections.abc import Iterable
+from typing import Any
+from pathlib import Path
 
 GLOBAL_PATH = 'instructions/global.md'
 HEADING = '## Handoff models'
@@ -22,7 +25,7 @@ EXECUTION_PHASES = ('implement', 'pr-bump-release')
 REASONING_PHASES = ('plan', 'plan-complex', 'diag')
 
 
-def read_table(root):
+def read_table(root: Path) -> dict[str, dict[str, str]] | None:
     """Return {phase: {column: cell}} from the root's table, or None when the root has no such table."""
     path = root / GLOBAL_PATH
     if not path.is_file():
@@ -50,7 +53,7 @@ def read_table(root):
     return table
 
 
-def load(roots):
+def load(roots: Iterable[Path]) -> dict[str, dict[str, str]] | None:
     """Return the table of the single source providing it, or None when none does."""
     tables = [table for table in (read_table(root) for root in roots) if table is not None]
     if len(tables) > 1:
@@ -58,13 +61,13 @@ def load(roots):
     return tables[0] if tables else None
 
 
-def split_cell(cell):
+def split_cell(cell: str) -> tuple[str, str | None]:
     """Return (model, effort or None) for a `model/effort` cell; model is '' for an empty cell."""
     model, _, effort = cell.partition('/')
     return model.strip(), (effort.strip() or None)
 
 
-def phase_models(table):
+def phase_models(table: dict[str, dict[str, str]]) -> dict[str, Any]:
     """Return {column: {phase: {"model", "effort"}}} for the Pi-runnable cells (not empty, not `auto`)."""
     result: dict[str, dict[str, dict[str, str | None]]] = {column: {} for column in COLUMNS}
     for phase, cells in table.items():
@@ -80,7 +83,7 @@ def phase_models(table):
     return result
 
 
-def execution_models(table):
+def execution_models(table: dict[str, dict[str, str]]) -> dict[str, Any]:
     """Return {column: [model]}: models of execution phases that no reasoning phase of the same column uses."""
     models = phase_models(table)
     result = {}

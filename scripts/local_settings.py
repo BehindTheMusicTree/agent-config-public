@@ -8,12 +8,13 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from typing import Any
 
 FILE = 'local-settings.json'
 KEYS = ('version', 'boost', 'routes', 'reviewModels')
 
 
-def validate(data, path=FILE):
+def validate(data: Any, path: str | Path = FILE) -> dict[str, Any]:
     if not isinstance(data, dict) or data.get('version') != 1:
         raise ValueError(f'{path}: expected an object with "version": 1')
     unknown = sorted(set(data) - set(KEYS))
@@ -34,7 +35,7 @@ def validate(data, path=FILE):
     return data
 
 
-def read(path):
+def read(path: Path) -> dict[str, Any] | None:
     """Return the validated settings, or None when the file does not exist."""
     path = Path(path)
     if path.is_symlink() or (path.exists() and not path.is_file()):
@@ -48,7 +49,7 @@ def read(path):
     return validate(data, path)
 
 
-def write_text(path, text):
+def write_text(path: Path, text: str | None) -> None:
     """Replace the file atomically; None removes it."""
     path = Path(path)
     if path.is_symlink() or (path.exists() and not path.is_file()):
@@ -65,7 +66,7 @@ def write_text(path, text):
         Path(name).unlink(missing_ok=True)
 
 
-def write(path, data):
+def write(path: Path, data: dict[str, Any]) -> None:
     """Write the settings; a file that would hold no setting is removed."""
     validate(data, path)
     write_text(path, json.dumps(data, indent=2) + '\n' if len(data) > 1 else None)

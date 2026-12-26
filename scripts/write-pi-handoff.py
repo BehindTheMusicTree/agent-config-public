@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Literal, overload
 
 META_PREFIX = 'agent-config-launch-v1: '
 # The reader refuses a whole recap with any line under this prefix, so the writer refuses the same lines.
@@ -30,7 +31,11 @@ class Fail(Exception):
     pass
 
 
-def git(cwd, *args, check=True, stdin=None):
+@overload
+def git(cwd: str | Path, *args: str, check: Literal[True] = True, stdin: str | None = None) -> str: ...
+@overload
+def git(cwd: str | Path, *args: str, check: bool, stdin: str | None = None) -> str | None: ...
+def git(cwd: str | Path, *args: str, check: bool = True, stdin: str | None = None) -> str | None:
     result = subprocess.run(['git', '-C', str(cwd), *args], capture_output=True, text=True, input=stdin)
     if result.returncode:
         if check:
@@ -39,7 +44,7 @@ def git(cwd, *args, check=True, stdin=None):
     return result.stdout
 
 
-def single_line(name, value):
+def single_line(name: str, value: str) -> str:
     if not value or not value.strip():
         raise Fail(f'--{name} must not be empty')
     if '\n' in value or '\r' in value:
@@ -47,21 +52,21 @@ def single_line(name, value):
     return value
 
 
-def task_line(task):
+def task_line(task: str) -> re.Pattern[str]:
     return re.compile(r'(?:^|\s)task: ' + re.escape(task) + r'\s*$')
 
 
-def owns(path, task):
+def owns(path: Path, task: str) -> bool:
     """True when the recap at path belongs to this task: its first line ends with `task: <task>`."""
     first = path.read_text(encoding='utf-8').split('\n', 1)[0]
     return task_line(task).search(first) is not None
 
 
-def shq(text):
+def shq(text: str) -> str:
     return "'" + text.replace("'", "'\\''") + "'"
 
 
-def locate(directory):
+def locate(directory: str | Path) -> tuple[Path, str, str, str | None, set[str]]:
     """Return the store directory, the repo and branch names, and the integration branches, all from --dir."""
     listing = git(directory, 'worktree', 'list', '--porcelain')
     main = next((line[len('worktree '):] for line in listing.splitlines() if line.startswith('worktree ')), None)
@@ -83,7 +88,7 @@ def locate(directory):
     return store, repo, UNSAFE.sub('-', name), (branch or None), integration
 
 
-def choose_destination(directory, task):
+def choose_destination(directory: str | Path, task: str) -> tuple[Path, Path]:
     """Return (store, path). The branch path holds the recap unless another task owns it or the branch is shared."""
     store, repo, name, branch, integration = locate(directory)
     task_path = store / f'agent-handoff-{repo}-{name}.task-{task}.md'
@@ -95,7 +100,7 @@ def choose_destination(directory, task):
     return store, branch_path
 
 
-def read_input(args):
+def read_input(args: argparse.Namespace) -> tuple[Path, str, str, str | None, str | None, str, str, str]:
     directory = Path(single_line('dir', args.dir))
     if not directory.is_absolute() or not directory.is_dir():
         raise Fail(f'--dir must be an existing absolute directory: {args.dir}')
@@ -120,7 +125,7 @@ def read_input(args):
     return directory, provider, model, args.thinking, args.phase, instruction, task, body
 
 
-def command_line(directory, provider, model, thinking, phase, instruction, path):
+def command_line(directory: str | Path, provider: str, model: str, thinking: str | None, phase: str | None, instruction: str, path: str) -> str:
     parts = [f'cd {shq(str(directory))} && pi --provider {shlex.quote(provider)} --model {shlex.quote(model)}']
     if thinking:
         parts.append(f'--thinking {thinking}')
@@ -130,7 +135,7 @@ def command_line(directory, provider, model, thinking, phase, instruction, path)
     return ' '.join(parts)
 
 
-def write_atomic(store, dest, content):
+def write_atomic(store: Path, dest: Path, content: str) -> None:
     fd, temp = tempfile.mkstemp(dir=store, prefix='.' + dest.name + '.', suffix='.tmp')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
@@ -143,7 +148,7 @@ def write_atomic(store, dest, content):
         raise
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
     parser.add_argument('--dir', required=True)
     parser.add_argument('--task', required=True)

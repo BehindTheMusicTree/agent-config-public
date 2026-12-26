@@ -10,11 +10,12 @@ import os
 from pathlib import Path
 import sys
 from typing import Any
+from collections.abc import Iterator, Mapping
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def load_settings(root=ROOT):
+def load_settings(root: Path = ROOT) -> int:
     path = root / 'references/handoff-offer.json'
     if not path.is_file():
         raise ValueError(f'Missing handoff offer settings: {path}')
@@ -25,7 +26,7 @@ def load_settings(root=ROOT):
     return threshold
 
 
-def load_pi_settings(root=ROOT):
+def load_pi_settings(root: Path = ROOT) -> tuple[int, int, int]:
     """Return (offer threshold, automatic handoff threshold, mid-run offer timeout in seconds) for Pi."""
     threshold = load_settings(root)
     data = json.loads((root / 'references/handoff-offer.json').read_text())
@@ -39,7 +40,7 @@ def load_pi_settings(root=ROOT):
     return threshold, auto, timeout
 
 
-def load_kiro_settings(root=ROOT):
+def load_kiro_settings(root: Path = ROOT) -> int:
     """Return the context tokens at which Kiro compacts, so its PreCompact hook hands off instead."""
     path = root / 'references/handoff-offer.json'
     if not path.is_file():
@@ -50,7 +51,7 @@ def load_kiro_settings(root=ROOT):
     return tokens
 
 
-def records(path):
+def records(path: Path) -> Iterator[dict[str, Any]]:
     with path.open() as handle:
         for line in handle:
             try:
@@ -59,7 +60,7 @@ def records(path):
                 continue
 
 
-def pi_branch(path, session_id):
+def pi_branch(path: Path, session_id: str) -> list[dict[str, Any]]:
     rows = (row for row in records(path) if isinstance(row, dict))
     header = next(rows, {})
     if header.get('type') != 'session' or header.get('id') != session_id or header.get('version') not in (2, 3):
@@ -86,7 +87,7 @@ def pi_branch(path, session_id):
     return branch
 
 
-def pi_usage(path, session_id, provider, model):
+def pi_usage(path: Path, session_id: str, provider: str, model: str) -> tuple[int | None, str | None]:
     edits: dict[str, bool] = {}
     for row in pi_branch(path, session_id):
         entry_type = row.get('type')
@@ -111,7 +112,7 @@ def pi_usage(path, session_id, provider, model):
     return None, None
 
 
-def measure(client, env=os.environ):
+def measure(client: str, env: Mapping[str, str] = os.environ) -> tuple[int | None, str | None]:
     if client == 'pi':
         keys = ('PI_SESSION_FILE', 'PI_SESSION_ID', 'PI_PROVIDER', 'PI_MODEL')
         for key in keys:
@@ -124,11 +125,11 @@ def measure(client, env=os.environ):
     raise ValueError(f'Unsupported client: {client}')
 
 
-def decide(tokens, threshold):
+def decide(tokens: int, threshold: int) -> str:
     return 'offer_handoff' if tokens >= threshold else 'none'
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--client', choices=('pi',), required=True)
     args = parser.parse_args()
