@@ -220,6 +220,16 @@ class CleanReposTests(unittest.TestCase):
 
     def test_sessions_reports_the_primary_checkout(self):
         self.assertEqual(self.sessions(self.repo)[str(self.repo)], ('idle', ''))
+        git(self.repo, 'checkout', '-q', '--detach')
+        self.assertEqual(self.sessions(self.repo)[str(self.repo)], ('idle', ''))
+
+    def test_an_agent_prompt_is_not_a_sessions_run(self):
+        path = self.add_worktree('feature/a', merged=True)
+        proc = self.start_agent('claude', path, 'clean-repos.sh', 'sessions', 'reports', 'idle')
+        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        self.assertIn(f'keep-worktree={path} branch=feature/a reason=agent-session', output)
+        self.assertIsNone(proc.poll())
+        self.assertTrue(path.exists())
 
     def test_sessions_ignores_a_concurrent_sessions_run(self):
         path = self.add_worktree('feature/a', merged=False)

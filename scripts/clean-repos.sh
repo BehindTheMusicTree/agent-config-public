@@ -426,13 +426,14 @@ classify_process_snapshot() {
       return 0
     }
     # A `sessions` run and its children only read the worktrees they name or enter.
-    function session_reader(p,    hops, n, a, i, b) {
+    # The shell must come first: `ps` drops quoting, so an agent prompt can read the same.
+    function session_reader(p,    hops, a, sh, b) {
       for (; (p in command) && !(p in own) && hops++ <= count; p = parent[p]) {
-        n = split(command[p], a, /[ \t]+/)
-        for (i = 1; i <= 2 && i < n; i++) {
-          b = a[i]; sub(/.*\//, "", b)
-          if (b == "clean-repos.sh" && a[i + 1] == "sessions") return 1
-        }
+        if (agent(command[p]) != "") return 0
+        split(command[p], a, /[ \t]+/)
+        sh = a[1]; sub(/.*\//, "", sh)
+        b = a[2]; sub(/.*\//, "", b)
+        if (sh == "bash" && b == "clean-repos.sh" && a[3] == "sessions") return 1
       }
       return 0
     }
@@ -1183,7 +1184,7 @@ for repo in "$git_root"/*/; do
     read_worktrees || continue
     has_target=false
     for i in "${!worktree_paths[@]}"; do
-      [[ "${worktree_paths[$i]}" != "$main_worktree" || "$mode" == sessions ]] || continue
+      [[ "${worktree_paths[$i]}" != "$main_worktree" ]] || continue
       if contains "$(canonical_path "${worktree_paths[$i]}")" "${only_paths[@]}"; then
         has_target=true
         only_branches+=("${worktree_branches[$i]}")
@@ -1192,11 +1193,16 @@ for repo in "$git_root"/*/; do
     for p in ${detached_paths[@]+"${detached_paths[@]}"}; do
       contains "$(canonical_path "$p")" "${only_paths[@]}" && has_target=true
     done
+    # `sessions` also reports the primary checkout, detached or not.
+    [[ "$mode" != sessions ]] || ! contains "$(canonical_path "$main_worktree")" "${only_paths[@]}" || has_target=true
     $has_target || continue
   fi
 
   if [[ "$mode" == sessions ]]; then
-    for p in ${worktree_paths[@]+"${worktree_paths[@]}"} ${detached_paths[@]+"${detached_paths[@]}"}; do
+    reported_main=""
+    for p in "$main_worktree" ${worktree_paths[@]+"${worktree_paths[@]}"} ${detached_paths[@]+"${detached_paths[@]}"}; do
+      [[ "$p" != "$main_worktree" || -z "${reported_main:-}" ]] || continue
+      [[ "$p" != "$main_worktree" ]] || reported_main=1
       ! contains "$(canonical_path "$p")" "${only_paths[@]}" || report_session "$p"
     done
     continue

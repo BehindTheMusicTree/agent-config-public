@@ -184,6 +184,21 @@ class NextIssueTests(unittest.TestCase):
         self.assertEqual((found[2]['branch'], found[2]['worktree']), ('feature/2-gone', None))
         self.assertIn(5, found)
 
+    def test_detached_worktrees_that_hold_no_branch(self):
+        app = self.repo()
+        bisected = self.worktree(app, 'feature/77-bisected')
+        git(bisected, 'checkout', '-q', '--detach')
+        git(app, 'branch', '-D', 'feature/77-bisected')
+        gitdir = Path(subprocess.check_output(['git', '-C', str(bisected), 'rev-parse', '--absolute-git-dir'],
+                                              text=True).strip())
+        (gitdir / 'BISECT_START').write_text('0' * 40 + '\n')
+        locked = self.worktree(app, 'feature/8-locked')
+        git(locked, 'checkout', '-q', '--detach')
+        git(app, 'worktree', 'lock', str(locked))
+        shutil.rmtree(locked)
+        self.data['issues'] = [issue(77)]
+        self.assertEqual(self.listing()['candidates'][0]['worktree'], str(bisected))
+
     def test_hidden_clone_is_ignored_like_clean_repos_does(self):
         app = self.repo()
         self.repo('.app-copy')

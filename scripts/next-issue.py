@@ -94,7 +94,7 @@ def operation_branches(path):
     return branches
 
 
-def indexed_worktrees(repo):
+def indexed_worktrees(repo, local_branches):
     """(path, branch) pairs, with an empty branch for a detached HEAD outside any operation."""
     raw = run('git', '-C', repo, 'worktree', 'list', '--porcelain', '-z')
     for record in raw.split('\0\0'):
@@ -104,7 +104,12 @@ def indexed_worktrees(repo):
         if 'worktree' in fields and not {'bare', 'prunable'} & fields.keys():
             path = Path(fields['worktree']).resolve()
             branch = fields.get('branch', '').removeprefix('refs/heads/')
-            for held in [branch] if branch else operation_branches(path) or ['']:
+            held_branches = [branch] if branch else []
+            # A locked worktree whose directory is gone is not prunable, and has nothing to ask.
+            if not branch and path.is_dir():
+                # A bisect started from a detached HEAD records a commit, not a branch.
+                held_branches = [b for b in operation_branches(path) if b in local_branches]
+            for held in held_branches or ['']:
                 yield path, held
 
 
@@ -125,8 +130,8 @@ def local_repos(root, org):
             if repos[key][0] != checkout:
                 raise CommandError(f'multiple local clones of {key} under {root}')
             continue
-        worktrees = tuple(indexed_worktrees(checkout))
         branches = run('git', '-C', checkout, 'for-each-ref', '--format=%(refname:strip=2)', 'refs/heads').splitlines()
+        worktrees = tuple(indexed_worktrees(checkout, set(branches)))
         repos[key] = (checkout, worktrees, branches)
     return repos
 
