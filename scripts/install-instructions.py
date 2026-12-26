@@ -21,6 +21,8 @@ TITLE = re.compile(r'#\s')
 # Set before the local import below: the snapshot must not gain bytecode caches.
 sys.dont_write_bytecode = True
 _spec = importlib.util.spec_from_file_location('review_models', Path(__file__).resolve().parent / 'review_models.py')
+if _spec is None or _spec.loader is None:
+    raise ImportError('Cannot load review_models.py')
 review_models = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(review_models)
 
@@ -231,7 +233,7 @@ def prepare(home, outputs, restore=False, agent=None):
         raise ValueError(f'Unsupported installation state: {state_path}')
     managed = state['files']
     desired = {} if restore else outputs
-    changes = []
+    changes: list[tuple[Path, dict | None, dict | None]] = []
     new_files = {}
     for relative in sorted(set(managed) | set(desired)):
         path = safe_target(home, relative, legacy=relative not in desired)

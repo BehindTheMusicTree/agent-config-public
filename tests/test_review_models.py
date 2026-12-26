@@ -83,6 +83,10 @@ class ReviewModelsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no source provides'):
             review_models.load([self.source('empty')], {'reviewModels': {'anthropic': {'deep': 'claude-opus-5-6/low'}}})
 
+    def test_kiro_model_rejects_a_non_claude_model(self):
+        with self.assertRaisesRegex(ValueError, 'gpt-6'):
+            review_models.kiro_model('gpt-6')
+
     def test_kiro_model_ids_use_catalog_dots(self):
         self.assertEqual(review_models.kiro_model('claude-sonnet-5-6'), 'claude-sonnet-5.6')
         self.assertEqual(review_models.kiro_model('claude-opus-4-8'), 'claude-opus-4.8')

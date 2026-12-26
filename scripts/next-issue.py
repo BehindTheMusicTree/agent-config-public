@@ -115,7 +115,7 @@ def indexed_worktrees(repo, local_branches):
 
 
 def local_repos(root, org):
-    repos = {}
+    repos: dict[str, tuple[Path, tuple, list[str]]] = {}
     for directory in sorted(root.iterdir()):
         # The same repositories as `clean-repos.sh`, whose glob skips hidden directories.
         if directory.name.startswith('.') or not (directory / '.git').is_dir():
@@ -272,7 +272,7 @@ def latest_branch_prs(branches):
     keys = sorted(set(branches))
     for offset in range(0, len(keys), 40):
         batch = keys[offset:offset + 40]
-        grouped = {}
+        grouped: dict[str, list[tuple[int, str]]] = {}
         for number, (repo, branch) in enumerate(batch):
             grouped.setdefault(repo, []).append((number, branch))
         fields = []
@@ -379,7 +379,10 @@ def refuse(reason):
 
 
 def claim_issue(args):
-    owner, repo, number = ISSUE_KEY.fullmatch(args.issue).groups()
+    match = ISSUE_KEY.fullmatch(args.issue)
+    if match is None:
+        raise CommandError(f'expected OWNER/REPO#N, got {args.issue!r}')
+    owner, repo, number = match.groups()
     caller = required_caller(args.git_root)
     query = '''query($owner:String!, $repo:String!, $number:Int!){
       repository(owner:$owner, name:$repo){issue(number:$number){''' + ISSUE_FIELDS + '}}}'

@@ -17,6 +17,8 @@ import tempfile
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('prepare_release', ROOT / 'scripts/prepare-release.py')
+if spec is None or spec.loader is None:
+    raise ImportError('Cannot load prepare-release.py')
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
@@ -29,6 +31,8 @@ def load_snapshot_sync(snapshot, name):
     if not script.is_file():
         raise ValueError(f'Release has no installer: {script}')
     sync_spec = importlib.util.spec_from_file_location(name, script)
+    if sync_spec is None or sync_spec.loader is None:
+        raise ImportError(f'Cannot load {script}')
     module = importlib.util.module_from_spec(sync_spec)
     sync_spec.loader.exec_module(module)
     return module

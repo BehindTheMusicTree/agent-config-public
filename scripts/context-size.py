@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -86,7 +87,7 @@ def pi_branch(path, session_id):
 
 
 def pi_usage(path, session_id, provider, model):
-    edits = {}
+    edits: dict[str, bool] = {}
     for row in pi_branch(path, session_id):
         entry_type = row.get('type')
         if entry_type in ('compaction', 'branch_summary', 'model_change'):
@@ -103,7 +104,7 @@ def pi_usage(path, session_id, provider, model):
         usage = message.get('usage')
         if not isinstance(usage, dict):
             raise ValueError('Missing Pi assistant usage')
-        parts = [usage.get(key) for key in ('input', 'cacheRead', 'cacheWrite')]
+        parts: list[Any] = [usage.get(key) for key in ('input', 'cacheRead', 'cacheWrite')]
         if any(type(part) is not int or part < 0 for part in parts):
             raise ValueError('Invalid Pi input usage')
         return sum(parts), model

@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from typing import Any
 from urllib.parse import urlparse
 
 
@@ -29,8 +30,8 @@ def clip(line):
 
 
 def index_log(path, max_groups):
-    groups = {}
-    tail = deque(maxlen=20)
+    groups: dict[str, dict[str, Any]] = {}
+    tail: deque[dict[str, Any]] = deque(maxlen=20)
     with path.open(errors='replace') as stream:
         for number, line in enumerate(stream, 1):
             tail.append({'line': number, **clip(line)})
@@ -74,7 +75,7 @@ def code_scanning_check(repo, check_run_id, head_sha, directory):
         annotations = [item for page in pages for item in page]
         path = directory / f'{head_sha}-check-{check_run_id}-annotations.json'
         path.write_text(json.dumps(annotations, indent=2) + '\n')
-    levels = {}
+    levels: dict[Any, int] = {}
     for item in annotations:
         level = item.get('annotation_level')
         levels[level] = levels.get(level, 0) + 1

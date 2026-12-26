@@ -56,6 +56,8 @@ if (root / 'instructions/workflows').exists():
     errors.append(f'{root / "instructions/workflows"}: workflow policies are no longer supported; merge them into the workflow sources')
 engine = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location('compact_limit', engine / 'scripts/sync-compact-limit.py')
+if _spec is None or _spec.loader is None:
+    raise ImportError('Cannot load sync-compact-limit.py')
 compact = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(compact)
 try:
@@ -63,6 +65,8 @@ try:
 except (OSError, ValueError) as exc:
     errors.append(str(exc))
 _spec = importlib.util.spec_from_file_location('pi_packages', engine / 'scripts/pi_packages.py')
+if _spec is None or _spec.loader is None:
+    raise ImportError('Cannot load pi_packages.py')
 pi_packages = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pi_packages)
 try:

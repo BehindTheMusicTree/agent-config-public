@@ -25,7 +25,7 @@ def plan(source, destination, adopt_from=None):
 def plan_sources(sources, destination, adopt_from=None, *, legacy=False, remove_sources=()):
     destination = destination.resolve()
     desired = {}
-    owners = {}
+    owners: dict[str, str] = {}
     if not sources:
         raise ValueError('No skill sources specified')
     for owner, source in sources.items():

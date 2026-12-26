@@ -31,7 +31,7 @@ def read_table(root):
     start = next((index for index, line in enumerate(lines) if line.strip() == HEADING), None)
     if start is None:
         return None
-    rows = []
+    rows: list[list[str]] = []
     for line in lines[start + 1:]:
         if line.startswith('## ') or (rows and not line.lstrip().startswith('|')):
             break
@@ -66,7 +66,7 @@ def split_cell(cell):
 
 def phase_models(table):
     """Return {column: {phase: {"model", "effort"}}} for the Pi-runnable cells (not empty, not `auto`)."""
-    result = {column: {} for column in COLUMNS}
+    result: dict[str, dict[str, dict[str, str | None]]] = {column: {} for column in COLUMNS}
     for phase, cells in table.items():
         for column in COLUMNS:
             model, effort = split_cell(cells[column])

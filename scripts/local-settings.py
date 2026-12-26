@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def load(name, filename):
     spec = importlib.util.spec_from_file_location(name, ROOT / 'scripts' / filename)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'Cannot load {filename}')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
