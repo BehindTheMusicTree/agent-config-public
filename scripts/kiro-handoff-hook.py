@@ -15,6 +15,7 @@ import re
 import sys
 import tempfile
 import time
+from typing import IO
 
 STATE = Path(tempfile.gettempdir()) / 'agent-config-kiro-handoff'
 SESSION = re.compile(r'[A-Za-z0-9_-]{1,128}')
@@ -27,7 +28,7 @@ REASON = ('The context reached the automatic handoff threshold, so agent-config 
           'command only.')
 
 
-def session_id(stream):
+def session_id(stream: IO[str]) -> str | None:
     try:
         data = json.load(stream)
     except ValueError:
@@ -36,7 +37,7 @@ def session_id(stream):
     return sid if isinstance(sid, str) and SESSION.fullmatch(sid) else None
 
 
-def prune(now):
+def prune(now: float) -> None:
     for path in STATE.glob('*'):
         try:
             if now - path.stat().st_mtime > MAX_AGE:
@@ -45,7 +46,7 @@ def prune(now):
             pass
 
 
-def cancels(path):
+def cancels(path: Path) -> int:
     """Count the cancellations recorded in a pending marker. An empty marker comes from the previous version."""
     try:
         text = path.read_text()
@@ -56,7 +57,7 @@ def cancels(path):
     return int(text) if re.fullmatch(r'[0-9]+', text) else MAX_CANCELS
 
 
-def precompact(sid):
+def precompact(sid: str) -> int:
     """Return the exit code: 2 cancels the compaction."""
     STATE.mkdir(mode=0o700, exist_ok=True)
     prune(time.time())
@@ -77,7 +78,7 @@ def precompact(sid):
     return 2
 
 
-def stop(sid):
+def stop(sid: str) -> int:
     pending = STATE / f'{sid}.pending'
     if not pending.exists():
         return 0
@@ -86,7 +87,7 @@ def stop(sid):
     return 0
 
 
-def main(argv, stream=sys.stdin):
+def main(argv: list[str], stream: IO[str] = sys.stdin) -> int:
     if len(argv) != 2 or argv[1] not in ('precompact', 'stop'):
         print('usage: kiro-handoff-hook.py precompact|stop < event.json', file=sys.stderr)
         return 1

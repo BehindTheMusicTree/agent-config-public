@@ -8,14 +8,16 @@ import re
 import subprocess
 import sys
 from urllib.parse import quote
+from collections.abc import Sequence
+from typing import Any, cast
 
 
-def git(root, *args):
+def git(root: Path, *args: str) -> str:
     result = subprocess.run(['git', '-C', str(root), *args], capture_output=True, check=True, timeout=60)
     return result.stdout.decode('utf-8', errors='surrogateescape')
 
 
-def changed_files(output):
+def changed_files(output: str) -> list[dict[str, Any]]:
     fields = iter(output.rstrip('\0').split('\0')) if output else iter(())
     files = []
     for status in fields:
@@ -27,7 +29,7 @@ def changed_files(output):
     return files
 
 
-def worktree_files(output):
+def worktree_files(output: str) -> list[dict[str, Any]]:
     fields = iter(output.rstrip('\0').split('\0')) if output else iter(())
     files = []
     for item in fields:
@@ -38,7 +40,7 @@ def worktree_files(output):
     return files
 
 
-def bounded(items, limit):
+def bounded(items: Sequence[Any], limit: int) -> dict[str, Any]:
     return {'total': len(items), 'omitted': max(0, len(items) - limit), 'items': items[:limit]}
 
 LOCAL_TEMPLATES = ('.github/pull_request_template.md', '.github/PULL_REQUEST_TEMPLATE.md',
@@ -49,7 +51,7 @@ GITFLOW_PREFIXES = ('feature/', 'release/', 'hotfix/')
 MERGE_WORDS = {'squash': r'\bsquash', 'merge': r'\bmerge commit', 'rebase': r'\brebase and merge|\brebase merge'}
 
 
-def gh_api(*args):
+def gh_api(*args: str) -> tuple[str, str]:
     """Return (status, text); 'missing' means HTTP 404, any other failure raises."""
     result = subprocess.run(['gh', 'api', *args], capture_output=True, text=True, check=False, timeout=60)
     if result.returncode == 0:
@@ -59,7 +61,7 @@ def gh_api(*args):
     raise ValueError(f'gh api {args[-1]} failed: {result.stderr.strip()}')
 
 
-def owner_repo(root):
+def owner_repo(root: Path) -> tuple[str, str]:
     url = git(root, 'remote', 'get-url', 'origin').strip()
     match = re.search(r'[:/]([^/:]+)/([^/]+?)(?:\.git)?$', url)
     if not match:
@@ -67,7 +69,7 @@ def owner_repo(root):
     return match.group(1), match.group(2)
 
 
-def pr_template(root, github):
+def pr_template(root: Path, github: bool) -> dict[str, Any]:
     candidates = [p for p in LOCAL_TEMPLATES if (root / p).is_file()]
     directory = root / '.github' / 'PULL_REQUEST_TEMPLATE'
     if directory.is_dir():
@@ -89,7 +91,7 @@ def pr_template(root, github):
     return {'source': 'none', 'path': None}
 
 
-def btmt_merge_method(flow, trunk, source, target, intent):
+def btmt_merge_method(flow: str, trunk: str, source: str | None, target: str | None, intent: str) -> str:
     if source and source != target:
         if flow != 'gitflow' and target == trunk and intent != 'back-merge':
             return 'squash'
@@ -109,14 +111,14 @@ def btmt_merge_method(flow, trunk, source, target, intent):
                      'check the PR branches and intent')
 
 
-def github_json(*args):
+def github_json(*args: str) -> Any:
     status, output = gh_api(*args)
     if status != 'ok':
         raise ValueError(f'Cannot read GitHub endpoint {args[-1]}: HTTP 404')
     return json.loads(output)
 
 
-def contributing_at_pr_head(head):
+def contributing_at_pr_head(head: dict[str, Any]) -> str:
     endpoint = f'repos/{head["repo"]["full_name"]}/contents'
     sha = head['sha']
     docs = []
@@ -131,7 +133,7 @@ def contributing_at_pr_head(head):
     return ' '.join(docs).lower()
 
 
-def verify_btmt_branch_rules(owner, repo, target, method):
+def verify_btmt_branch_rules(owner: str, repo: str, target: str, method: str) -> None:
     endpoint = f'repos/{owner}/{repo}'
     pages = github_json('--paginate', '--slurp', f'{endpoint}/rules/branches/{quote(target, safe="")}')
     for rule in chain.from_iterable(pages):
@@ -163,7 +165,7 @@ def verify_btmt_branch_rules(owner, repo, target, method):
         raise ValueError(f'Classic branch protection requires linear history on {target} and blocks {method}')
 
 
-def verify_back_merge_source(root, endpoint, pr_head):
+def verify_back_merge_source(root: Path, endpoint: str, pr_head: dict[str, Any] | None) -> None:
     if pr_head is None:
         released = git(root, 'merge-base', 'refs/remotes/origin/main', 'HEAD').strip()
         integrated = git(root, 'merge-base', 'refs/remotes/origin/develop', released).strip() == released
@@ -176,7 +178,7 @@ def verify_back_merge_source(root, endpoint, pr_head):
         raise ValueError('Back-merge has no main history pending in develop. Check the released source and target.')
 
 
-def merge_method(root, source=None, target=None, intent='change', pr_head=None):
+def merge_method(root: Path, source: str | None = None, target: str | None = None, intent: str = 'change', pr_head: dict[str, Any] | None = None) -> str:
     owner, repo = owner_repo(root)
     endpoint = f'repos/{owner}/{repo}'
     settings = github_json(endpoint)
@@ -194,7 +196,7 @@ def merge_method(root, source=None, target=None, intent='change', pr_head=None):
             raise ValueError(f'{owner}/{repo} disables {method}, required for {source} -> {target} ({intent})')
         if intent == 'back-merge':
             verify_back_merge_source(root, endpoint, pr_head)
-        verify_btmt_branch_rules(owner, repo, target, method)
+        verify_btmt_branch_rules(owner, repo, cast(str, target), method)
         return method
     if len(allowed) == 1:
         return allowed[0]
@@ -216,7 +218,7 @@ RELEASE_PLEASE_USES = re.compile(r'^\s*uses:\s*["\']?[^\s"\'#]*/release-please\.
 AUTO_MERGE_TRUE = re.compile(r'(?:^\s*|[{,]\s*)auto-merge:\s*["\']?(?:true|True|TRUE)\b', re.M)
 
 
-def job_blocks(text):
+def job_blocks(text: str) -> list[str]:
     """Split a workflow's `jobs:` mapping into per-job text by indentation (heuristic, no YAML parser)."""
     lines = text.splitlines()
     start = next((i for i, line in enumerate(lines) if re.match(r'^jobs:\s*(?:#.*)?$', line)), None)
@@ -240,7 +242,7 @@ def job_blocks(text):
     return ['\n'.join(block) for block in blocks]
 
 
-def release_please(root, base_sha):
+def release_please(root: Path, base_sha: str) -> str:
     """Read release-please setup from the base commit: none, manual, or auto_merge."""
     present = git(root, 'ls-tree', '-z', '--name-only', base_sha, '--', *RELEASE_PLEASE_FILES).strip('\0')
     if not present:
@@ -258,13 +260,13 @@ def release_please(root, base_sha):
     return 'manual'
 
 
-def branch_prefix(flow, branch, intent):
+def branch_prefix(flow: str, branch: str | None, intent: str) -> str:
     if flow != 'gitflow' or intent == 'back-merge':
         return 'n/a'
     return 'valid' if branch and branch.startswith(GITFLOW_PREFIXES) else 'invalid'
 
 
-def branch_model(root):
+def branch_model(root: Path) -> dict[str, str]:
     result = subprocess.run(
         ['bash', str(Path(__file__).with_name('detect-branch-model.sh'))], cwd=root,
         capture_output=True, text=True, check=False, timeout=60,
@@ -274,7 +276,7 @@ def branch_model(root):
     return dict(line.split('=', 1) for line in result.stdout.splitlines())
 
 
-def existing_pr_policy(root, number, intent):
+def existing_pr_policy(root: Path, number: int, intent: str) -> dict[str, Any]:
     owner, repo = owner_repo(root)
     pr = github_json(f'repos/{owner}/{repo}/pulls/{number}')
     source, target = pr['head']['ref'], pr['base']['ref']
@@ -291,7 +293,7 @@ def existing_pr_policy(root, number, intent):
     }
 
 
-def collect(root, base, limit, validation_logs, intent='change', depth='auto', github=False):
+def collect(root: Path, base: str | None, limit: int, validation_logs: list[str], intent: str = 'change', depth: str = 'auto', github: bool = False) -> dict[str, Any]:
     root = Path(git(root, 'rev-parse', '--show-toplevel').strip())
     detected = branch_model(root)
     flow = detected['flow']
@@ -343,7 +345,7 @@ def collect(root, base, limit, validation_logs, intent='change', depth='auto', g
     }
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, exit_on_error=False)
     parser.add_argument('--repo', default='.')
     parser.add_argument('--base', help='Explicit base ref; otherwise use origin/<detected trunk>. No fetch is performed.')

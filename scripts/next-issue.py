@@ -10,6 +10,8 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable, Iterator, Mapping
+from typing import Any, overload
 
 
 SHELL = Path(__file__).resolve().with_name('clean-repos.sh')
@@ -30,8 +32,15 @@ OCCUPIED = {'unknown', 'agent', 'process-churn', 'caller'}
 class CommandError(Exception):
     pass
 
+Repos = dict[str, tuple[Path, tuple[tuple[Path, str], ...], list[str]]]
+Work = list[tuple[str | None, Path | None]]
 
-def run(*command, env=None, none_on=None):
+
+@overload
+def run(*command: str | Path, env: Mapping[str, str] | None = None) -> str: ...
+@overload
+def run(*command: str | Path, env: Mapping[str, str] | None = None, none_on: int) -> str | None: ...
+def run(*command: str | Path, env: Mapping[str, str] | None = None, none_on: int | None = None) -> str | None:
     result = subprocess.run(command, capture_output=True, text=True, timeout=600, env=env)
     if result.returncode == none_on and not result.stderr:
         return None
@@ -40,7 +49,7 @@ def run(*command, env=None, none_on=None):
     return result.stdout
 
 
-def graphql(query, **variables):
+def graphql(query: str, **variables: str | int | None) -> Any:
     args = [arg for key, value in variables.items() if value is not None
             for arg in ('-F' if isinstance(value, int) else '-f', f'{key}={value}')]
     result = json.loads(run('gh', 'api', 'graphql', '-f', f'query={query}', *args))
@@ -49,7 +58,7 @@ def graphql(query, **variables):
     return result['data']
 
 
-def search(qualifiers, kind, fields):
+def search(qualifiers: str, kind: str, fields: str) -> list[dict[str, Any]]:
     query = '''query($q:String!, $cursor:String) {
       search(type:ISSUE_ADVANCED, query:$q, first:50, after:$cursor) {
         pageInfo{hasNextPage endCursor} nodes{... on ''' + kind + '{' + fields + '}}}}'
@@ -66,11 +75,11 @@ def search(qualifiers, kind, fields):
         cursor = next_cursor
 
 
-def issue_key(issue):
+def issue_key(issue: dict[str, Any]) -> str:
     return f"{issue['repository']['nameWithOwner']}#{issue['number']}"
 
 
-def branch_number(branch):
+def branch_number(branch: str) -> int | None:
     name = branch.rsplit('/', 1)[-1]
     if branch.startswith('dependabot/'):
         return None
@@ -79,7 +88,7 @@ def branch_number(branch):
     return int(match[1]) if match else None
 
 
-def operation_branches(path):
+def operation_branches(path: Path) -> list[str]:
     """Branches a rebase or bisect holds while HEAD is detached, as `git_operation_branches` in clean-repos.sh."""
     gitdir = Path(run('git', '-C', path, 'rev-parse', '--absolute-git-dir').strip())
     branches = []
@@ -94,12 +103,12 @@ def operation_branches(path):
     return branches
 
 
-def indexed_worktrees(repo, local_branches):
+def indexed_worktrees(repo: Path, local_branches: set[str]) -> Iterator[tuple[Path, str]]:
     """(path, branch) pairs, with an empty branch for a detached HEAD outside any operation."""
     raw = run('git', '-C', repo, 'worktree', 'list', '--porcelain', '-z')
     for record in raw.split('\0\0'):
-        fields = dict(tuple(line.split(' ', 1)) if ' ' in line else (line, '')
-                      for line in record.split('\0') if line)
+        fields: dict[str, str] = {key: value for key, _, value in
+                                  (line.partition(' ') for line in record.split('\0') if line)}
         # A deleted worktree cannot be in use. Git calls it prunable unless it is locked.
         if 'worktree' in fields and not {'bare', 'prunable'} & fields.keys():
             path = Path(fields['worktree']).resolve()
@@ -114,8 +123,8 @@ def indexed_worktrees(repo, local_branches):
                 yield path, held
 
 
-def local_repos(root, org):
-    repos: dict[str, tuple[Path, tuple, list[str]]] = {}
+def local_repos(root: Path, org: str) -> Repos:
+    repos: Repos = {}
     for directory in sorted(root.iterdir()):
         # The same repositories as `clean-repos.sh`, whose glob skips hidden directories.
         if directory.name.startswith('.') or not (directory / '.git').is_dir():
@@ -137,15 +146,15 @@ def local_repos(root, org):
     return repos
 
 
-def open_prs(org):
+def open_prs(org: str) -> list[dict[str, Any]]:
     return search(f'org:{org} is:pr is:open archived:false', 'PullRequest', PR_FIELDS)
 
 
-def pr_identity(pr):
+def pr_identity(pr: dict[str, Any]) -> tuple[str, int]:
     return pr['repository']['nameWithOwner'], pr['number']
 
 
-def related_prs(issue, prs):
+def related_prs(issue: dict[str, Any], prs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     references = issue['closedByPullRequestsReferences']
     if references['pageInfo']['hasNextPage']:
         raise CommandError(f'too many closing PRs for {issue_key(issue)}')
@@ -158,7 +167,7 @@ def related_prs(issue, prs):
     return list(linked.values())
 
 
-def local_work(issue, prs, repos):
+def local_work(issue: dict[str, Any], prs: list[dict[str, Any]], repos: Repos) -> tuple[Path | None, Work]:
     repo = issue['repository']['nameWithOwner'].casefold()
     if repo not in repos:
         return None, []
@@ -166,7 +175,7 @@ def local_work(issue, prs, repos):
     heads = {pr['headRefName'] for pr in prs if pr['headRepository']
              and pr['headRepository']['nameWithOwner'].casefold() == repo}
     matches = {b for b in branches if b in heads or branch_number(b) == issue['number']}
-    found = [(b, p) for p, b in worktrees if b in matches]
+    found: Work = [(b, p) for p, b in worktrees if b in matches]
     found += [(None, p) for p, b in worktrees if not b and p != checkout
                and branch_number(p.name.partition('-')[2]) == issue['number']]
     checked_out = {b for b, _ in found}
@@ -175,7 +184,7 @@ def local_work(issue, prs, repos):
     return checkout, sorted(found, key=lambda pair: (pair[1] is None, pair[0] or '', str(pair[1])))
 
 
-def session_states(root, paths):
+def session_states(root: Path, paths: Iterable[Path]) -> dict[Path, tuple[str, str]]:
     paths = sorted(set(paths))
     if not paths:
         return {}
@@ -185,16 +194,16 @@ def session_states(root, paths):
     args = [arg for path in paths for arg in ('--only-path', str(path))]
     result = {}
     for line in run(SHELL, 'sessions', root, *args).splitlines():
-        prefix, path, state, detail = line.split('\t', 3)
+        prefix, reported, state, detail = line.split('\t', 3)
         if prefix != 'session' or state not in SESSION_STATES:
-            raise CommandError(f'invalid session report for {path}')
-        result[Path(path)] = (state, detail.strip())
+            raise CommandError(f'invalid session report for {reported}')
+        result[Path(reported)] = (state, detail.strip())
     if set(paths) != result.keys():
         raise CommandError(f"missing or unexpected session reports: {', '.join(map(str, set(paths) ^ result.keys()))}")
     return result
 
 
-def caller_agent(root):
+def caller_agent(root: Path) -> dict[str, Any] | None:
     output = run(SHELL, 'caller-agent', root, none_on=1)
     if output is None:
         return None
@@ -202,7 +211,7 @@ def caller_agent(root):
     return {'pid': int(pid), 'started': started, 'agent': agent}
 
 
-def process_starts():
+def process_starts() -> dict[int, str]:
     starts = {}
     # Same locale as `clean-repos.sh caller-agent`, whose start times these are compared with.
     for line in run('ps', '-axo', 'pid=,stat=,lstart=', env={**os.environ, 'LC_ALL': 'C', 'TZ': 'UTC0'}).splitlines():
@@ -212,16 +221,16 @@ def process_starts():
     return starts
 
 
-def claim_store():
+def claim_store() -> Path:
     return Path.home() / '.local/share/agent-config/issue-claims'
 
 
-def claim_path(key):
+def claim_path(key: str) -> Path:
     return claim_store() / f'{key.casefold().replace("/", "__").replace("#", "__")}.json'
 
 
 @contextmanager
-def claim_lock():
+def claim_lock() -> Iterator[None]:
     store = claim_store()
     store.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (store / '.lock').open('a') as lock:
@@ -229,11 +238,11 @@ def claim_lock():
         yield
 
 
-def same_agent(a, b):
+def same_agent(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool:
     return bool(a and b and (a['pid'], a['started']) == (b['pid'], b['started']))
 
 
-def read_claim(path, starts):
+def read_claim(path: Path, starts: dict[int, str]) -> dict[str, Any] | None:
     try:
         record = json.loads(path.read_text())
     except FileNotFoundError:
@@ -243,7 +252,7 @@ def read_claim(path, starts):
     return record if starts.get(record['pid']) == record['started'] else None
 
 
-def live_claims():
+def live_claims() -> dict[Path, dict[str, Any]]:
     claims = {}
     with claim_lock():
         starts = process_starts()
@@ -256,7 +265,7 @@ def live_claims():
     return claims
 
 
-def write_claim(path, record):
+def write_claim(path: Path, record: dict[str, Any]) -> None:
     with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as file:
         temporary = Path(file.name)
         try:
@@ -267,8 +276,8 @@ def write_claim(path, record):
             temporary.unlink(missing_ok=True)
 
 
-def latest_branch_prs(branches):
-    result = {}
+def latest_branch_prs(branches: Iterable[tuple[str, str]]) -> dict[tuple[str, str | None], Any]:
+    result: dict[tuple[str, str | None], Any] = {}
     keys = sorted(set(branches))
     for offset in range(0, len(keys), 40):
         batch = keys[offset:offset + 40]
@@ -293,7 +302,7 @@ def latest_branch_prs(branches):
     return result
 
 
-def policy_exclusions(issue, prs):
+def policy_exclusions(issue: dict[str, Any], prs: list[dict[str, Any]]) -> list[str]:
     reasons = []
     if issue['issueDependenciesSummary']['blockedBy']:
         reasons.append('blocked')
@@ -305,7 +314,7 @@ def policy_exclusions(issue, prs):
     return reasons
 
 
-def candidate(issue, priority, prs, checkout, work, latest):
+def candidate(issue: dict[str, Any], priority: str | None, prs: list[dict[str, Any]], checkout: Path | None, work: Work, latest: dict[tuple[str, str | None], Any]) -> dict[str, Any]:
     repo = issue['repository']['nameWithOwner']
     branch, path = next(((b, p) for b, p in work if not b or not latest.get((repo, b))
                          or latest[repo, b]['state'] != 'MERGED'), (None, None))
@@ -321,7 +330,7 @@ def candidate(issue, priority, prs, checkout, work, latest):
     }
 
 
-def list_issues(args):
+def list_issues(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     repos = local_repos(args.git_root, args.org)
     prs = open_prs(args.org)
     candidates, excluded = [], []
@@ -367,18 +376,18 @@ def list_issues(args):
     return {'candidates': candidates[:args.count], 'excluded': excluded, 'own_claims': own}, 0
 
 
-def required_caller(root):
+def required_caller(root: Path) -> dict[str, Any]:
     caller = caller_agent(root)
     if not caller:
         raise CommandError('no agent session above this process: nothing to reserve for')
     return caller
 
 
-def refuse(reason):
+def refuse(reason: str) -> tuple[dict[str, Any], int]:
     return {'status': 'refused', 'reason': reason}, 3
 
 
-def claim_issue(args):
+def claim_issue(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     match = ISSUE_KEY.fullmatch(args.issue)
     if match is None:
         raise CommandError(f'expected OWNER/REPO#N, got {args.issue!r}')
@@ -409,7 +418,7 @@ def claim_issue(args):
     return {'status': 'claimed', **data, 'warnings': warnings}, 0
 
 
-def release_issue(args):
+def release_issue(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     caller = required_caller(args.git_root)
     path = claim_path(args.issue)
     with claim_lock():
@@ -420,19 +429,19 @@ def release_issue(args):
     return {'status': 'released'}, 0
 
 
-def slug(value):
+def slug(value: str) -> str:
     if not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9._-]*', value) or value in {'.', '..'}:
         raise argparse.ArgumentTypeError('expected a GitHub organization or repository name')
     return value
 
 
-def issue_arg(value):
+def issue_arg(value: str) -> str:
     if not ISSUE_KEY.fullmatch(value):
         raise argparse.ArgumentTypeError('expected OWNER/REPO#N')
     return value
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description='Find and locally reserve an available GitHub issue')
     commands = parser.add_subparsers(dest='command', required=True)
     listing = commands.add_parser('list')

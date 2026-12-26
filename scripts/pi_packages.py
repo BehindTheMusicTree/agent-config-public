@@ -8,12 +8,15 @@ privileges, so only require packages you trust.
 """
 import json
 import re
+from collections.abc import Iterable
+from typing import Any
+from pathlib import Path
 
 FRAGMENT = 'settings/pi-packages.json'
 NPM_DECLARATION = re.compile(r'npm:(?:@[a-z0-9~][a-z0-9._~-]*/)?[a-z0-9~][a-z0-9._~-]*')
 
 
-def npm_name(source):
+def npm_name(source: str) -> str:
     """Return the package name of an npm source, dropping a version after the name but not the scope marker."""
     spec = source[len('npm:'):]
     start = spec.find('/') + 1 if spec.startswith('@') else 0
@@ -21,7 +24,7 @@ def npm_name(source):
     return spec if version < 0 else spec[:version]
 
 
-def load_required(roots):
+def load_required(roots: Iterable[Path]) -> list[str]:
     """Return the required declarations of the sources that ship the fragment, in source order without duplicates."""
     required = []
     for root in roots:
@@ -51,7 +54,7 @@ def load_required(roots):
     return required
 
 
-def merge_required(data, required, path):
+def merge_required(data: dict[str, Any], required: Iterable[str], path: Path) -> None:
     """Append the required declarations that no packages entry already names; mutates data (the settings object)."""
     if not required:
         return

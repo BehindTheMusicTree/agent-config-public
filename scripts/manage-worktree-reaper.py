@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from typing import Any, cast
 
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('launchd_job', Path(__file__).resolve().parent / 'launchd-job.py')
@@ -19,12 +20,12 @@ LABEL = 'org.behindthemusictree.agent-config.worktree-reaper'
 MARKER = 'launchd-worktree-reaper.plist'
 
 
-def bash_major(bash):
+def bash_major(bash: str) -> int:
     result = subprocess.run([bash, '-c', 'echo ${BASH_VERSINFO[0]}'], capture_output=True, text=True, check=True)
     return int(result.stdout.strip())
 
 
-def build_plist(active, state, git_root, interval, min_idle_minutes, path):
+def build_plist(active: Path, state: Path, git_root: Path, interval: int, min_idle_minutes: int, path: str) -> dict[str, Any]:
     if interval < 300:
         raise ValueError('Sweep interval must be at least 300 seconds')
     if min_idle_minutes < 0:
@@ -56,16 +57,16 @@ def build_plist(active, state, git_root, interval, min_idle_minutes, path):
     }
 
 
-def install(active, state, agents, git_root, interval, min_idle_minutes, path):
+def install(active: Path, state: Path, agents: Path, git_root: Path, interval: int, min_idle_minutes: int, path: str) -> Path:
     config = build_plist(active, state, git_root, interval, min_idle_minutes, path)
-    return launchd_job.install(config, agents, state / MARKER)
+    return cast(Path, launchd_job.install(config, agents, state / MARKER))
 
 
-def uninstall(state, agents):
+def uninstall(state: Path, agents: Path) -> None:
     launchd_job.uninstall(LABEL, agents, state / MARKER)
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['install', 'uninstall'])
     parser.add_argument('--state', type=Path, default=Path.home() / '.local/share/agent-config')

@@ -17,6 +17,8 @@ import os
 from pathlib import Path
 import re
 import sys
+from collections.abc import Iterable
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 POLICY_PATH = 'settings/compaction-policy.json'
@@ -61,16 +63,16 @@ _PACKAGES_SPEC.loader.exec_module(pi_packages)
 
 
 
-def is_positive_int(value):
+def is_positive_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-def add_requirement(requirements, label, pattern, kind, origin):
+def add_requirement(requirements: dict[str, dict[str, Any]], label: str, pattern: re.Pattern[str], kind: str, origin: str) -> None:
     entry = requirements.setdefault(label, {'pattern': pattern, 'origins': {}})
     entry['origins'].setdefault(kind, set()).add(origin)
 
 
-def handoff_requirements(root, requirements):
+def handoff_requirements(root: Path, requirements: dict[str, dict[str, Any]]) -> None:
     """Add the Pi models that the root's Handoff models table names in its claude and codex columns."""
     table = handoff_models.read_table(root)
     path = root / GLOBAL_PATH
@@ -94,9 +96,9 @@ def handoff_requirements(root, requirements):
             add_requirement(requirements, label, pattern, 'Handoff models', phase)
 
 
-def uncovered_pi_models(roots, windows, local=None):
+def uncovered_pi_models(roots: Iterable[Path], windows: dict[str, Any], local: dict[str, Any] | None = None) -> list[str]:
     """Describe each Pi model used by the sources whose piContextWindows key is missing."""
-    requirements: dict[str, dict] = {}
+    requirements: dict[str, dict[str, Any]] = {}
     for root in roots:
         handoff_requirements(root, requirements)
     for phase, cells in (local or {}).get('routes', {}).items():
@@ -120,7 +122,7 @@ def uncovered_pi_models(roots, windows, local=None):
     return missing
 
 
-def load_policy(roots, local=None):
+def load_policy(roots: Iterable[Path], local: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Return the validated compaction policy of the single source providing it, or None when none does."""
     roots = list(roots)
     providers = [root for root in roots if (root / POLICY_PATH).exists() or (root / POLICY_PATH).is_symlink()]
@@ -177,21 +179,21 @@ def load_policy(roots, local=None):
             'kiro_window': kiro_window, 'kiro_tokens': kiro_tokens, 'kiro_threshold': kiro_threshold}
 
 
-def refuse_unsafe(path, home):
+def refuse_unsafe(path: Path, home: Path) -> None:
     if path.is_symlink() or not path.resolve().is_relative_to(home.resolve()):
         raise ValueError(f'Refusing to edit symlinked or external file: {path}')
 
 
-def dump(data):
+def dump(data: dict[str, Any]) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False) + '\n'
 
 
-def read_json_object(path, home):
+def read_json_object(path: Path, home: Path) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """Return (snapshot, parsed object) of an optional JSON file, refusing links and non-objects."""
     refuse_unsafe(path, home)
     if not path.exists():
         return None, {}
-    snapshot = {'text': path.read_text(encoding='utf-8'), 'mode': path.stat().st_mode & 0o777}
+    snapshot: dict[str, Any] = {'text': path.read_text(encoding='utf-8'), 'mode': path.stat().st_mode & 0o777}
     try:
         data = json.loads(snapshot['text'])
     except json.JSONDecodeError as error:
@@ -201,22 +203,22 @@ def read_json_object(path, home):
     return snapshot, data
 
 
-def child_object(parent, key, path, label):
+def child_object(parent: dict[str, Any], key: str, path: Path, label: str) -> dict[str, Any]:
     value = parent.setdefault(key, {})
     if not isinstance(value, dict):
         raise ValueError(f'{path}: {label} must be an object')
     return value
 
 
-def json_change(path, before, data):
+def json_change(path: Path, before: dict[str, Any] | None, data: dict[str, Any]) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
     if before is not None and json.loads(before['text']) == data:
         return []
     return [(path, before, {'text': dump(data), 'mode': before['mode'] if before else 0o600})]
 
 
-def prepare_pi(policy, pi_home, required=()):
+def prepare_pi(policy: dict[str, Any] | None, pi_home: Path, required: Iterable[str] = ()) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
     """Return the Pi changes of the compaction policy (None when absent) and the required packages, one settings write."""
-    changes: list[tuple] = []
+    changes: list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]] = []
     path = pi_home / 'settings.json'
     if policy is None and not required:
         return changes
@@ -244,12 +246,12 @@ def prepare_pi(policy, pi_home, required=()):
     return changes
 
 
-def kiro_threshold_value(threshold):
+def kiro_threshold_value(threshold: Decimal) -> int | float:
     """Return the threshold as a JSON number: an integer when whole, else a float with at most two decimals."""
     return int(threshold) if threshold == threshold.to_integral_value() else float(threshold)
 
 
-def prepare_kiro(policy, kiro_home):
+def prepare_kiro(policy: dict[str, Any], kiro_home: Path) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
     """Manage Kiro's global threshold and keep automatic compaction on; no-op without kiroContextWindow."""
     if policy['kiro_threshold'] is None:
         return []
@@ -260,7 +262,7 @@ def prepare_kiro(policy, kiro_home):
     return json_change(path, before, data)
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--pi-home', type=Path, help='also manage Pi compaction and declared windows there')
     parser.add_argument('--kiro-home', type=Path, help='also manage the Kiro compaction threshold there')

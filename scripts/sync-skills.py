@@ -7,22 +7,26 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+from collections.abc import Iterable
+from typing import Any
 
 STATE = '.agent-config-skills.json'
+# (link, current target, wanted target); None means the link is absent.
+SkillChanges = list[tuple[Path, str | None, str | None]]
 
 
-class DesiredSkills(dict):
-    def __init__(self, links, owners, sources):
+class DesiredSkills(dict[str, str]):
+    def __init__(self, links: dict[str, str], owners: Any, sources: Any) -> None:
         super().__init__(links)
         self.owners = owners
         self.sources = sorted(sources)
 
 
-def plan(source, destination, adopt_from=None):
+def plan(source: Path, destination: Path, adopt_from: str | None = None) -> tuple[dict[str, str], SkillChanges]:
     return plan_sources({'default': source}, destination, adopt_from, legacy=True)
 
 
-def plan_sources(sources, destination, adopt_from=None, *, legacy=False, remove_sources=()):
+def plan_sources(sources: dict[str, Path], destination: Path, adopt_from: str | None = None, *, legacy: bool = False, remove_sources: Iterable[Path] = ()) -> tuple[dict[str, str], SkillChanges]:
     destination = destination.resolve()
     desired = {}
     owners: dict[str, str] = {}
@@ -103,15 +107,15 @@ def plan_sources(sources, destination, adopt_from=None, *, legacy=False, remove_
         recorded = previous.get(name)
         if recorded is not None and current != recorded:
             raise ValueError(f'Managed link was modified or removed: {link}')
-        target = desired.get(name)
-        if recorded is None and current is not None and current != target:
+        wanted = desired.get(name)
+        if recorded is None and current is not None and current != wanted:
             raise ValueError(f'Refusing to replace unmanaged link: {link}')
-        if current != target:
-            changes.append((link, current, target))
+        if current != wanted:
+            changes.append((link, current, wanted))
     return (desired if legacy else DesiredSkills(desired, owners, sources)), changes
 
 
-def replace_link(link, target):
+def replace_link(link: Path, target: str | None) -> None:
     if target is None:
         link.unlink(missing_ok=True)
         return
@@ -125,7 +129,7 @@ def replace_link(link, target):
         Path(temporary).unlink(missing_ok=True)
 
 
-def apply(destination, desired, changes):
+def apply(destination: Path, desired: dict[str, str], changes: SkillChanges) -> None:
     destination.mkdir(parents=True, exist_ok=True)
     applied = []
     try:
@@ -152,7 +156,7 @@ def apply(destination, desired, changes):
         raise
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--source-name', help='stable identifier for the primary source')

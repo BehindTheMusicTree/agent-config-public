@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 import shlex
 import sys
+from typing import Any
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,7 +24,7 @@ MARKER = 'Managed by agent-config: automatic handoff. Do not edit.'
 TIMEOUT = 10
 
 
-def render(root):
+def render(root: Path) -> str:
     command = shlex.quote(str((root / SCRIPT).resolve()))
     hooks = [
         {'name': 'agent-config handoff: cancel compaction', 'description': MARKER, 'trigger': 'PreCompact',
@@ -34,7 +35,7 @@ def render(root):
     return json.dumps({'version': 'v1', 'hooks': hooks}, indent=2) + '\n'
 
 
-def is_managed(text):
+def is_managed(text: str) -> bool:
     try:
         data = json.loads(text)
     except ValueError:
@@ -44,7 +45,7 @@ def is_managed(text):
             and all(isinstance(hook, dict) and hook.get('description') == MARKER for hook in hooks))
 
 
-def prepare(kiro_home, root=ROOT):
+def prepare(kiro_home: Path, root: Path = ROOT) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
     """Return (path, before, after) snapshots compatible with install-instructions.apply()."""
     if not (root / SCRIPT).is_file():
         raise ValueError(f'Missing Kiro handoff hook: {root / SCRIPT}')
@@ -52,7 +53,7 @@ def prepare(kiro_home, root=ROOT):
     if path.is_symlink() or not path.resolve().is_relative_to(kiro_home.resolve()):
         raise ValueError(f'Refusing to edit symlinked or external Kiro hooks file: {path}')
     text = render(root)
-    before = None
+    before: dict[str, Any] | None = None
     if path.exists():
         before = {'text': path.read_text(encoding='utf-8'), 'mode': path.stat().st_mode & 0o777}
         if not is_managed(before['text']):
@@ -62,7 +63,7 @@ def prepare(kiro_home, root=ROOT):
     return [(path, before, {'text': text, 'mode': before['mode'] if before else 0o644})]
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--kiro-home', type=Path, default=Path.home() / '.kiro')
     mode = parser.add_mutually_exclusive_group()
