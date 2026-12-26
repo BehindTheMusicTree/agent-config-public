@@ -6,7 +6,7 @@ Released under the [MIT license](LICENSE).
 
 ## Development
 
-Use Python 3.10 or later. Create a virtual environment, install `requirements-dev.txt`, then run `scripts/lint.sh`. ShellCheck is required for shell lint.
+Use Python 3.10 or later. Create a virtual environment, install `requirements-dev.txt`, then run `scripts/lint.sh`, which also checks types with mypy. ShellCheck is required for shell lint.
 
 ## Install public skills
 

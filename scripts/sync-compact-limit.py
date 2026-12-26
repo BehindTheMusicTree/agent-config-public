@@ -32,19 +32,29 @@ CODEX_MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 # Set before the local imports below: the snapshot must not gain bytecode caches.
 sys.dont_write_bytecode = True
 _ROUTES_SPEC = importlib.util.spec_from_file_location('pi_routes', Path(__file__).resolve().parent / 'pi_routes.py')
+if _ROUTES_SPEC is None or _ROUTES_SPEC.loader is None:
+    raise ImportError('Cannot load pi_routes.py')
 pi_routes = importlib.util.module_from_spec(_ROUTES_SPEC)
 _ROUTES_SPEC.loader.exec_module(pi_routes)
 _REVIEW_SPEC = importlib.util.spec_from_file_location('review_models', Path(__file__).resolve().parent / 'review_models.py')
+if _REVIEW_SPEC is None or _REVIEW_SPEC.loader is None:
+    raise ImportError('Cannot load review_models.py')
 review_models = importlib.util.module_from_spec(_REVIEW_SPEC)
 _REVIEW_SPEC.loader.exec_module(review_models)
 _CONTEXT_SPEC = importlib.util.spec_from_file_location('context_size', Path(__file__).resolve().parent / 'context-size.py')
+if _CONTEXT_SPEC is None or _CONTEXT_SPEC.loader is None:
+    raise ImportError('Cannot load context-size.py')
 context_size = importlib.util.module_from_spec(_CONTEXT_SPEC)
 _CONTEXT_SPEC.loader.exec_module(context_size)
 OFFER_PATH = 'references/handoff-offer.json'
 _HANDOFF_SPEC = importlib.util.spec_from_file_location('handoff_models', Path(__file__).resolve().parent / 'handoff_models.py')
+if _HANDOFF_SPEC is None or _HANDOFF_SPEC.loader is None:
+    raise ImportError('Cannot load handoff_models.py')
 handoff_models = importlib.util.module_from_spec(_HANDOFF_SPEC)
 _HANDOFF_SPEC.loader.exec_module(handoff_models)
 _PACKAGES_SPEC = importlib.util.spec_from_file_location('pi_packages', Path(__file__).resolve().parent / 'pi_packages.py')
+if _PACKAGES_SPEC is None or _PACKAGES_SPEC.loader is None:
+    raise ImportError('Cannot load pi_packages.py')
 pi_packages = importlib.util.module_from_spec(_PACKAGES_SPEC)
 _PACKAGES_SPEC.loader.exec_module(pi_packages)
 
@@ -86,7 +96,7 @@ def handoff_requirements(root, requirements):
 
 def uncovered_pi_models(roots, windows, local=None):
     """Describe each Pi model used by the sources whose piContextWindows key is missing."""
-    requirements = {}
+    requirements: dict[str, dict] = {}
     for root in roots:
         handoff_requirements(root, requirements)
     for phase, cells in (local or {}).get('routes', {}).items():
@@ -206,7 +216,7 @@ def json_change(path, before, data):
 
 def prepare_pi(policy, pi_home, required=()):
     """Return the Pi changes of the compaction policy (None when absent) and the required packages, one settings write."""
-    changes = []
+    changes: list[tuple] = []
     path = pi_home / 'settings.json'
     if policy is None and not required:
         return changes
@@ -278,6 +288,8 @@ def main():
         return 0
     if args.apply:
         spec = importlib.util.spec_from_file_location('global_instructions', ROOT / 'scripts/install-instructions.py')
+        if spec is None or spec.loader is None:
+            raise ImportError('Cannot load install-instructions.py')
         instructions = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(instructions)
         instructions.apply(changes)

@@ -10,6 +10,8 @@ import sys
 
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('launchd_job', Path(__file__).resolve().parent / 'launchd-job.py')
+if spec is None or spec.loader is None:
+    raise ImportError('Cannot load launchd-job.py')
 launchd_job = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launchd_job)
 

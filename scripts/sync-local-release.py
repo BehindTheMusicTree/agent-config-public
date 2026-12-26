@@ -17,6 +17,8 @@ AGENTS = ('kiro', 'pi')
 
 def load(name, filename):
     spec = importlib.util.spec_from_file_location(name, ROOT / 'scripts' / filename)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'Cannot load {filename}')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -41,7 +43,7 @@ def selected_homes(homes):
     enabled = {agent: Path(home).expanduser().resolve() for agent, home in homes.items() if home is not None}
     if not enabled:
         raise ValueError('Select at least one agent home: kiro or pi')
-    destinations = {}
+    destinations: dict[Path, str] = {}
     for agent in AGENTS:
         if agent not in enabled:
             continue

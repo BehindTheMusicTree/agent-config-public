@@ -83,7 +83,7 @@ def load_released(roots):
     models = data['models']
     if not isinstance(models, dict) or not models:
         raise ValueError(f'{path}: models must be a non-empty object')
-    matrix = {}
+    matrix: dict[str, dict[str, tuple[str, str]]] = {}
     for provider, cells in models.items():
         if provider not in PROVIDERS:
             raise ValueError(f'{path}: unknown provider {provider!r}; expected one of {", ".join(PROVIDERS)}')
@@ -98,6 +98,8 @@ def load_released(roots):
 def kiro_model(model):
     """Kiro catalog ID of a Claude model: the version separator is a dot (claude-sonnet-5-6 -> claude-sonnet-5.6)."""
     match = CLAUDE_FAMILY.fullmatch(model)
+    if match is None:
+        raise ValueError(f'{model!r} is not a claude-<haiku|sonnet|opus>-<version> model ID')
     return f'claude-{match.group(1)}-' + re.sub(r'(?<=\d)-(?=\d)', '.', match.group(2))
 
 

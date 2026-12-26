@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import TypedDict
 
 sys.dont_write_bytecode = True
 MANIFEST = '.agent-config-external.json'
@@ -32,8 +33,18 @@ KIRO_STEERING_TEXT = (
 TIMEOUT = 300
 # Pinned generator release: a different graphify version would produce different skill files.
 GRAPHIFY_VERSION = '0.9.129'
+
+
+class Provider(TypedDict):
+    command: str
+    package: str
+    version: str
+    skill: str
+    agents: dict[str, tuple[str, str]]
+
+
 # Agent name -> (graphify platform, skill directory relative to the generator's HOME).
-PROVIDERS = {
+PROVIDERS: dict[str, Provider] = {
     'graphify': {
         'command': 'graphify',
         'package': 'graphifyy',
@@ -133,6 +144,8 @@ def generate(provider, agent, warn):
         warn(f'Warning: skill={provider} agent={agent}: {problem}; skipped')
         return None
     executable = shutil.which(spec['command'])
+    if executable is None:
+        raise ValueError(f'skill={provider} agent={agent}: {spec["command"]} disappeared from PATH')
     platform, skill_dir = spec['agents'][agent]
     with tempfile.TemporaryDirectory(prefix='agent-config-skill-') as scratch:
         scratch_path = Path(scratch)
@@ -213,7 +226,7 @@ def prepare_home(provider, agent, home, warn):
         steering_change, steering_digest = kiro_steering(home, entry.get('kiro_steering_sha256'))
     if manifest_path.name in files:
         raise ValueError(f'skill={provider}: reserved manifest name in generated files')
-    changes = []
+    changes: list[tuple[Path, dict | None, dict | None]] = []
     new_files = {}
     base = skills_dir / provider
     if base.is_symlink():
@@ -242,12 +255,11 @@ def prepare_home(provider, agent, home, warn):
         manifest['skills'][provider] = new_entry
     else:
         manifest['skills'].pop(provider, None)
-    before = manifest_before
-    after = {'text': json.dumps(manifest, indent=2, sort_keys=True) + '\n', 'mode': 0o644} if manifest['skills'] else None
-    if after and manifest_before:
-        after['mode'] = manifest_before['mode']
-    if before != after:
-        changes.append((manifest_path, before, after))
+    manifest_after = {'text': json.dumps(manifest, indent=2, sort_keys=True) + '\n', 'mode': 0o644} if manifest['skills'] else None
+    if manifest_after and manifest_before:
+        manifest_after['mode'] = manifest_before['mode']
+    if manifest_before != manifest_after:
+        changes.append((manifest_path, manifest_before, manifest_after))
     return changes
 
 

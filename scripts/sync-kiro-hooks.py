@@ -76,6 +76,8 @@ def main():
     path = changes[0][0]
     if args.apply:
         spec = importlib.util.spec_from_file_location('global_instructions', ROOT / 'scripts/install-instructions.py')
+        if spec is None or spec.loader is None:
+            raise ImportError('Cannot load install-instructions.py')
         instructions = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(instructions)
         instructions.apply(changes)

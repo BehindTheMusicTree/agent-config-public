@@ -222,7 +222,8 @@ def job_blocks(text):
     start = next((i for i, line in enumerate(lines) if re.match(r'^jobs:\s*(?:#.*)?$', line)), None)
     if start is None:
         return []
-    blocks, indent = [], None
+    blocks: list[list[str]] = []
+    indent = None
     for line in lines[start + 1:]:
         if not line.strip() or line.lstrip().startswith('#'):
             if blocks:

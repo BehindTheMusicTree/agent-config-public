@@ -58,7 +58,7 @@ def parse_routes(path, routes, label):
 def parse_profiles(path, profiles, routes):
     if not isinstance(profiles, dict) or not profiles:
         raise ValueError(f'{path}: "boostRoutes" must map providers to routes')
-    parsed = {}
+    parsed: dict[str, dict] = {}
     for provider, modes in profiles.items():
         if provider not in PROVIDER_EFFORTS:
             raise ValueError(f'{path}: "boostRoutes" has unknown provider {provider!r}; expected one of {", ".join(PROVIDER_EFFORTS)}')

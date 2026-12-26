@@ -1655,6 +1655,8 @@ export default function (pi: ExtensionAPI) {
 
 def _load(name, filename):
     spec = importlib.util.spec_from_file_location(name, ROOT / 'scripts' / filename)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'Cannot load {filename}')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -1889,6 +1891,8 @@ def main():
         return 0
     if args.apply:
         spec = importlib.util.spec_from_file_location('global_instructions', ROOT / 'scripts/install-instructions.py')
+        if spec is None or spec.loader is None:
+            raise ImportError('Cannot load install-instructions.py')
         instructions = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(instructions)
         instructions.apply(changes)
