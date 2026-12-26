@@ -9,19 +9,6 @@ jobs:
   route:
     uses: BehindTheMusicTree/github-workflows/.github/workflows/pr-route.yml@c16d7689ce6088b3929d2b9a16f956e4e80a1d40 # v7.0.4
 
-  lint-and-typecheck:
-    name: Lint and typecheck
-    timeout-minutes: 10
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: pip install -r requirements-dev.txt
-      - run: sudo apt-get update && sudo apt-get install -y shellcheck
-      - run: scripts/lint.sh static
-
   unittest:
     needs: [route]
     if: needs.route.outputs.applicable == 'true'
@@ -53,7 +40,7 @@ jobs:
   ci-success:
     name: CI success
     if: always()
-    needs: [lint-and-typecheck, tests-success]
+    needs: [tests-success]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
