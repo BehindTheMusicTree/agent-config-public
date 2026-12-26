@@ -39,7 +39,7 @@ def refuse_foreign_job(label: str, target: Path) -> bool:
 def install(config: dict[str, Any], agents: Path, marker: Path) -> Path:
     if sys.platform != 'darwin':
         raise ValueError('Automatic scheduling is supported on macOS only')
-    label: str = config['Label']
+    label: str = config['Label']  # type: ignore[unreachable, unused-ignore]  # unreachable when mypy checks for Linux, as in CI
     target = agents / (label + '.plist')
     data = plistlib.dumps(config)
     if target.is_symlink() or marker.is_symlink():
