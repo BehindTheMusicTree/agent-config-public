@@ -75,7 +75,7 @@ def fetch_tag(remote: str, tag: str, directory: Path) -> None:
                    check=True, capture_output=True)
 
 
-def prepare_remote(repo: str, version: str, releases: Path) -> Path:
+def prepare_remote(repo: str, version: str | None, releases: Path) -> Path:
     tag = published_tag(repo, version)
     with tempfile.TemporaryDirectory(prefix='agent-config-remote-') as temp:
         checkout = Path(temp) / 'repository.git'
@@ -83,7 +83,7 @@ def prepare_remote(repo: str, version: str, releases: Path) -> Path:
         return cast(Path, release.prepare(checkout, tag, releases))
 
 
-def verify_repository(repo: str, expected_id: int) -> None:
+def verify_repository(repo: str, expected_id: object) -> None:
     if not isinstance(expected_id, str) or not re.fullmatch(r'R_[A-Za-z0-9_-]+', expected_id):
         raise ValueError(f'Invalid immutable repository id: {repo}')
     result = subprocess.run(['gh', 'repo', 'view', repo, '--json', 'id,nameWithOwner'],
@@ -93,7 +93,7 @@ def verify_repository(repo: str, expected_id: int) -> None:
         raise ValueError(f'Repository identity changed; update the profile explicitly: {repo}')
 
 
-def prepare_profile(profile: str, releases: Path) -> dict[str, Path]:
+def prepare_profile(profile: object, releases: Path) -> dict[str, Path]:
     if not isinstance(profile, dict) or set(profile) != {'version', 'public', 'private'} or profile['version'] != 1:
         raise ValueError('Invalid release profile')
     public = profile['public']
@@ -347,7 +347,7 @@ def record_active_profile(base: Path, sources: dict[str, Path]) -> None:
             Path(filename).unlink(missing_ok=True)
 
 
-def synchronize_profile(profile: str, releases: Path, homes: dict[str, Path], adopt_from: str | None = None, install_cli: bool = False) -> dict[str, Path]:
+def synchronize_profile(profile: object, releases: Path, homes: dict[str, Path], adopt_from: str | None = None, install_cli: bool = False) -> dict[str, Path]:
     with synchronization_lock(releases):
         state = releases.parent / 'active-sources.json'
         if state.is_symlink() or (state.exists() and not state.is_file()):
@@ -394,7 +394,7 @@ def synchronize_profile(profile: str, releases: Path, homes: dict[str, Path], ad
         return sources
 
 
-def check_profile(profile: str, releases: Path, homes: dict[str, Path], require_cli: bool = True) -> dict[str, Path]:
+def check_profile(profile: object, releases: Path, homes: dict[str, Path], require_cli: bool = True) -> dict[str, Path]:
     sources = active_sources(releases)
     active = releases.parent / 'current-profile'
     if not active.is_symlink() or active.resolve() != sources['public']:
