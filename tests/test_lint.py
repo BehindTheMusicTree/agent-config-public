@@ -10,7 +10,7 @@ LINT = Path(__file__).resolve().parents[1] / 'scripts' / 'lint.sh'
 
 
 class LintInterpreterTests(unittest.TestCase):
-    def run_lint(self, with_venv):
+    def run_lint(self, with_venv, mode='unittest'):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / 'repo'
             (root / 'scripts').mkdir(parents=True)
@@ -27,9 +27,14 @@ class LintInterpreterTests(unittest.TestCase):
                 path.write_text(f'#!/bin/sh\necho "{label} $*" >> "{calls}"\n')
                 path.chmod(path.stat().st_mode | stat.S_IXUSR)
             env = {**os.environ, 'PATH': f'{stubs}:/usr/bin:/bin:/usr/sbin:/sbin'}
-            subprocess.run(['bash', str(root / 'scripts' / 'lint.sh'), 'unittest'],
+            subprocess.run(['bash', str(root / 'scripts' / 'lint.sh'), mode],
                            cwd=root, env=env, text=True, capture_output=True, check=True)
             return calls.read_text().splitlines() if calls.exists() else []
+
+    def test_static_checks_linux_and_macos(self):
+        calls = self.run_lint(with_venv=False, mode='static')
+        self.assertIn('python3 -m mypy --platform linux', calls)
+        self.assertIn('python3 -m mypy --platform darwin', calls)
 
     def test_uses_worktree_venv_when_present(self):
         self.assertEqual(self.run_lint(with_venv=True),

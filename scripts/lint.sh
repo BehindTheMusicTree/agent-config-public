@@ -16,7 +16,8 @@ esac
 if [[ "$mode" != unittest ]]; then
   "$python" scripts/validate.py
   "$python" scripts/render-workflows.py
-  "$python" -m mypy
+  "$python" -m mypy --platform linux
+  "$python" -m mypy --platform darwin
   for file in scripts/*.sh; do bash -n "$file"; done
   if command -v shellcheck >/dev/null 2>&1; then
     shellcheck --severity=warning scripts/*.sh
