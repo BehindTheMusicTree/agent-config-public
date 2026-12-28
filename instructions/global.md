@@ -16,3 +16,11 @@
 
 - Each task works in its own git worktree branched from the integration branch, subagent tasks included; never share a checkout with another session.
 - Create it only with the `new-worktree` skill, which runs `scripts/new-worktree-setup.sh <branch-name> [<base-ref>]` and places the checkout under `<main>/.worktrees/<slug>`. Never use a raw `git worktree add`, even with the same arguments, and stop on `status=blocked` instead of working around it.
+
+## Installed configuration
+
+This section covers the client homes (`~/.pi/agent`, `~/.kiro`); skills and prompts that a repository commits follow its own conventions.
+
+- Skills are added, changed and removed only in their shared source, public or private, through a pull request; the installer then installs, updates or removes them. Never create, edit or delete a skill in a client's skills directory, and never edit the instructions, extensions or hooks that the installer wrote.
+- agent-config installs no prompt templates: make a reusable command a skill in a source, not a file in a client's prompt directory.
+- When you find a skill or prompt that the installer does not manage, report it and ask the user whether to move it into a source or delete it; delete it only with their approval, and do not add installer code for an entry it never installed. The graphify skill is managed; client settings and user-installed packages are not covered by this section.
