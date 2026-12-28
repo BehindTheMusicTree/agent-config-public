@@ -331,6 +331,10 @@ def candidate(issue: dict[str, Any], priority: str | None, prs: list[dict[str, A
 
 
 def list_issues(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    if args.repo:
+        # The search answers an unknown repository with no result; this lookup makes it an error.
+        graphql('query($owner:String!, $repo:String!){repository(owner:$owner, name:$repo){id}}',
+                owner=args.org, repo=args.repo)
     repos = local_repos(args.git_root, args.org)
     prs = open_prs(args.org)
     candidates, excluded = [], []
@@ -338,7 +342,8 @@ def list_issues(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     claims = live_claims()
     own = [claim['issue'] for claim in claims.values() if same_agent(claim, caller)]
     filters = ' '.join([*(f'-label:{json.dumps(label)}' for label in args.exclude_label),
-                        *(f'-repo:{args.org}/{repo}' for repo in args.exclude_repo)])
+                        *(f'-repo:{args.org}/{repo}' for repo in args.exclude_repo),
+                        *([f'repo:{args.org}/{args.repo}'] if args.repo else [])])
     seen = set()
     for priority in args.priority:
         query = f'org:{args.org} is:issue is:open archived:false field.priority:{json.dumps(priority)} {filters}'
@@ -449,7 +454,9 @@ def main() -> int:
     listing.add_argument('--priority', action='append', required=True)
     listing.add_argument('--count', type=int, required=True)
     listing.add_argument('--exclude-label', action='append', default=[])
-    listing.add_argument('--exclude-repo', action='append', type=slug, default=[])
+    repositories = listing.add_mutually_exclusive_group()
+    repositories.add_argument('--repo', type=slug)
+    repositories.add_argument('--exclude-repo', action='append', type=slug, default=[])
     for name in ('claim', 'release'):
         commands.add_parser(name).add_argument('issue', type=issue_arg)
     for command in commands.choices.values():

@@ -33,6 +33,11 @@ if 'search(' in query:
         with open(os.environ['FAKE_DATA'] + '.log', 'a') as log:
             log.write(q + '\\n')
         out = page([i for i in data['issues'] if i['priority'] == priority])
+elif 'repository(owner:$owner, name:$repo){id}' in query:
+    if data.get('missing_repo'):
+        print(json.dumps({'errors': [{'type': 'NOT_FOUND'}], 'data': {'repository': None}}))
+        sys.exit(1)
+    out = {'repository': {'id': 'R'}}
 elif 'issue(number' in query:
     key = f"{args['owner']}/{args['repo']}#{args['number']}"
     found = [i for i in data['issues'] if f"{i['repository']['nameWithOwner']}#{i['number']}" == key]
@@ -247,6 +252,22 @@ class NextIssueTests(unittest.TestCase):
         query = Path(f'{self.data_file}.log').read_text()
         self.assertIn('-label:"needs-info"', query)
         self.assertIn('-repo:acme/business', query)
+
+    def test_repo_filter_reaches_the_search(self):
+        self.listing('--repo', 'app')
+        for query in Path(f'{self.data_file}.log').read_text().splitlines():
+            self.assertIn('org:acme', query)
+            self.assertIn(' repo:acme/app', query)
+
+    def test_repo_filter_refuses_an_unknown_repository(self):
+        self.data['missing_repo'] = True
+        out, err = self.call('list', '--org', 'acme', '--priority', 'High', '--count', '1', '--repo', 'nope', code=1)
+        self.assertEqual(out, '')
+        self.assertIn('next-issue:', err)
+
+    def test_repo_and_exclude_repo_are_exclusive(self):
+        self.call('list', '--org', 'acme', '--priority', 'High', '--count', '1',
+                  '--repo', 'app', '--exclude-repo', 'business', code=2)
 
     def test_failures_produce_no_partial_output(self):
         app = self.repo()
