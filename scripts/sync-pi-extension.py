@@ -8,8 +8,8 @@ the next call, and calls outside any git repository are not forwarded. When the 
 has a graph, it adds a graphify section with the
 advice of scripts/graphify-notice.txt to the system prompt. It does not annotate tool results: Pi sessions
 set such a note aside, because most of their searches are line-level work that graphify does not replace
-(#238). It never blocks a tool call. Only the file named NAME is managed, and only while it starts with
-MARKER.
+(#238). It never blocks a tool call. Only the file names the release ships are
+managed, each only while it starts with its marker.
 
 A synchronization also removes an agent-config-*.ts extension that the release no longer ships, only while its first
 line matches RETIRED_MARKER; any other file is left in place.
@@ -35,7 +35,6 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import sys
 import tempfile
 import uuid
@@ -1848,7 +1847,7 @@ def _retired(pi_home: Path, shipped: set[str]) -> list[tuple[Path, dict[str, Any
         except UnicodeDecodeError:
             continue
         if RETIRED_MARKER.match(text.split('\n', 1)[0]):
-            changes.append((path, {'text': text, 'mode': stat.S_IMODE(path.stat().st_mode)}, None))
+            changes.append((path, {'text': text, 'mode': path.stat().st_mode & 0o777}, None))
     return changes
 
 

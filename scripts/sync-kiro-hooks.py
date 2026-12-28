@@ -17,7 +17,6 @@ import json
 from pathlib import Path
 import re
 import shlex
-import stat
 import sys
 from typing import Any
 
@@ -69,7 +68,7 @@ def _retired(kiro_home: Path) -> list[tuple[Path, dict[str, Any], None]]:
         except UnicodeDecodeError:
             continue
         if is_managed(text, RETIRED_MARKER):
-            changes.append((path, {'text': text, 'mode': stat.S_IMODE(path.stat().st_mode)}, None))
+            changes.append((path, {'text': text, 'mode': path.stat().st_mode & 0o777}, None))
     return changes
 
 
