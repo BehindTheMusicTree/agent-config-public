@@ -16,3 +16,8 @@
 
 - Each task works in its own git worktree branched from the integration branch, subagent tasks included; never share a checkout with another session.
 - Create it only with the `new-worktree` skill, which runs `scripts/new-worktree-setup.sh <branch-name> [<base-ref>]` and places the checkout under `<main>/.worktrees/<slug>`. Never use a raw `git worktree add`, even with the same arguments, and stop on `status=blocked` instead of working around it.
+
+## Installed configuration
+
+- Skills, prompts, extensions and instructions in the client homes (`~/.pi/agent`, `~/.kiro`) are installation outputs: never create, edit or delete them there. Change their shared source, public or private, in a pull request; only the installer then installs, updates or removes them.
+- The installer removes only what it installed. When you find an entry it does not manage, report it and ask the user whether to move it into a source or delete it by hand; do not add installer code to delete it. Client settings and the entries of user-installed packages are not covered by this section.
