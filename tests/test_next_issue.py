@@ -33,11 +33,11 @@ if 'search(' in query:
         with open(os.environ['FAKE_DATA'] + '.log', 'a') as log:
             log.write(q + '\\n')
         out = page([i for i in data['issues'] if i['priority'] == priority])
-elif 'repository(owner:$owner, name:$repo){id}' in query:
+elif 'repository(owner:$owner, name:$repo){nameWithOwner}' in query:
     if data.get('missing_repo'):
         print(json.dumps({'errors': [{'type': 'NOT_FOUND'}], 'data': {'repository': None}}))
         sys.exit(1)
-    out = {'repository': {'id': 'R'}}
+    out = {'repository': {'nameWithOwner': data.get('renamed_to', f"{args['owner']}/{args['repo']}")}}
 elif 'issue(number' in query:
     key = f"{args['owner']}/{args['repo']}#{args['number']}"
     found = [i for i in data['issues'] if f"{i['repository']['nameWithOwner']}#{i['number']}" == key]
@@ -264,6 +264,12 @@ class NextIssueTests(unittest.TestCase):
         out, err = self.call('list', '--org', 'acme', '--priority', 'High', '--count', '1', '--repo', 'nope', code=1)
         self.assertEqual(out, '')
         self.assertIn('next-issue:', err)
+
+    def test_repo_filter_refuses_a_renamed_repository(self):
+        self.data['renamed_to'] = 'acme/new-app'
+        out, err = self.call('list', '--org', 'acme', '--priority', 'High', '--count', '1', '--repo', 'app', code=1)
+        self.assertEqual(out, '')
+        self.assertIn('acme/new-app', err)
 
     def test_repo_and_exclude_repo_are_exclusive(self):
         self.call('list', '--org', 'acme', '--priority', 'High', '--count', '1',

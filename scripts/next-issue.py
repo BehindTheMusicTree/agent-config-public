@@ -332,9 +332,12 @@ def candidate(issue: dict[str, Any], priority: str | None, prs: list[dict[str, A
 
 def list_issues(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if args.repo:
-        # The search answers an unknown repository with no result; this lookup makes it an error.
-        graphql('query($owner:String!, $repo:String!){repository(owner:$owner, name:$repo){id}}',
-                owner=args.org, repo=args.repo)
+        # Next to org:, the search ignores a repo: it cannot resolve, including a renamed one, and returns
+        # the whole organization. The lookup follows renames, so the returned name must match.
+        query = 'query($owner:String!, $repo:String!){repository(owner:$owner, name:$repo){nameWithOwner}}'
+        found = graphql(query, owner=args.org, repo=args.repo)['repository']['nameWithOwner']
+        if found.casefold() != f'{args.org}/{args.repo}'.casefold():
+            raise CommandError(f'repository {args.org}/{args.repo} is now {found}')
     repos = local_repos(args.git_root, args.org)
     prs = open_prs(args.org)
     candidates, excluded = [], []
