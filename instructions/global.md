@@ -19,5 +19,6 @@
 
 ## Installed configuration
 
-- Skills, prompts, extensions and instructions in the client homes (`~/.pi/agent`, `~/.kiro`) are installation outputs: never create, edit or delete them there. Change their shared source, public or private, in a pull request; only the installer then installs, updates or removes them.
-- The installer removes only what it installed. When you find an entry it does not manage, report it and ask the user whether to move it into a source or delete it by hand; do not add installer code to delete it. Client settings and the entries of user-installed packages are not covered by this section.
+- Skills are added, changed and removed only in their shared source, public or private, through a pull request; the installer then installs, updates or removes them. Never create, edit or delete a skill in a client's skills directory, and never edit the instructions, extensions or hooks that the installer wrote.
+- agent-config installs no prompt templates: make a reusable command a skill in a source, not a file in a client's prompt directory.
+- When you find a skill or prompt that the installer does not manage, report it and ask the user whether to move it into a source or delete it; delete it only with their approval, and do not add installer code for an entry it never installed. The graphify skill is managed; client settings and user-installed packages are not covered by this section.
