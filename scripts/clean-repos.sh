@@ -78,6 +78,10 @@
 # git-root defaults to ~/git.
 set -euo pipefail
 
+# Git localizes the messages this script matches, safety checks included (fsck's "unreachable commit").
+# LC_ALL, not LC_MESSAGES: a caller's LC_ALL would override the latter.
+export LC_ALL=C
+
 usage='usage: clean-repos.sh <scan|apply|sessions|caller-agent> [git-root] [options]'
 mode="${1:?$usage}"
 shift
