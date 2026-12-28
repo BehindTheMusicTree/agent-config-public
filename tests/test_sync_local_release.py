@@ -360,6 +360,74 @@ class LocalReleaseTests(unittest.TestCase):
         self.assertFalse((failed / 'extensions' / sync.pi_extension.HANDOFF_NAME).exists())
         self.assertFalse((failed / 'extensions' / sync.pi_extension.NAME).exists())
 
+    def test_retired_managed_files_are_reported_then_removed(self):
+        source = self.execute()
+        extension = self.pi / 'extensions/agent-config-old.ts'
+        extension.write_text('// Managed by agent-config: old thing. Do not edit.\nexport {}\n')
+        hook = self.kiro / 'hooks/agent-config-old.json'
+        hook.write_text(json.dumps({'hooks': [{'description': 'Managed by agent-config: old thing. Do not edit.'}]}))
+        self.assertEqual(sync.pi_drift({'public': source}, self.pi), [extension])
+        self.assertEqual(sync.kiro_drift({'default': source}, self.kiro), [hook])
+        token = (self.pi / sync.pi_extension.RELOAD_TOKEN).read_text()
+        self.execute()
+        self.assertFalse(extension.exists())
+        self.assertFalse(hook.exists())
+        self.assertNotEqual((self.pi / sync.pi_extension.RELOAD_TOKEN).read_text(), token)
+        self.assertEqual(sync.pi_drift({'public': source}, self.pi), [])
+        self.assertEqual(sync.kiro_drift({'default': source}, self.kiro), [])
+
+    def test_a_failed_synchronization_restores_removed_files(self):
+        self.execute()
+        extension = self.pi / 'extensions/agent-config-old.ts'
+        extension.write_text('// Managed by agent-config: old thing. Do not edit.\n')
+        extension.chmod(0o640)
+        write = sync.instructions.write_snapshot
+        removed = []
+
+        def fail_after_removal(path, value):
+            if path == extension and value is None:
+                removed.append(path)
+                write(path, value)
+            elif removed and path != extension:
+                removed.clear()
+                raise OSError('disk full')
+            else:
+                write(path, value)
+
+        (self.kiro / 'hooks/agent-config-handoff.json').unlink()
+        with patch.object(sync.instructions, 'write_snapshot', side_effect=fail_after_removal):
+            with self.assertRaisesRegex(OSError, 'disk full'):
+                self.execute()
+        self.assertEqual(extension.read_text(), '// Managed by agent-config: old thing. Do not edit.\n')
+        self.assertEqual(extension.stat().st_mode & 0o777, 0o640)
+
+    def test_files_agent_config_did_not_install_are_left_in_place(self):
+        source = self.execute()
+        directory = self.pi / 'extensions'
+        marked = '// Managed by agent-config: old thing. Do not edit.\n'
+        (directory / 'agent-config-mine.ts').write_text('// mine\n')
+        (directory / 'mine.ts').write_text(marked)
+        (directory / 'agent-config-binary.ts').write_bytes(b'\xff\xfe')
+        (self.base / 'elsewhere.ts').write_text(marked)
+        (directory / 'agent-config-link.ts').symlink_to(self.base / 'elsewhere.ts')
+        hooks = self.kiro / 'hooks'
+        (hooks / 'agent-config-broken.json').write_text('{')
+        (hooks / 'mine.json').write_text(json.dumps({'hooks': [{'description': 'Managed by agent-config: x. Do not edit.'}]}))
+        self.assertEqual(sync.pi_drift({'public': source}, self.pi), [])
+        self.assertEqual(sync.kiro_drift({'default': source}, self.kiro), [])
+        self.execute()
+        for name in ('agent-config-mine.ts', 'mine.ts', 'agent-config-binary.ts', 'agent-config-link.ts'):
+            self.assertTrue(os.path.lexists(directory / name), name)
+        self.assertTrue((hooks / 'agent-config-broken.json').exists())
+
+    def test_every_shipped_file_matches_the_retirement_pattern(self):
+        self.execute()
+        for path in (self.pi / 'extensions').iterdir():
+            self.assertRegex(path.name, r'^agent-config-[a-z0-9-]+\.ts$')
+            self.assertRegex(path.read_text().split('\n', 1)[0], sync.pi_extension.RETIRED_MARKER)
+        self.assertRegex(sync.kiro_hooks.NAME, r'^agent-config-[a-z0-9-]+\.json$')
+        self.assertRegex(sync.kiro_hooks.MARKER, sync.kiro_hooks.RETIRED_MARKER)
+
     def test_unmanaged_handoff_extension_is_never_overwritten(self):
         handoff = self.pi / 'extensions' / sync.pi_extension.HANDOFF_NAME
         handoff.parent.mkdir(parents=True)

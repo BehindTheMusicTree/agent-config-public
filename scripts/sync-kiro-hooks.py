@@ -7,12 +7,17 @@ scripts/kiro-handoff-hook.py: PreCompact (matcher ^auto$) cancels automatic comp
 Stop makes the agent apply the handoff skill; the user starts the new session with the command the skill prints.
 sync-compact-limit.py sets the compaction threshold to handoffKiroContextTokens. Only that file is managed, and only
 while every hook in it carries MARKER as its description.
+
+A synchronization also removes an agent-config-*.json hooks file that the release no longer ships, only while every hook
+in it has a description matching RETIRED_MARKER; any other file is left in place.
 """
 import argparse
 import importlib.util
 import json
 from pathlib import Path
+import re
 import shlex
+import stat
 import sys
 from typing import Any
 
@@ -21,6 +26,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = 'scripts/kiro-handoff-hook.py'
 NAME = 'agent-config-handoff.json'
 MARKER = 'Managed by agent-config: automatic handoff. Do not edit.'
+# Every managed hooks file, current or future, keeps this name prefix and marker shape so it can be retired.
+RETIRED_MARKER = re.compile(r'^Managed by agent-config: [^.\n]+\. Do not edit\.$')
 TIMEOUT = 10
 
 
@@ -35,14 +42,35 @@ def render(root: Path) -> str:
     return json.dumps({'version': 'v1', 'hooks': hooks}, indent=2) + '\n'
 
 
-def is_managed(text: str) -> bool:
+def is_managed(text: str, marker: re.Pattern[str] | None = None) -> bool:
     try:
         data = json.loads(text)
     except ValueError:
         return False
     hooks = data.get('hooks') if isinstance(data, dict) else None
     return (isinstance(hooks, list) and bool(hooks)
-            and all(isinstance(hook, dict) and hook.get('description') == MARKER for hook in hooks))
+            and all(isinstance(hook, dict) and _marked(hook.get('description'), marker) for hook in hooks))
+
+
+def _marked(description: Any, marker: re.Pattern[str] | None) -> bool:
+    if marker is None:
+        return bool(description == MARKER)
+    return isinstance(description, str) and bool(marker.match(description))
+
+
+def _retired(kiro_home: Path) -> list[tuple[Path, dict[str, Any], None]]:
+    """Return the removals of the managed hooks files that are no longer shipped."""
+    changes: list[tuple[Path, dict[str, Any], None]] = []
+    for path in sorted((kiro_home / 'hooks').glob('agent-config-*.json')):
+        if path.name == NAME or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding='utf-8')
+        except UnicodeDecodeError:
+            continue
+        if is_managed(text, RETIRED_MARKER):
+            changes.append((path, {'text': text, 'mode': stat.S_IMODE(path.stat().st_mode)}, None))
+    return changes
 
 
 def prepare(kiro_home: Path, root: Path = ROOT) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
@@ -58,9 +86,10 @@ def prepare(kiro_home: Path, root: Path = ROOT) -> list[tuple[Path, dict[str, An
         before = {'text': path.read_text(encoding='utf-8'), 'mode': path.stat().st_mode & 0o777}
         if not is_managed(before['text']):
             raise ValueError(f'{path}: not managed by agent-config (hook descriptions differ), move it away first')
-        if before['text'] == text:
-            return []
-    return [(path, before, {'text': text, 'mode': before['mode'] if before else 0o644})]
+    changes: list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]] = []
+    if before is None or before['text'] != text:
+        changes.append((path, before, {'text': text, 'mode': before['mode'] if before else 0o644}))
+    return changes + _retired(kiro_home)
 
 
 def main() -> int:
@@ -74,7 +103,6 @@ def main() -> int:
     if not changes:
         print('Up to date: Kiro handoff hooks are installed')
         return 0
-    path = changes[0][0]
     if args.apply:
         spec = importlib.util.spec_from_file_location('global_instructions', ROOT / 'scripts/install-instructions.py')
         if spec is None or spec.loader is None:
@@ -82,9 +110,12 @@ def main() -> int:
         instructions = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(instructions)
         instructions.apply(changes)
-        print(f'Updated {path}. Start a new Kiro session to load it.')
+        for path, _, after in changes:
+            print(f'{"Removed" if after is None else "Updated"} {path}')
+        print('Start a new Kiro session to load the changes.')
         return 0
-    print(f'Out of date: {path}')
+    for path, _, _ in changes:
+        print(f'Out of date: {path}')
     return 1 if args.check else 0
 
 

@@ -70,6 +70,20 @@ class SyncKiroHooksTests(unittest.TestCase):
         self.assertTrue(hooks.is_managed(self.path.read_text()))
         self.assertEqual(subprocess.run(command + ['--check'], capture_output=True, text=True).returncode, 0)
 
+    def test_retired_files_are_removed_only_when_every_hook_is_marked(self):
+        command = [sys.executable, str(ROOT / 'scripts/sync-kiro-hooks.py'), '--kiro-home', str(self.home)]
+        subprocess.run(command + ['--apply'], capture_output=True, check=True)
+        marked = {'description': 'Managed by agent-config: old thing. Do not edit.'}
+        retired = self.path.with_name('agent-config-old.json')
+        retired.write_text(json.dumps({'hooks': [marked]}))
+        mixed = self.path.with_name('agent-config-mixed.json')
+        mixed.write_text(json.dumps({'hooks': [marked, {'name': 'mine'}]}))
+        self.assertEqual(subprocess.run(command + ['--check'], capture_output=True).returncode, 1)
+        output = subprocess.run(command + ['--apply'], capture_output=True, text=True, check=True).stdout
+        self.assertIn(f'Removed {retired}', output)
+        self.assertFalse(retired.exists())
+        self.assertTrue(mixed.exists())
+
 
 class KiroHooksAcrossReleasesTests(unittest.TestCase):
     # Kiro keeps the command it read at startup; it must survive the removal of the release that rendered it.
