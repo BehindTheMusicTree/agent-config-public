@@ -79,7 +79,7 @@
 set -euo pipefail
 
 # Git localizes diagnostics this script matches, including fsck's "unreachable commit".
-# Keep other tools (notably lsof, whose paths must match the caller's locale) unchanged.
+# Not exported globally: lsof escapes non-ASCII paths under C, which would hide live sessions.
 git() {
   LC_ALL=C command git "$@"
 }

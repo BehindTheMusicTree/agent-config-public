@@ -470,13 +470,13 @@ class CleanReposTests(unittest.TestCase):
             self.wait_until(lambda: self.has_child(proc.pid), f'child of {name} stub')
         return proc
 
-    def assert_session_kept(self, path, branch, proc):
-        scan = self.run_script('scan')
+    def assert_session_kept(self, path, branch, proc, **env):
+        scan = self.run_script('scan', **env)
         self.assertIn('agent-session', scan)
         self.assertIn(f'{path}:{branch}', scan)
         self.assertNotIn('running-processes', scan)
         self.assertNotIn('unmerged-worktree (', scan)
-        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        output = self.run_script('apply', GH_OPEN_BRANCHES='', **env)
         self.assertIn(f'keep-worktree={path} branch={branch} reason=agent-session', output)
         self.assertNotIn('reason=unmerged-worktree', output)
         self.assertNotIn('killed-processes', output)
@@ -489,9 +489,11 @@ class CleanReposTests(unittest.TestCase):
         path = self.add_worktree('feature/a', merged=True)
         self.assert_session_kept(path, 'feature/a', self.start_agent('claude', path))
 
-    def test_keeps_active_worktree_with_non_ascii_path_under_french_locale(self):
+    def test_keeps_active_worktree_with_non_ascii_path_under_utf8_locale(self):
         path = self.add_worktree('feature/a', merged=True, slug='feature-café')
-        self.assert_session_kept(path, 'feature/a', self.start_agent('claude', path))
+        # lsof escapes non-ASCII paths outside a UTF-8 locale.
+        locale = 'en_US.UTF-8' if sys.platform == 'darwin' else 'C.UTF-8'
+        self.assert_session_kept(path, 'feature/a', self.start_agent('claude', path), LC_ALL=locale)
 
     def test_keeps_worktree_of_codex_with_path_in_argv(self):
         path = self.add_worktree('feature/a', merged=True)
