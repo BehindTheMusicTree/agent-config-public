@@ -489,6 +489,10 @@ class CleanReposTests(unittest.TestCase):
         path = self.add_worktree('feature/a', merged=True)
         self.assert_session_kept(path, 'feature/a', self.start_agent('claude', path))
 
+    def test_keeps_active_worktree_with_non_ascii_path_under_french_locale(self):
+        path = self.add_worktree('feature/a', merged=True, slug='feature-café')
+        self.assert_session_kept(path, 'feature/a', self.start_agent('claude', path))
+
     def test_keeps_worktree_of_codex_with_path_in_argv(self):
         path = self.add_worktree('feature/a', merged=True)
         self.assert_session_kept(path, 'feature/a', self.start_agent('codex', self.root, '--cd', str(path)))
