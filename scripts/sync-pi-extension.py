@@ -8,8 +8,11 @@ the next call, and calls outside any git repository are not forwarded. When the 
 has a graph, it adds a graphify section with the
 advice of scripts/graphify-notice.txt to the system prompt. It does not annotate tool results: Pi sessions
 set such a note aside, because most of their searches are line-level work that graphify does not replace
-(#238). It never blocks a tool call. Only the file named NAME is managed, and only while it starts with
-MARKER.
+(#238). It never blocks a tool call. Only the file names the release ships are
+managed, each only while it starts with its marker.
+
+A synchronization also removes an agent-config-*.ts extension that the release no longer ships, only while its first
+line matches RETIRED_MARKER; any other file is left in place.
 
 agent-config-handoff.ts offers a handoff when the context reaches the offer threshold in
 references/handoff-offer.json, and hands off without asking at the automatic threshold. While that automatic handoff
@@ -31,6 +34,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import uuid
@@ -50,6 +54,8 @@ WORKTREE_GUARD_MARKER = '// Managed by agent-config: worktree creation guard. Do
 HANDOFF_MARKER = '// Managed by agent-config: automatic handoff. Do not edit.'
 RELOAD_NAME = 'agent-config-sync-reload.ts'
 RELOAD_MARKER = '// Managed by agent-config: sync reload. Do not edit.'
+# Every managed extension, current or future, keeps this name prefix and marker shape so it can be retired.
+RETIRED_MARKER = re.compile(r'^// Managed by agent-config: [^.\n]+\. Do not edit\.$')
 RELOAD_TOKEN = '.agent-config-reload'
 
 TEMPLATE = '''%(marker)s
@@ -1830,6 +1836,21 @@ def _change(pi_home: Path, name: str, marker: str, text: str) -> tuple[Path, dic
     return (path, before, {'text': text, 'mode': before['mode'] if before else 0o644})
 
 
+def _retired(pi_home: Path, shipped: set[str]) -> list[tuple[Path, dict[str, Any], None]]:
+    """Return the removals of the managed extensions that are no longer shipped."""
+    changes: list[tuple[Path, dict[str, Any], None]] = []
+    for path in sorted((pi_home / 'extensions').glob('agent-config-*.ts')):
+        if path.name in shipped or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding='utf-8')
+        except UnicodeDecodeError:
+            continue
+        if RETIRED_MARKER.match(text.split('\n', 1)[0]):
+            changes.append((path, {'text': text, 'mode': path.stat().st_mode & 0o777}, None))
+    return changes
+
+
 def render(root: Path) -> str:
     notice = (root / NOTICE).read_text(encoding='utf-8').strip()
     return TEMPLATE % {'marker': MARKER, 'script': json.dumps(str((root / SCRIPT).resolve())), 'notice': json.dumps(notice)}
@@ -1851,7 +1872,9 @@ def prepare(pi_home: Path, root: Path = ROOT, table_roots: Iterable[Path] | None
         _change(pi_home, RELOAD_NAME, RELOAD_MARKER, render_reload(pi_home)),
         _change(pi_home, WORKTREE_GUARD_NAME, WORKTREE_GUARD_MARKER, render_worktree_guard()),
     ]
-    return [change for change in changes if change]
+    shipped = {NAME, HANDOFF_NAME, RELOAD_NAME, WORKTREE_GUARD_NAME}
+    updates: list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]] = [change for change in changes if change]
+    return updates + list(_retired(pi_home, shipped))
 
 
 def profile_sources(state: Path) -> list[Path]:
@@ -1902,8 +1925,8 @@ def main() -> int:
         instructions = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(instructions)
         instructions.apply(changes)
-        for path, _, _ in changes:
-            print(f'Updated {path}')
+        for path, _, after in changes:
+            print(f'{"Removed" if after is None else "Updated"} {path}')
         print('Run /reload in Pi.')
         return 0
     for path, _, _ in changes:
