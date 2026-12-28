@@ -78,6 +78,12 @@
 # git-root defaults to ~/git.
 set -euo pipefail
 
+# Git localizes diagnostics this script matches, including fsck's "unreachable commit".
+# Not exported globally: lsof escapes non-ASCII paths under C, which would hide live sessions.
+git() {
+  LC_ALL=C command git "$@"
+}
+
 usage='usage: clean-repos.sh <scan|apply|sessions|caller-agent> [git-root] [options]'
 mode="${1:?$usage}"
 shift

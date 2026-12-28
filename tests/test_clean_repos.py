@@ -470,13 +470,13 @@ class CleanReposTests(unittest.TestCase):
             self.wait_until(lambda: self.has_child(proc.pid), f'child of {name} stub')
         return proc
 
-    def assert_session_kept(self, path, branch, proc):
-        scan = self.run_script('scan')
+    def assert_session_kept(self, path, branch, proc, **env):
+        scan = self.run_script('scan', **env)
         self.assertIn('agent-session', scan)
         self.assertIn(f'{path}:{branch}', scan)
         self.assertNotIn('running-processes', scan)
         self.assertNotIn('unmerged-worktree (', scan)
-        output = self.run_script('apply', GH_OPEN_BRANCHES='')
+        output = self.run_script('apply', GH_OPEN_BRANCHES='', **env)
         self.assertIn(f'keep-worktree={path} branch={branch} reason=agent-session', output)
         self.assertNotIn('reason=unmerged-worktree', output)
         self.assertNotIn('killed-processes', output)
@@ -488,6 +488,12 @@ class CleanReposTests(unittest.TestCase):
     def test_keeps_worktree_of_claude_started_from_its_cwd(self):
         path = self.add_worktree('feature/a', merged=True)
         self.assert_session_kept(path, 'feature/a', self.start_agent('claude', path))
+
+    def test_keeps_active_worktree_with_non_ascii_path_under_utf8_locale(self):
+        path = self.add_worktree('feature/a', merged=True, slug='feature-café')
+        # lsof escapes non-ASCII paths outside a UTF-8 locale.
+        locale = 'en_US.UTF-8' if sys.platform == 'darwin' else 'C.UTF-8'
+        self.assert_session_kept(path, 'feature/a', self.start_agent('claude', path), LC_ALL=locale)
 
     def test_keeps_worktree_of_codex_with_path_in_argv(self):
         path = self.add_worktree('feature/a', merged=True)
@@ -2064,8 +2070,8 @@ class CleanReposTests(unittest.TestCase):
         self.assertIn('deleted-local=feature/sub', output)
         self.assertFalse(path.exists())
 
-    def assert_submodule_worktree_kept(self, path, reason, worktree_kept=True):
-        output = self.run_script('apply')
+    def assert_submodule_worktree_kept(self, path, reason, worktree_kept=True, **env):
+        output = self.run_script('apply', **env)
         self.assertIn(f'skip-worktree={path} branch=feature/sub reason={reason}', output)
         if worktree_kept:
             self.assertIn('skip-local=feature/sub reason=worktree-kept', output)
@@ -2088,6 +2094,44 @@ class CleanReposTests(unittest.TestCase):
         git(path / 's', 'commit', '-q', '-am', 'local only')
         git(path / 's', 'checkout', '-q', '--detach', 'origin/main')
         self.assert_submodule_worktree_kept(path, 'submodule-unpushed:s')
+
+    def localized_git_env(self):
+        """Environment under which git answers in French unless the caller forces the C locale.
+
+        A stub, so that no French locale or git translation is needed where the tests run.
+        """
+        exec_path = Path(git(self.repo, '--exec-path').strip())
+        # `git submodule foreach` prepends the exec path to PATH, so the stub has to live there too.
+        stub_exec = Path(self.tmp.name).resolve() / 'exec-path'
+        stub_exec.mkdir()
+        for entry in exec_path.iterdir():
+            if entry.name != 'git':
+                (stub_exec / entry.name).symlink_to(entry)
+        stub = stub_exec / 'git'
+        stub.write_text(
+            '#!/usr/bin/env bash\n'
+            f'[[ "${{LC_ALL:-}}" == C ]] && exec "{shutil.which("git")}" "$@"\n'
+            f'"{shutil.which("git")}" "$@" \\\n'
+            "  > >(sed 's/unreachable commit/objet commit inatteignable/') \\\n"
+            "  2> >(sed 's/containing submodules/contenant des sous-modules/' >&2)\n"
+            'status=$?\n'
+            'wait\n'
+            'exit "$status"\n')
+        stub.chmod(0o755)
+        (self.bin / 'git').symlink_to(stub)
+        return {'LC_ALL': 'fr_FR.UTF-8', 'GIT_EXEC_PATH': str(stub_exec)}
+
+    def test_localized_git_does_not_block_removal_of_a_submodule_worktree(self):
+        path = self.add_submodule_worktree('feature/sub')
+        output = self.run_script('apply', **self.localized_git_env())
+        self.assertIn(f'removed-worktree={path} submodules=removed-clean', output)
+        self.assertFalse(path.exists())
+
+    def test_localized_git_does_not_hide_an_unreachable_submodule_commit(self):
+        path = self.add_submodule_worktree('feature/sub')
+        # No ref or reflog names the commit: only fsck's message reports it.
+        self.detach_submodule_from_work(self.add_detached_submodule_commit(path))
+        self.assert_submodule_worktree_kept(path, 'submodule-unpushed:s', **self.localized_git_env())
 
     def test_untracked_superproject_file_hidden_by_config_keeps_worktree(self):
         path = self.add_submodule_worktree('feature/sub')
