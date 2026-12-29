@@ -143,7 +143,9 @@ def load_enabled_models(roots: Iterable[Path]) -> list[str]:
         raise ValueError(f'{path}: models must be a non-empty list')
     for model in models:
         # Exact ids only: a glob or a ":level" suffix would widen the scope or compete with pi-thinking-levels.json.
-        if not is_model_key(model) or any(char in model for char in '*?[]{}:'):
+        # Other colons belong to real ids, such as "name:free".
+        if (not is_model_key(model) or any(char in model for char in '*?[]{}')
+                or (':' in model and model.rsplit(':', 1)[1] in THINKING_LEVELS)):
             raise ValueError(f'{path}: {model!r} is not an exact provider/model-id')
     if len(set(models)) != len(models):
         raise ValueError(f'{path}: duplicate models')

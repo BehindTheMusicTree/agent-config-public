@@ -194,6 +194,8 @@ class CompactLimitTests(unittest.TestCase):
         fragment = root / 'settings/pi-enabled-models.json'
         fragment.write_text('{"models": ["a/x"]}')
         self.assertEqual(load([root]), ['a/x'])
+        fragment.write_text('{"models": ["a/x:free"]}')
+        self.assertEqual(load([root]), ['a/x:free'])
         with self.assertRaises(ValueError):
             load([root, root])
         for bad in ('{"models": []}', '{"models": {}}', '{"models": ["x"]}', '{"models": ["a/*"]}',
