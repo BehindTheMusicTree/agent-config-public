@@ -50,6 +50,17 @@ class PrepareReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'does not match release'):
             release.prepare(self.repo, 'v1.0.0', self.base / 'releases')
 
+    def test_removes_bytecode_written_into_snapshot(self):
+        target = release.prepare(self.repo, 'v1.0.0', self.base / 'releases')
+        cache = target / 'scripts/__pycache__'
+        cache.mkdir(parents=True)
+        (cache / 'tool.cpython-315.pyc').write_bytes(b'cache')
+        self.assertEqual(release.prepare(self.repo, 'v1.0.0', self.base / 'releases'), target)
+        self.assertFalse((cache / 'tool.cpython-315.pyc').exists())
+        (cache / 'other.txt').write_text('not a cache')
+        with self.assertRaisesRegex(ValueError, 'does not match release'):
+            release.prepare(self.repo, 'v1.0.0', self.base / 'releases')
+
     def test_pre_cutover_tag_without_version_json_is_rejected(self):
         self.git('rm', '-q', 'version.json')
         self.git('commit', '-qm', 'legacy')
