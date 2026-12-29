@@ -351,6 +351,26 @@ class RemoteReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'modified runtime pair'):
             self.synchronize(root, sources)
 
+    def test_local_settings_suggest_a_sync_only_for_runtime_states_it_repairs(self):
+        root, pair = self.runtime_fixture()
+        sources = pair('a', 'b')
+        sync = LocalSync()
+        self.synchronize(root, sources, sync)
+        sync.SUPPORTS_RUNTIME_ROOTS = True
+
+        def refusal():
+            with patch.object(remote, 'load_snapshot_sync', return_value=sync), self.assertRaises(ValueError) as caught:
+                remote.apply_local_settings(root / 'releases', {'pi': root / 'pi'}, lambda data: data)
+            return str(caught.exception)
+
+        (remote.runtime_pair(root, sources) / 'extra').write_text('')
+        self.assertIn('modified runtime pair', refusal())
+        self.assertNotIn('synchronize the profile first', refusal())
+        (remote.runtime_pair(root, sources) / 'extra').unlink()
+        (root / 'runtime').unlink()
+        self.assertIn('synchronize the profile first', refusal())
+        self.assertFalse((root / 'local-settings.json').exists())
+
     def test_installer_is_loaded_from_the_snapshot_not_the_checkout(self):
         with tempfile.TemporaryDirectory(prefix='snapshot-test-') as directory:
             snapshot = Path(directory)

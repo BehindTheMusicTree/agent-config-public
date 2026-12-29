@@ -16,6 +16,7 @@ from typing import Any
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
 AGENTS = ('kiro', 'pi')
+SUPPORTS_RUNTIME_ROOTS = True
 
 
 def load(name: str, filename: str) -> ModuleType:
@@ -57,14 +58,19 @@ def selected_homes(homes: dict[str, Path]) -> dict[str, Path]:
     return {agent: enabled[agent] for agent in AGENTS if agent in enabled}
 
 
-def hooks_root(sources: dict[str, Path]) -> Path:
-    """Return the single source that ships the graphify freshness hook, and the Kiro handoff hook it pairs with."""
-    roots = [root for root in sources.values() if (root / pi_extension.SCRIPT).is_file()]
-    if len(roots) != 1:
-        raise ValueError(f'Exactly one source must provide {pi_extension.SCRIPT}, found {len(roots)}')
-    if not (roots[0] / kiro_hooks.SCRIPT).is_file():
-        raise ValueError(f'Missing Kiro handoff hook: {roots[0] / kiro_hooks.SCRIPT}')
-    return roots[0]
+def hook_roots(sources: dict[str, Path], runtime_roots: dict[str, Path] | None = None) -> tuple[Path, Path | None]:
+    """Find the common hook owner and return its content and optional runtime roots."""
+    if runtime_roots is not None and (runtime_roots.keys() != sources.keys()
+                                      or not all(path.is_absolute() for path in runtime_roots.values())):
+        raise ValueError('Runtime roots must be absolute paths for exactly the selected source owners')
+    owners = [name for name, root in sources.items() if (root / pi_extension.SCRIPT).is_file()]
+    if len(owners) != 1:
+        raise ValueError(f'Exactly one source must provide {pi_extension.SCRIPT}, found {len(owners)}')
+    owner = owners[0]
+    root = sources[owner]
+    if not (root / kiro_hooks.SCRIPT).is_file():
+        raise ValueError(f'Missing Kiro handoff hook: {root / kiro_hooks.SCRIPT}')
+    return root, runtime_roots[owner] if runtime_roots is not None else None
 
 
 def external_paths(home: Path, agent: str) -> list[Path]:
@@ -83,21 +89,23 @@ def pi_settings_paths(roots: Iterable[Path], pi_home: Path) -> list[Path]:
                                                     pi_packages.load_thinking_levels(roots), pi_packages.load_enabled_models(roots))]
 
 
-def plan_sources(sources: dict[str, Path], *, homes: dict[str, Path], adopt_from: str | None = None, remove_sources: Iterable[Path] = (), legacy: bool = False, local: dict[str, Any] | None = None) -> tuple[Any, list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]]:
+def plan_sources(sources: dict[str, Path], *, homes: dict[str, Path], adopt_from: str | None = None, remove_sources: Iterable[Path] = (), legacy: bool = False, local: dict[str, Any] | None = None, runtime_roots: dict[str, Path] | None = None) -> tuple[Any, list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]]:
     """Plan every write without touching disk: (targets, changes).
 
     targets is a list of (skills directory, desired links, link changes) per enabled home; changes is the flat list of
     instruction, settings, hook and external skill snapshots (path, before, after).
     """
     homes = selected_homes(homes)
+    root, runtime_root = hook_roots(sources, runtime_roots)
     targets = []
     for agent, home in homes.items():
         desired, links = skills.plan_sources(sources, home / 'skills', adopt_from, legacy=legacy,
-                                             remove_sources=remove_sources)
+                                             remove_sources=remove_sources, runtime_roots=runtime_roots)
         targets.append((home / 'skills', desired, links))
     changes = []
     for agent, home in homes.items():
-        changes.extend(instructions.prepare(home, instructions.render_sources(sources, agent), agent=agent))
+        outputs = instructions.render_sources(sources, agent, runtime_roots=runtime_roots)
+        changes.extend(instructions.prepare(home, outputs, agent=agent))
     policy = compact.load_policy(sources.values())
     if policy is not None and 'kiro' in homes:
         changes.extend(compact.prepare_kiro(policy, homes['kiro']))
@@ -105,11 +113,10 @@ def plan_sources(sources: dict[str, Path], *, homes: dict[str, Path], adopt_from
         changes.extend(compact.prepare_pi(policy, homes['pi'], pi_packages.load_required(sources.values()),
                                           pi_packages.load_thinking_levels(sources.values()),
                                           pi_packages.load_enabled_models(sources.values())))
-    root = hooks_root(sources)
     if 'pi' in homes:
-        changes.extend(pi_extension.prepare(homes['pi'], root, list(sources.values()), local))
+        changes.extend(pi_extension.prepare(homes['pi'], root, list(sources.values()), local, runtime_root=runtime_root))
     if 'kiro' in homes:
-        changes.extend(kiro_hooks.prepare(homes['kiro'], root))
+        changes.extend(kiro_hooks.prepare(homes['kiro'], root, runtime_root=runtime_root))
     changes.extend(external_skills.prepare({agent: homes.get(agent) for agent in AGENTS}))
     changes.extend(instructions.prepare_git_ignore())
     if len({path for path, _, _ in changes}) != len(changes):
@@ -117,23 +124,28 @@ def plan_sources(sources: dict[str, Path], *, homes: dict[str, Path], adopt_from
     return targets, changes
 
 
-def kiro_drift(sources: dict[str, Path], kiro_home: Path, *, local: dict[str, Any] | None = None) -> list[Path]:
+def kiro_drift(sources: dict[str, Path], kiro_home: Path, *, local: dict[str, Any] | None = None, runtime_roots: dict[str, Path] | None = None) -> list[Path]:
     """Return the Kiro paths that differ from the composed sources; an empty list means no drift."""
-    links = skills.plan_sources(sources, kiro_home / 'skills')[1]
-    files = instructions.prepare(kiro_home, instructions.render_sources(sources, 'kiro'), agent='kiro')
+    root, runtime_root = hook_roots(sources, runtime_roots)
+    links = skills.plan_sources(sources, kiro_home / 'skills', runtime_roots=runtime_roots)[1]
+    outputs = instructions.render_sources(sources, 'kiro', runtime_roots=runtime_roots)
+    files = instructions.prepare(kiro_home, outputs, agent='kiro')
     return ([link for link, _, _ in links] + [path for path, _, _ in files]
             + kiro_compaction_paths(sources.values(), kiro_home)
-            + [path for path, _, _ in kiro_hooks.prepare(kiro_home, hooks_root(sources))]
+            + [path for path, _, _ in kiro_hooks.prepare(kiro_home, root, runtime_root=runtime_root)]
             + external_paths(kiro_home, 'kiro'))
 
 
-def pi_drift(sources: dict[str, Path], pi_home: Path, *, local: dict[str, Any] | None = None) -> list[Path]:
+def pi_drift(sources: dict[str, Path], pi_home: Path, *, local: dict[str, Any] | None = None, runtime_roots: dict[str, Path] | None = None) -> list[Path]:
     """Return the Pi paths that differ from the composed sources; an empty list means no drift."""
-    links = skills.plan_sources(sources, pi_home / 'skills')[1]
-    files = instructions.prepare(pi_home, instructions.render_sources(sources, 'pi'), agent='pi')
+    root, runtime_root = hook_roots(sources, runtime_roots)
+    links = skills.plan_sources(sources, pi_home / 'skills', runtime_roots=runtime_roots)[1]
+    outputs = instructions.render_sources(sources, 'pi', runtime_roots=runtime_roots)
+    files = instructions.prepare(pi_home, outputs, agent='pi')
     return ([link for link, _, _ in links] + [path for path, _, _ in files]
             + pi_settings_paths(sources.values(), pi_home)
-            + [path for path, _, _ in pi_extension.prepare(pi_home, hooks_root(sources), list(sources.values()), local)]
+            + [path for path, _, _ in pi_extension.prepare(pi_home, root, list(sources.values()), local,
+                                                          runtime_root=runtime_root)]
             + external_paths(pi_home, 'pi'))
 
 
@@ -176,9 +188,9 @@ def _apply_plan(targets: Any, changes: list[tuple[Path, dict[str, Any] | None, d
         raise
 
 
-def synchronize_sources(sources: dict[str, Path], *, homes: dict[str, Path], adopt_from: str | None = None, remove_sources: Iterable[Path] = (), local: dict[str, Any] | None = None) -> dict[str, Path]:
+def synchronize_sources(sources: dict[str, Path], *, homes: dict[str, Path], adopt_from: str | None = None, remove_sources: Iterable[Path] = (), local: dict[str, Any] | None = None, runtime_roots: dict[str, Path] | None = None) -> dict[str, Path]:
     targets, changes = plan_sources(sources, homes=homes, adopt_from=adopt_from, remove_sources=remove_sources,
-                                    local=local)
+                                    local=local, runtime_roots=runtime_roots)
     _apply_plan(targets, changes)
     return sources
 

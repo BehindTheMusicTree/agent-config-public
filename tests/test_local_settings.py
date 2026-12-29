@@ -95,6 +95,11 @@ class CommandTests(unittest.TestCase):
             'targetTokens': 145000, 'piContextWindows': {model: 272000 for model in MODELS}, 'alignPiWindows': []})
         (self.base / 'active-sources.json').write_text(json.dumps(
             {'version': 1, 'sources': {'public': str(self.public), 'private': str(self.private)}}))
+        # An activated profile has its runtime links; local settings are refused without them.
+        spec = importlib.util.spec_from_file_location('remote_for_local_settings', ROOT / 'scripts/prepare-remote-release.py')
+        remote = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(remote)
+        remote.publish_runtime(self.base, {'public': self.public, 'private': self.private})
         self.kiro, self.pi = self.base / 'kiro', self.base / 'pi'
         self.settings = self.base / local_settings.FILE
         # Without ~/.local/bin on PATH the real graphify CLI cannot write into these homes.
