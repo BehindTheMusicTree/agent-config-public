@@ -49,6 +49,16 @@ def run(*command: str | Path, env: Mapping[str, str] | None = None, none_on: int
     return result.stdout
 
 
+def status_changes(worktree: Path) -> list[str]:
+    """`XY path` entries of `git status`, read as bytes: text mode rewrites CR and rejects non-UTF-8 names."""
+    # --no-optional-locks: do not take the index lock of a worktree another session may be using.
+    result = subprocess.run(('git', '--no-optional-locks', '-C', worktree, 'status', '--porcelain=v1', '-z', '-uall',
+                             '--no-renames'), capture_output=True, timeout=600)
+    if result.returncode:
+        raise CommandError(f'git status exited {result.returncode}: {os.fsdecode(result.stderr).strip()}')
+    return [os.fsdecode(entry) for entry in result.stdout.split(b'\0')[:-1]]
+
+
 def graphql(query: str, **variables: str | int | None) -> Any:
     args = [arg for key, value in variables.items() if value is not None
             for arg in ('-F' if isinstance(value, int) else '-f', f'{key}={value}')]
@@ -330,6 +340,43 @@ def candidate(issue: dict[str, Any], priority: str | None, prs: list[dict[str, A
     }
 
 
+def reflog_times(repo: Path, ref: str) -> list[float]:
+    # `@{<seconds>}`; empty without a reflog.
+    entry = run('git', '-C', repo, 'log', '-g', '-1', '--date=unix', '--format=%gd', ref, '--').strip()
+    return [int(entry.rsplit('@{', 1)[1].rstrip('}'))] if entry else []
+
+
+def local_activity(checkout: Path | None, branch: str | None, worktree: Path | None) -> dict[str, Any]:
+    """Whether unfinished work has uncommitted changes, and when anything local last recorded it."""
+    if worktree:
+        try:
+            times = reflog_times(worktree, 'HEAD')
+            changes = status_changes(worktree)
+        except CommandError:
+            # Another process may remove the worktree after the session scan.
+            if worktree.is_dir():
+                raise
+        else:
+            for change in changes:
+                try:
+                    times.append((worktree / change[3:]).lstat().st_mtime)
+                except (FileNotFoundError, NotADirectoryError):
+                    pass  # Deleted in the worktree.
+            return activity(bool(changes), times)
+    times = []
+    if checkout and branch and checkout.is_dir():
+        ref = f'refs/heads/{branch}'
+        # The branch can be deleted together with its worktree.
+        if run('git', '-C', checkout, 'rev-parse', '--verify', '--quiet', ref, none_on=1):
+            times = reflog_times(checkout, ref)
+    return activity(None, times)
+
+
+def activity(dirty: bool | None, times: list[float]) -> dict[str, Any]:
+    last = datetime.fromtimestamp(int(max(times)), timezone.utc).isoformat() if times else None
+    return {'dirty': dirty, 'last_activity': last}
+
+
 def require_repo(org: str, repo: str) -> None:
     # Next to org:, the search ignores a repo: or -repo: it cannot resolve, including a renamed one, and reports
     # no error. The lookup follows renames, so the returned name must match.
@@ -344,7 +391,7 @@ def list_issues(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         require_repo(args.org, repo)
     repos = local_repos(args.git_root, args.org)
     prs = open_prs(args.org)
-    candidates, excluded = [], []
+    candidates, unfinished, excluded = [], [], []
     caller = caller_agent(args.git_root)
     claims = live_claims()
     own = [claim['issue'] for claim in claims.values() if same_agent(claim, caller)]
@@ -382,10 +429,17 @@ def list_issues(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         latest = latest_branch_prs((issue['repository']['nameWithOwner'], b) for issue, _, _, work in free
                                   for b, _ in work if b)
         tier = [candidate(issue, priority, related, checkout, work, latest) for issue, related, checkout, work in free]
-        candidates.extend(sorted(tier, key=lambda c: (c['action'] != 'resume', -c['blocking'], c['created_at'], c['issue'])))
+        tier.sort(key=lambda c: (-c['blocking'], c['created_at'], c['issue']))
+        for entry in tier:
+            if entry['action'] == 'start':
+                candidates.append(entry)
+                continue
+            checkout, worktree = (Path(p) if p else None for p in (entry['checkout'], entry['worktree']))
+            unfinished.append({**entry, **local_activity(checkout, entry['branch'], worktree)})
         if len(candidates) >= args.count:
             break
-    return {'candidates': candidates[:args.count], 'excluded': excluded, 'own_claims': own}, 0
+    return {'candidates': candidates[:args.count], 'unfinished': unfinished, 'excluded': excluded,
+            'own_claims': own}, 0
 
 
 def required_caller(root: Path) -> dict[str, Any]:
