@@ -79,9 +79,26 @@
 set -euo pipefail
 
 # Git localizes diagnostics this script matches, including fsck's "unreachable commit".
-# Not exported globally: lsof escapes non-ASCII paths under C, which would hide live sessions.
+# Not exported globally: process_locale below must differ.
 git() {
   LC_ALL=C command git "$@"
+}
+
+# lsof and ps escape non-ASCII paths outside a UTF-8 locale, which would hide live sessions from the
+# path comparisons. Not the caller's locale: launchd jobs have none. Empty when no candidate works.
+process_locale=""
+for candidate in C.UTF-8 en_US.UTF-8; do
+  # An unknown locale silently falls back to C, so check the charmap it really gives.
+  if [[ "$(LC_ALL="$candidate" locale charmap 2>/dev/null)" == UTF-8 ]]; then
+    process_locale="$candidate"
+    break
+  fi
+done
+
+# Whether lsof and ps print this path as it is.
+path_is_observable() {
+  local LC_ALL=C
+  [[ -n "$process_locale" || "$1" != *[!\ -~]* ]]
 }
 
 usage='usage: clean-repos.sh <scan|apply|sessions|caller-agent> [git-root] [options]'
@@ -334,7 +351,7 @@ startup_chain() {
 read_cwd_records() {
   local output err status=0
   err="$(mktemp)" || return 1
-  output="$(lsof -a -d cwd -Fptn "$@" 2>"$err")" || status=$?
+  output="$(LC_ALL="${process_locale:-C}" lsof -a -d cwd -Fptn "$@" 2>"$err")" || status=$?
   # A targeted query can find no cwd because a process just exited.
   if [[ -s "$err" ]] || (( status > 1 )); then rm -f "$err"; return 1; fi
   rm -f "$err"
@@ -346,10 +363,10 @@ read_cwd_records() {
 read_root_fds() {
   local root="$1" output err status=0
   err="$(mktemp)" || return 1
-  output="$(lsof -nP -Fpftn "$root" 2>"$err")" || status=$?
+  output="$(LC_ALL="${process_locale:-C}" lsof -nP -Fpftn "$root" 2>"$err")" || status=$?
   if [[ -s "$err" ]] || (( status > 1 )); then rm -f "$err"; return 1; fi
   rm -f "$err"
-  awk -v root="$root" '
+  LC_ALL=C awk -v root="$root" '
     /^p[1-9][0-9]*$/ { pid = substr($0, 2); next }
     /^f/ { fd = substr($0, 2); next }
     /^t/ { type = substr($0, 2); next }
@@ -360,7 +377,7 @@ read_root_fds() {
 }
 
 process_table() {
-  LC_ALL=C ps -ww -axo pid=,ppid=,stat=,lstart=,command= 2>/dev/null
+  LC_ALL="${process_locale:-C}" ps -ww -axo pid=,ppid=,stat=,lstart=,command= 2>/dev/null
 }
 
 # awk test naming the agent (claude, codex, pi, kiro) a command line runs.
@@ -390,7 +407,7 @@ classify_process_snapshot() {
   table="$(process_table)" && [[ -n "$table" ]] || { echo unknown; return; }
 
   if ! printf '%s\n' "$previous" '@ps' "$table" '@cwd' "$cwd_records" "$targeted_cwds" '@root-fds' "$root_fds" | WT_PATH="$path" WT_REAL="$physical" \
-    WT_ENTRY="$entry_cwd" WT_CHAIN="$original_chain" WT_NESTED="$nested" awk -v self="$$" -v q="'" "$awk_agent"'
+    WT_ENTRY="$entry_cwd" WT_CHAIN="$original_chain" WT_NESTED="$nested" LC_ALL=C awk -v self="$$" -v q="'" "$awk_agent"'
     function inside(n, p,    i) {
       if (!(n == p || index(n, p "/") == 1)) return 0
       for (i in child) if (child[i] != "" && (n == child[i] || index(n, child[i] "/") == 1)) return 0
@@ -556,6 +573,7 @@ classify_worktree_processes() {
   local -A pending=()
   [[ -n "$original_chain" ]] && command -v lsof >/dev/null 2>&1 || { echo unknown; return; }
   physical="$(canonical_path "$path")"
+  path_is_observable "$path$physical" || { echo unknown; return; }
   if [[ "$physical" == "$main_worktree" ]]; then
     for child in "${worktree_paths[@]}" "${detached_paths[@]}"; do
       if [[ "$child" == "$path/"* ]]; then

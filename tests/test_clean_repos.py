@@ -489,11 +489,37 @@ class CleanReposTests(unittest.TestCase):
         path = self.add_worktree('feature/a', merged=True)
         self.assert_session_kept(path, 'feature/a', self.start_agent('claude', path))
 
-    def test_keeps_active_worktree_with_non_ascii_path_under_utf8_locale(self):
+    def test_keeps_active_non_ascii_worktree_under_c_locale_by_cwd(self):
         path = self.add_worktree('feature/a', merged=True, slug='feature-café')
-        # lsof escapes non-ASCII paths outside a UTF-8 locale.
-        locale = 'en_US.UTF-8' if sys.platform == 'darwin' else 'C.UTF-8'
-        self.assert_session_kept(path, 'feature/a', self.start_agent('claude', path), LC_ALL=locale)
+        self.assert_session_kept(path, 'feature/a', self.start_agent('claude', path), LC_ALL='C')
+
+    def test_keeps_active_non_ascii_worktree_under_c_locale_by_argv(self):
+        path = self.add_worktree('feature/a', merged=True, slug='feature-café')
+        proc = self.start_agent('codex', self.root, '--cd', str(path))
+        self.assert_session_kept(path, 'feature/a', proc, LC_ALL='C')
+
+    def test_keeps_active_non_ascii_worktree_under_c_locale_by_open_directory(self):
+        path = self.add_worktree('feature/a', merged=True, slug='feature-café')
+        fd = os.open(path, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        proc = self.start_agent('pi', self.root, pass_fds=(fd,))
+        self.assert_session_kept(path, 'feature/a', proc, LC_ALL='C')
+
+    def test_removes_idle_non_ascii_worktree_under_c_locale(self):
+        path = self.add_worktree('feature/a', merged=True, slug='feature-café')
+        self.assertIn(f'removed-worktree={path}', self.run_script('apply', LC_ALL='C'))
+        self.assertFalse(path.exists())
+
+    def test_without_a_utf8_locale_only_non_ascii_worktrees_are_kept(self):
+        kept = self.add_worktree('feature/a', merged=True, slug='feature-café')
+        removed = self.add_worktree('feature/b', merged=True)
+        shim = self.bin / 'locale'
+        shim.write_text('#!/usr/bin/env bash\necho US-ASCII\n')
+        shim.chmod(0o755)
+        output = self.run_script('apply')
+        self.assertIn(f'keep-worktree={kept} branch=feature/a reason=agent-session', output)
+        self.assert_worktree_kept(kept, 'feature/a')
+        self.assertIn(f'removed-worktree={removed}', output)
 
     def test_keeps_worktree_of_codex_with_path_in_argv(self):
         path = self.add_worktree('feature/a', merged=True)
