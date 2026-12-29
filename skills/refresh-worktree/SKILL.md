@@ -39,6 +39,7 @@ Detects the flow, stops this worktree's dev server(s), checks branch / clean tre
 On `blocked`, stop and report — never work around it:
 - `detached-head` — user must check out a branch first.
 - `dirty-tree` — list the `dirty_file=` lines and ask. Never stash, reset, or clean.
+- `process-table-unavailable` — `ps` failed, so no server was stopped; surface it.
 - `fetch-failed` — network/auth issue; surface it.
 - `not-merged` — branch tree differs from `origin/<trunk>` (content comparison, so squash merges count as merged). User must land it or confirm it's abandoned.
 - `switch-trunk-failed` / `trunk-diverged` — ask; don't merge or reset trunk yourself.

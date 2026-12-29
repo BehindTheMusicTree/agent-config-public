@@ -73,6 +73,37 @@ class RefreshPrecheckServerTests(unittest.TestCase):
         link.symlink_to(self.base / 'feature-a')
         self.assert_only_own_servers_match('feature-a', env={**os.environ, 'PWD': str(link)}, cwd=link)
 
+    def ps_shim(self, body):
+        shim = self.base / 'shim' / 'ps'
+        shim.parent.mkdir()
+        shim.write_text(f'#!/usr/bin/env bash\n{body}\nexec {shutil.which("ps")} "$@"\n')
+        shim.chmod(0o755)
+        return {**os.environ, 'PATH': f'{shim.parent}{os.pathsep}{os.environ["PATH"]}'}
+
+    def committed_worktree_with_server(self):
+        worktree = self.base / 'feature-a'
+        proc, _ = self.listen(worktree)
+        run('git', 'init', '-q', '-b', 'main', cwd=worktree)
+        run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+            'commit', '-q', '--allow-empty', '-m', 'initial', cwd=worktree)
+        run('git', 'update-ref', 'refs/remotes/origin/main', 'HEAD', cwd=worktree)
+        return worktree, proc
+
+    def test_reused_pid_is_not_signalled(self):
+        worktree, proc = self.committed_worktree_with_server()
+        # The per-PID read reports another start time than the snapshot, as for a recycled PID.
+        env = self.ps_shim(f'for arg; do [[ "$arg" != {proc.pid} ]] || {{ echo "Thu Jan  1 00:00:00 1970"; exit 0; }}; done')
+        output = self.precheck(worktree, 'precheck', env=env)
+        self.assertIn('killed_pids=none\n', output)
+        self.assertIsNone(proc.poll())
+
+    def test_unreadable_process_table_signals_nothing(self):
+        worktree, proc = self.committed_worktree_with_server()
+        output = self.precheck(worktree, 'precheck', env=self.ps_shim('exit 1'))
+        self.assertIn('status=blocked reason=process-table-unavailable\n', output)
+        self.assertNotIn('killed_pids=', output)
+        self.assertIsNone(proc.poll())
+
     def test_caret_escape_collision_is_not_treated_as_an_exact_path(self):
         worktree = self.base / 'feature-^A'
         own = self.listen(worktree)
