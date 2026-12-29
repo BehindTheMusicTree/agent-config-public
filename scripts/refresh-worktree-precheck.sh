@@ -42,6 +42,11 @@ process_cwd() {
   LC_ALL="${process_locale:-C}" lsof -a -p "$1" -d cwd -Fn 2>/dev/null | grep '^n' | cut -c2-
 }
 
+# Start time tells a process apart from a later one reusing its PID; fixed locale and zone keep it comparable.
+process_starts() {
+  LC_ALL=C TZ=UTC0 ps "$@" 2>/dev/null
+}
+
 in_worktree() {
   local prefix
   # Match lsof's physical path; the appended slash also preserves trailing newlines.
@@ -64,11 +69,19 @@ case "$cmd" in
     echo "flow=$flow"
     echo "trunk=$trunk"
 
+    # Snapshot before listing, so a PID reused after the listing cannot match.
+    snapshot="$(process_starts -axo pid=,lstart=)" && [[ -n "$snapshot" ]] \
+      || { echo "status=blocked reason=process-table-unavailable"; exit 0; }
+
     killed=()
     while read -r pid; do
       [[ -z "$pid" ]] && continue
       cwd=$(process_cwd "$pid")
       if in_worktree "$cwd"; then
+        listed=$(awk -v pid="$pid" '$1 == pid { $1 = ""; print }' <<< "$snapshot")
+        current=$(process_starts -o lstart= -p "$pid" | awk '{ $1 = $1; print " " $0 }')
+        # Read after the cwd; only the instant before kill stays unguarded (no process handle in bash).
+        [[ -n "$listed" && "$listed" == "$current" ]] || continue
         kill "$pid" 2>/dev/null && killed+=("$pid")
       fi
     done < <(lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1{print $2}' | sort -u)
