@@ -81,31 +81,30 @@ class PiRoutesTests(unittest.TestCase):
         data = {**VALID, **BOOST, 'activeBoost': {**BOOST['activeBoost'], 'until': '2000-01-01T00:00:00+00:00'}}
         self.assertEqual(pi_routes.load_boost([self.source('a', json.dumps(data))])['until'], 946684800000)
 
-    def test_local_boost_replaces_the_released_one(self):
+    def test_local_boost_is_kept_apart_from_the_released_one(self):
         root = self.source('a', json.dumps({**VALID, **BOOST}))
-        local = {'boost': {'provider': 'anthropic', 'mode': 'medium', 'until': '2000-01-01T00:00:00+00:00'}}
-        self.assertEqual(pi_routes.load_boost([root], local)['mode'], 'medium')
-        self.assertIsNone(pi_routes.load_boost([root], {'boost': None}))
+        local = {'version': 1, 'boost': {'provider': 'anthropic', 'mode': 'medium', 'until': '2000-01-01T00:00:00+00:00'}}
+        self.assertEqual(pi_routes.load_local_boost([root], local)['mode'], 'medium')
+        self.assertEqual(pi_routes.load_boost([root])['mode'], 'max')
+        self.assertEqual(pi_routes.load([root], local), pi_routes.load([root]))
+        self.assertIsNone(pi_routes.load_local_boost([root], {'version': 1}))
 
-    def test_local_route_wins_over_the_active_boost(self):
+    def test_permanent_local_overrides_are_refused(self):
         root = self.source('a', json.dumps({**VALID, **BOOST}))
         cells = ['anthropic/claude-opus-5-6:medium', 'openai-codex/gpt-6.2-sol:medium']
-        local = {'routes': {'implement': cells}}
-        self.assertEqual(pi_routes.load([root], local)['implement'][0]['id'], 'claude-opus-5-6')
-        # implement is the only boosted phase, so nothing is left to boost.
-        self.assertIsNone(pi_routes.load_boost([root], local))
+        for local in ({'version': 1, 'routes': {'implement': cells}}, {'version': 1, 'boost': None}):
+            for roots in ([root], [self.base / 'empty']):
+                with self.subTest(local=local, roots=roots), \
+                        self.assertRaisesRegex(ValueError, 'permanent local overrides'):
+                    pi_routes.load(roots, local)
 
-    def test_invalid_local_settings_fail_fast(self):
+    def test_invalid_local_boost_fails_fast(self):
         root = self.source('a', json.dumps({**VALID, **BOOST}))
-        cells = ['anthropic/claude-opus-5-6:medium', 'openai-codex/gpt-6.2-sol:medium']
-        for message, local in (
-                ('not a routed phase', {'routes': {'diag': cells}}),
-                ('another provider', {'routes': {'implement': [cells[0], cells[0]]}}),
-                ('no boostRoutes profile', {'boost': {'provider': 'openai-codex', 'mode': 'max', 'until': '2027-01-01T00:00:00+00:00'}})):
-            with self.subTest(message), self.assertRaisesRegex(ValueError, f'local settings.*{message}.*local-settings.py'):
-                pi_routes.load([root], local)
+        local = {'version': 1, 'boost': {'provider': 'openai-codex', 'mode': 'max', 'until': '2027-01-01T00:00:00+00:00'}}
+        with self.assertRaisesRegex(ValueError, 'local settings.*no boostRoutes profile.*local-settings.py'):
+            pi_routes.load([root], local)
         with self.assertRaisesRegex(ValueError, 'no source provides'):
-            pi_routes.load([self.base / 'empty'], {'boost': None})
+            pi_routes.load([self.base / 'empty'], local)
 
     def test_invalid_boosts_fail_fast(self):
         cell = BOOST['boostRoutes']['anthropic']['max']['implement']
@@ -164,11 +163,6 @@ class PiRoutesTests(unittest.TestCase):
         for name, data in cases.items():
             with self.subTest(name), self.assertRaisesRegex(ValueError, 'must not exceed effort medium'):
                 pi_routes.load([self.source(name.replace(' ', '-'), json.dumps(data))])
-
-    def test_a_local_route_may_raise_the_effort(self):
-        root = self.source('private', json.dumps(VALID))
-        local = {'routes': {'plan': ['anthropic/claude-opus-5-6:high', 'openai-codex/gpt-6.2-sol:medium']}}
-        self.assertEqual(pi_routes.load([root], local)['plan'][0]['effort'], 'high')
 
     def test_invalid_json_is_reported_with_its_path(self):
         with self.assertRaisesRegex(ValueError, 'invalid JSON'):

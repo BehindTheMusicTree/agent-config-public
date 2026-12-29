@@ -77,14 +77,14 @@ def external_paths(home: Path, agent: str) -> list[Path]:
     return [path for path, _, _ in external_skills.prepare({agent: home})] if home else []
 
 
-def kiro_compaction_paths(roots: Iterable[Path], kiro_home: Path, local: dict[str, Any] | None = None) -> list[Path]:
-    policy = compact.load_policy(roots, local)
+def kiro_compaction_paths(roots: Iterable[Path], kiro_home: Path) -> list[Path]:
+    policy = compact.load_policy(roots)
     return [path for path, _, _ in compact.prepare_kiro(policy, kiro_home)] if policy else []
 
 
-def pi_settings_paths(roots: Iterable[Path], pi_home: Path, local: dict[str, Any] | None = None) -> list[Path]:
+def pi_settings_paths(roots: Iterable[Path], pi_home: Path) -> list[Path]:
     roots = list(roots)
-    policy = compact.load_policy(roots, local)
+    policy = compact.load_policy(roots)
     return [path for path, _, _ in compact.prepare_pi(policy, pi_home, pi_packages.load_required(roots),
                                                     pi_packages.load_thinking_levels(roots), pi_packages.load_enabled_models(roots))]
 
@@ -104,9 +104,9 @@ def plan_sources(sources: dict[str, Path], *, homes: dict[str, Path], adopt_from
         targets.append((home / 'skills', desired, links))
     changes = []
     for agent, home in homes.items():
-        outputs = instructions.render_sources(sources, agent, local, runtime_roots=runtime_roots)
+        outputs = instructions.render_sources(sources, agent, runtime_roots=runtime_roots)
         changes.extend(instructions.prepare(home, outputs, agent=agent))
-    policy = compact.load_policy(sources.values(), local)
+    policy = compact.load_policy(sources.values())
     if policy is not None and 'kiro' in homes:
         changes.extend(compact.prepare_kiro(policy, homes['kiro']))
     if 'pi' in homes:
@@ -128,10 +128,10 @@ def kiro_drift(sources: dict[str, Path], kiro_home: Path, *, local: dict[str, An
     """Return the Kiro paths that differ from the composed sources; an empty list means no drift."""
     root, runtime_root = hook_roots(sources, runtime_roots)
     links = skills.plan_sources(sources, kiro_home / 'skills', runtime_roots=runtime_roots)[1]
-    outputs = instructions.render_sources(sources, 'kiro', local, runtime_roots=runtime_roots)
+    outputs = instructions.render_sources(sources, 'kiro', runtime_roots=runtime_roots)
     files = instructions.prepare(kiro_home, outputs, agent='kiro')
     return ([link for link, _, _ in links] + [path for path, _, _ in files]
-            + kiro_compaction_paths(sources.values(), kiro_home, local)
+            + kiro_compaction_paths(sources.values(), kiro_home)
             + [path for path, _, _ in kiro_hooks.prepare(kiro_home, root, runtime_root=runtime_root)]
             + external_paths(kiro_home, 'kiro'))
 
@@ -140,10 +140,10 @@ def pi_drift(sources: dict[str, Path], pi_home: Path, *, local: dict[str, Any] |
     """Return the Pi paths that differ from the composed sources; an empty list means no drift."""
     root, runtime_root = hook_roots(sources, runtime_roots)
     links = skills.plan_sources(sources, pi_home / 'skills', runtime_roots=runtime_roots)[1]
-    outputs = instructions.render_sources(sources, 'pi', local, runtime_roots=runtime_roots)
+    outputs = instructions.render_sources(sources, 'pi', runtime_roots=runtime_roots)
     files = instructions.prepare(pi_home, outputs, agent='pi')
     return ([link for link, _, _ in links] + [path for path, _, _ in files]
-            + pi_settings_paths(sources.values(), pi_home, local)
+            + pi_settings_paths(sources.values(), pi_home)
             + [path for path, _, _ in pi_extension.prepare(pi_home, root, list(sources.values()), local,
                                                           runtime_root=runtime_root)]
             + external_paths(pi_home, 'pi'))

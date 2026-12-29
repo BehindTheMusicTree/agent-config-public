@@ -17,6 +17,12 @@ from collections.abc import Iterable
 from typing import Any
 from pathlib import Path
 
+_SETTINGS_SPEC = importlib.util.spec_from_file_location('local_settings', Path(__file__).resolve().parent / 'local_settings.py')
+if _SETTINGS_SPEC is None or _SETTINGS_SPEC.loader is None:
+    raise ImportError('Cannot load local_settings.py')
+local_settings = importlib.util.module_from_spec(_SETTINGS_SPEC)
+_SETTINGS_SPEC.loader.exec_module(local_settings)
+
 _CAP_SPEC = importlib.util.spec_from_file_location('effort_cap', Path(__file__).resolve().parent / 'effort_cap.py')
 if _CAP_SPEC is None or _CAP_SPEC.loader is None:
     raise ImportError('Cannot load effort_cap.py')
@@ -111,7 +117,6 @@ def parse(path: Path, data: Any) -> tuple[dict[str, Any], dict[str, Any] | None]
     routes = parse_routes(path, data['routes'], 'routes')
     profiles = parse_profiles(path, data['boostRoutes'], routes) if 'boostRoutes' in data else {}
     boost = parse_active_boost(path, data['activeBoost'], profiles) if 'activeBoost' in data else None
-    # Released cells only: a local route is the user's own request for that effort.
     released = [('routes', routes)] + [(f'boostRoutes.{provider}.{mode}', profile)
                                        for provider, modes in profiles.items() for mode, profile in modes.items()]
     for label, phases in released:
@@ -121,38 +126,30 @@ def parse(path: Path, data: Any) -> tuple[dict[str, Any], dict[str, Any] | None]
     return routes, boost
 
 
-def parse_local(path: Path, data: Any, local: Any) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """Return (routes, active boost or None) of a valid released file with the machine's local settings applied.
+def parse_local(path: Path, data: Any, local: Any) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None]:
+    """Return (released routes, released boost, local boost) of a valid released file and the machine's settings.
 
-    A local route wins over the active boost for its phase.
+    Both boosts are kept: the released one applies again once the local one expires.
     """
     routes, boost = parse(path, data)
-    local = local or {}
+    if local is None:
+        return routes, boost, None
+    local_settings.validate(local, LOCAL_LABEL)
+    if 'boost' not in local:
+        return routes, boost, None
     try:
-        if 'boost' in local:
-            profiles = parse_profiles(path, data['boostRoutes'], routes) if 'boostRoutes' in data else {}
-            boost = (None if local['boost'] is None
-                     else parse_active_boost(LOCAL_LABEL, local['boost'], profiles))
-        overrides = parse_routes(LOCAL_LABEL, local['routes'], 'routes') if 'routes' in local else {}
-        unrouted = sorted(set(overrides) - set(routes))
-        if unrouted:
-            raise ValueError(f'{LOCAL_LABEL}: {unrouted[0]} is not a routed phase')
+        profiles = parse_profiles(path, data['boostRoutes'], routes) if 'boostRoutes' in data else {}
+        return routes, boost, parse_active_boost(LOCAL_LABEL, local['boost'], profiles)
     except ValueError as error:
         raise ValueError(f'{error}; change or reset it with scripts/local-settings.py') from error
-    if overrides:
-        routes = {**routes, **overrides}
-        if boost:
-            kept = {phase: cells for phase, cells in boost['routes'].items() if phase not in overrides}
-            boost = {**boost, 'routes': kept} if kept else None
-    return routes, boost
 
 
-def _read(roots: Iterable[Path], local: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
+def _read(roots: Iterable[Path], local: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None] | None:
     found = [root / ROUTES_PATH for root in roots if (root / ROUTES_PATH).is_file()]
     if len(found) > 1:
         raise ValueError(f'Exactly one source may provide {ROUTES_PATH}, found {len(found)}')
     if not found:
-        if local and ('boost' in local or 'routes' in local):
+        if local is not None and 'boost' in local_settings.validate(local, LOCAL_LABEL):
             raise ValueError(f'{LOCAL_LABEL}: no source provides {ROUTES_PATH}; reset them with scripts/local-settings.py')
         return None
     path = found[0]
@@ -178,7 +175,13 @@ def load(roots: Iterable[Path], local: dict[str, Any] | None = None) -> dict[str
     return parsed[0] if parsed else None
 
 
-def load_boost(roots: Iterable[Path], local: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """Return {provider, mode, until (epoch ms), routes} for the active boost, expired or not, or None."""
-    parsed = _read(roots, local)
+def load_boost(roots: Iterable[Path]) -> dict[str, Any] | None:
+    """Return {provider, mode, until (epoch ms), routes} for the released active boost, expired or not, or None."""
+    parsed = _read(roots)
     return parsed[1] if parsed else None
+
+
+def load_local_boost(roots: Iterable[Path], local: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return the machine's local boost in load_boost's shape, expired or not, or None."""
+    parsed = _read(roots, local)
+    return parsed[2] if parsed else None

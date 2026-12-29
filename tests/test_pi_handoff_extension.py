@@ -1197,16 +1197,37 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertIn('Current choice: openai-codex/gpt-6.3-astra at medium (openai-codex preferred for diag).',
                       diag[0][1])
 
-    def test_a_local_boost_and_a_local_route_are_reported_as_set_locally(self):
-        self.local = {'boost': {'provider': 'anthropic', 'mode': 'max', 'until': '2999-01-01T00:00:00+00:00'},
-                      'routes': {'diag': ['anthropic/claude-opus-5-6:medium', 'openai-codex/gpt-6.3-astra:medium']}}
+    def test_a_local_boost_is_reported_as_set_locally(self):
+        self.local = {'version': 1, 'boost': {'provider': 'anthropic', 'mode': 'max', 'until': '2999-01-01T00:00:00+00:00'}}
         self.use_boost('2000-01-01T00:00:00+00:00')
         self.with_quota_probe({'anthropic': ['available'], 'openai-codex': ['available']})
-        implement, diag, plan = self.run_steps(self.preview('implement'), self.preview('diag'), self.preview('plan'))
+        implement, diag = self.run_steps(self.preview('implement'), self.preview('diag'))
         self.assertIn('(anthropic preferred for implement, max limit boost until 2999-01-01T00:00:00.000Z, set locally)',
                       implement[0][1])
-        self.assertIn('(anthropic preferred for diag, set locally)', diag[0][1])
-        self.assertIn('(openai-codex preferred for plan)', plan[0][1])
+        self.assertIn('(openai-codex preferred for diag)', diag[0][1])
+
+    def test_an_expired_local_boost_returns_to_the_released_boost(self):
+        self.local = {'version': 1, 'boost': {'provider': 'anthropic', 'mode': 'max', 'until': '2000-01-01T00:00:00+00:00'}}
+        self.use_boost('2999-01-01T00:00:00+00:00')
+        self.with_quota_probe({'anthropic': ['available'], 'openai-codex': ['available']})
+        preview, = self.run_steps(self.preview('implement'))
+        self.assertIn('(anthropic preferred for implement, max limit boost until 2999-01-01T00:00:00.000Z)',
+                      preview[0][1])
+
+    def test_a_running_local_boost_replaces_the_running_released_one(self):
+        self.local = {'version': 1, 'boost': {'provider': 'anthropic', 'mode': 'medium',
+                                             'until': '2999-01-01T00:00:00+00:00'}}
+        released = ['anthropic/claude-sonnet-5-6:medium', 'openai-codex/gpt-6.2-sol:medium']
+        self.use_routes(self.ROUTED, boostRoutes={'anthropic': {
+            'max': {'implement': released, 'plan': ['anthropic/claude-sonnet-5-6:medium', self.ROUTED['plan'][0]]},
+            'medium': {'implement': ['anthropic/claude-opus-5-6:medium', 'openai-codex/gpt-6.2-sol:medium']}}},
+            activeBoost={'provider': 'anthropic', 'mode': 'max', 'until': '2999-01-01T00:00:00+00:00'})
+        self.with_quota_probe({'anthropic': ['available'], 'openai-codex': ['available']})
+        implement, plan = self.run_steps(self.preview('implement'), self.preview('plan'))
+        self.assertIn('Current choice: anthropic/claude-opus-5-6 at medium (anthropic preferred for implement, '
+                      'medium limit boost until 2999-01-01T00:00:00.000Z, set locally)', implement[0][1])
+        self.assertIn('Current choice: openai-codex/gpt-6.3-astra at medium (openai-codex preferred for plan).',
+                      plan[0][1])
 
     def test_exhausted_boosted_provider_falls_back(self):
         self.use_boost('2999-01-01T00:00:00+00:00')

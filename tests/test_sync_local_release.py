@@ -290,13 +290,17 @@ class LocalReleaseTests(unittest.TestCase):
             'anthropic': {'standard': 'claude-sonnet-5-6/medium', 'deep': 'claude-opus-5-6/medium'}}}))
         self.commit_tag('matrix')
         source = self.execute()
-        local = {'version': 1, 'reviewModels': {'anthropic': {'standard': 'claude-opus-5-6/low'}}}
+        (source / 'settings/pi-routes.json').write_text(json.dumps({
+            'routes': {'implement': ['anthropic/claude-haiku-5-5:high', 'openai-codex/gpt-6.2-sol:medium']},
+            'boostRoutes': {'anthropic': {'max': {
+                'implement': ['anthropic/claude-sonnet-5-6:medium', 'openai-codex/gpt-6.2-sol:medium']}}}}))
+        local = {'version': 1, 'boost': {'provider': 'anthropic', 'mode': 'max', 'until': '2999-01-01T00:00:00+00:00'}}
         sources = {'default': source}
         sync.synchronize_sources(sources, homes=self.homes(), local=local)
         self.assertEqual(sync.pi_drift(sources, self.pi, local=local), [])
         self.assertEqual(sync.kiro_drift(sources, self.kiro, local=local), [])
-        self.assertIn(self.pi / 'AGENTS.md', sync.pi_drift(sources, self.pi))
-        self.assertIn(self.kiro / 'steering/AGENTS.md', sync.kiro_drift(sources, self.kiro))
+        self.assertNotEqual(sync.pi_drift(sources, self.pi), [])
+        self.assertEqual(sync.kiro_drift(sources, self.kiro), [])
         sync.synchronize_sources(sources, homes=self.homes())
         self.assertEqual(sync.pi_drift(sources, self.pi), [])
 

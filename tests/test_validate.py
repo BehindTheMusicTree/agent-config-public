@@ -26,7 +26,7 @@ class ValidationTests(unittest.TestCase):
     def test_validation_does_not_write_bytecode_to_engine_snapshot(self):
         scripts = self.root / '.engine/scripts'
         scripts.mkdir(parents=True)
-        for filename in ('validate.py', 'sync-compact-limit.py', 'pi_packages.py', 'pi_routes.py', 'context-size.py', 'handoff_models.py', 'review_models.py', 'effort_cap.py'):
+        for filename in ('validate.py', 'sync-compact-limit.py', 'pi_packages.py', 'pi_routes.py', 'local_settings.py', 'context-size.py', 'handoff_models.py', 'review_models.py', 'effort_cap.py'):
             shutil.copyfile(ROOT / 'scripts' / filename, scripts / filename)
 
         env = os.environ.copy()

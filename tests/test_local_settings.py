@@ -38,17 +38,14 @@ class FileTests(unittest.TestCase):
         self.assertIsNone(local_settings.read(self.path))
 
     def test_written_settings_are_read_back_and_an_empty_file_is_removed(self):
-        data = {'version': 1, 'boost': None}
+        data = {'version': 1, 'boost': {'provider': 'anthropic'}}
         local_settings.write(self.path, data)
         self.assertEqual(local_settings.read(self.path), data)
         local_settings.write(self.path, {'version': 1})
         self.assertFalse(self.path.exists())
 
     def test_invalid_shapes_and_links_are_refused(self):
-        for text in ('{', '[]', '{"version": 2}', '{"version": 1, "extra": 1}', '{"version": 1, "boost": "max"}',
-                     '{"version": 1, "routes": {}}', '{"version": 1, "routes": {"plan": 5}}',
-                     '{"version": 1, "routes": {"plan": [1, 2]}}', '{"version": 1, "reviewModels": {"anthropic": {}}}',
-                     '{"version": 1, "reviewModels": {"anthropic": {"standard": 3}}}'):
+        for text in ('{', '[]', '{"version": 2}', '{"version": 1, "extra": 1}', '{"version": 1, "boost": "max"}'):
             with self.subTest(text):
                 self.path.write_text(text)
                 with self.assertRaises(ValueError):
@@ -57,6 +54,18 @@ class FileTests(unittest.TestCase):
         self.path.symlink_to(self.path.with_name('elsewhere'))
         with self.assertRaisesRegex(ValueError, 'unmanaged'):
             local_settings.read(self.path)
+
+
+    def test_permanent_overrides_are_refused_with_the_recovery(self):
+        boost = '"boost": {"provider": "anthropic", "mode": "max", "until": "2999-01-01T00:00:00+00:00"}'
+        for text in ('{"version": 1, "boost": null}',
+                     '{"version": 1, "routes": {"plan": ["a", "b"]}, ' + boost + '}',
+                     '{"version": 1, "reviewModels": {"anthropic": {"standard": "claude-opus-5-6/low"}}}'):
+            with self.subTest(text):
+                self.path.write_text(text)
+                with self.assertRaisesRegex(ValueError, 'permanent local overrides are no longer supported; use the '
+                                            'previous local-settings.py reset route, reset review or reset boost'):
+                    local_settings.read(self.path)
 
 
 class CommandTests(unittest.TestCase):
@@ -115,35 +124,68 @@ class CommandTests(unittest.TestCase):
     def handoff_extension(self):
         return next(path for path in (self.pi / 'extensions').iterdir() if 'handoff' in path.name).read_text()
 
-    def test_each_setting_is_installed_and_reset_restores_the_released_output(self):
+    def test_a_boost_is_installed_and_reset_restores_the_released_output(self):
         self.succeed('reset')
         released = (self.pi / 'AGENTS.md').read_text(), self.handoff_extension()
-        self.succeed('boost', 'medium', '--until', '2999-01-01T00:00:00+00:00')
-        self.succeed('route', 'implement', 'anthropic/claude-sonnet-5-6:low', 'openai-codex/gpt-6.2-sol:medium')
-        output = self.succeed('review', 'anthropic', 'standard', 'claude-opus-5-6/low')
+        output = self.succeed('boost', 'medium', '--until', '2999-01-01T00:00:00+00:00')
         self.assertIn('boost: anthropic medium until 2999-01-01T00:00:00+00:00 (local)', output)
-        self.assertIn('route implement: anthropic/claude-sonnet-5-6:low, openai-codex/gpt-6.2-sol:medium (local)', output)
-        self.assertIn('review anthropic standard: claude-opus-5-6/low (local)', output)
-        self.assertIn('Set locally on this machine, not in the repository: `anthropic.standard`.',
-                      (self.pi / 'AGENTS.md').read_text())
-        self.assertIn('const LOCAL: { phases: string[]; boost: boolean } = {"phases": ["implement"], "boost": true};',
+        self.assertIn('route plan: openai-codex/gpt-6.3-astra:medium, anthropic/claude-opus-5-6:medium; boosted: ', output)
+        self.assertIn('review anthropic standard: claude-sonnet-5-6/medium', output)
+        self.assertEqual((self.pi / 'AGENTS.md').read_text(), released[0])
+        self.assertIn('const LOCAL_BOOST: Boost | null = {"provider": "anthropic", "mode": "medium"',
                       self.handoff_extension())
         self.assertTrue((self.pi / '.agent-config-reload').exists())
-        output = self.succeed('reset', 'route', 'implement')
-        self.assertIn('claude-haiku-5-5:high, openai-codex/gpt-6.2-sol:medium (repository)', output)
-        self.succeed('reset', 'review', 'anthropic', 'standard')
         self.succeed('reset', 'boost')
         self.assertFalse(self.settings.exists())
         self.assertEqual(((self.pi / 'AGENTS.md').read_text(), self.handoff_extension()), released)
         self.assertEqual(list(self.releases.rglob('__pycache__')), [])
 
-    def test_show_names_a_repository_boost_that_local_routes_replace(self):
+    def test_an_expired_boost_is_shown_as_such_and_boosts_nothing(self):
+        output = self.succeed('boost', 'medium', '--until', '2000-01-01T00:00:00+00:00')
+        self.assertIn('boost: anthropic medium until 2000-01-01T00:00:00+00:00, expired (local)', output)
+        self.assertNotIn('boosted:', output)
+
+    def test_an_expired_local_boost_leaves_the_released_one_in_effect(self):
         self.write('pi-routes.json', {**ROUTES, 'activeBoost': {
             'provider': 'anthropic', 'mode': 'medium', 'until': '2999-01-01T00:00:00+00:00'}})
-        output = self.succeed('route', 'plan', 'anthropic/claude-opus-5-6:medium', 'openai-codex/gpt-6.3-astra:medium')
-        self.assertIn('boost: anthropic medium until 2999-01-01T00:00:00+00:00 (repository, overridden by local routes)',
-                      output)
-        self.assertNotIn('boosted:', output)
+        output = self.succeed('boost', 'medium', '--until', '2000-01-01T00:00:00+00:00')
+        self.assertIn('boost: anthropic medium until 2000-01-01T00:00:00+00:00, expired (local)', output)
+        self.assertIn('boost: anthropic medium until 2999-01-01T00:00:00+00:00 (repository)', output)
+        self.assertIn('; boosted: ', output)
+
+    def test_a_running_local_boost_replaces_the_running_released_one(self):
+        self.write('pi-routes.json', {**ROUTES, 'activeBoost': {
+            'provider': 'anthropic', 'mode': 'medium', 'until': '2999-01-01T00:00:00+00:00'}})
+        output = self.succeed('boost', 'max', '--provider', 'openai-codex', '--until', '2999-01-01T00:00:00+00:00')
+        self.assertIn('boost: anthropic medium until 2999-01-01T00:00:00+00:00, replaced by the local boost '
+                      '(repository)', output)
+        lines = output.splitlines()
+        plan, implement = (next(line for line in lines if line.startswith(f'route {phase}:'))
+                           for phase in ('plan', 'implement'))
+        self.assertNotIn('boosted:', plan)
+        self.assertIn('; boosted: openai-codex/gpt-6.2-sol:medium, ', implement)
+
+    def test_permanent_override_commands_are_gone(self):
+        for args in (('route', 'plan', 'a', 'b'), ('review', 'anthropic', 'deep', 'a'), ('reset', 'route')):
+            with self.subTest(args):
+                self.assertEqual(self.run_command(*args).returncode, 2)
+                self.assertFalse(self.settings.exists())
+                self.assertFalse(self.pi.exists())
+
+    def test_permanent_override_file_blocks_changes_until_a_full_reset(self):
+        self.succeed('reset')
+        before = '{"version": 1, "routes": {"plan": ["a", "b"]}}'
+        self.settings.write_text(before)
+        installed = self.handoff_extension()
+        for args in (('show',), ('boost', 'off'), ('reset', 'boost'),
+                     ('boost', 'medium', '--until', '2999-01-01T00:00:00+00:00')):
+            with self.subTest(args):
+                result = self.run_command(*args)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('permanent local overrides', result.stderr)
+                self.assertEqual((self.settings.read_text(), self.handoff_extension()), (before, installed))
+        self.succeed('reset')
+        self.assertFalse(self.settings.exists())
 
     def test_a_mode_of_one_provider_needs_no_provider_and_a_shared_one_does(self):
         self.succeed('boost', 'medium', '--until', '2999-01-01T00:00:00+00:00')
@@ -152,17 +194,16 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('--provider is required', result.stderr)
         self.succeed('boost', 'max', '--provider', 'openai-codex', '--until', '2999-01-01T00:00:00+00:00')
-        self.assertIn('boost: none (local)', self.succeed('boost', 'off'))
+        self.assertIn('boost: none', self.succeed('boost', 'off'))
+        self.assertFalse(self.settings.exists())
 
     def test_invalid_settings_change_neither_the_file_nor_the_homes(self):
-        self.succeed('boost', 'off')
+        self.succeed('boost', 'medium', '--until', '2999-01-01T00:00:00+00:00')
         before = self.settings.read_text(), self.handoff_extension()
         for args, message in (
-                (('route', 'diag', 'anthropic/claude-opus-5-6:medium', 'openai-codex/gpt-6.2-sol:medium'), 'not a routed phase'),
-                (('route', 'plan', 'anthropic/claude-opus-9:medium', 'openai-codex/gpt-6.2-sol:medium'), 'piContextWindows'),
-                (('review', 'anthropic', 'deep', 'claude-opus-5-6/high'), 'exceeds maxEffort'),
                 (('boost', 'medium', '--until', 'tomorrow'), 'ISO 8601'),
-                (('reset', 'route', 'plan'), 'No local setting')):
+                (('boost', 'medium', '--provider', 'openai-codex', '--until', '2999-01-01T00:00:00+00:00'),
+                 'no boostRoutes profile')):
             with self.subTest(args):
                 result = self.run_command(*args)
                 self.assertEqual(result.returncode, 1)
