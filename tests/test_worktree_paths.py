@@ -3,6 +3,7 @@ import re
 import shutil
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -14,6 +15,114 @@ def run(*args, cwd, env=None):
     if result.returncode:
         raise RuntimeError(f'{args}: {result.stdout}\n{result.stderr}')
     return result.stdout
+
+
+LISTENER = ('import socket, time; s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(); '
+            'print(s.getsockname()[1], flush=True); time.sleep(120)')
+
+
+@unittest.skipUnless(shutil.which('lsof'), 'needs lsof')
+class RefreshPrecheckServerTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name).resolve()
+
+    def listen(self, directory):
+        directory.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.Popen([sys.executable, '-c', LISTENER], cwd=directory,
+                                stdout=subprocess.PIPE, text=True)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        self.addCleanup(proc.stdout.close)
+        return proc, proc.stdout.readline().strip()
+
+    def precheck(self, worktree, *args, env=None):
+        return run(str(SCRIPTS / 'refresh-worktree-precheck.sh'), *args, cwd=worktree, env=env)
+
+    def assert_only_own_servers_match(self, name, env=None, cwd=None, sibling_name=None):
+        worktree = self.base / name
+        own = [self.listen(worktree), self.listen(worktree / 'app')]
+        sibling, sibling_port = self.listen(self.base / (sibling_name or f'{name}b'))
+        run('git', 'init', '-q', '-b', 'main', cwd=worktree)
+        run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+            'commit', '-q', '--allow-empty', '-m', 'initial', cwd=worktree)
+        run('git', 'update-ref', 'refs/remotes/origin/main', 'HEAD', cwd=worktree)
+        cwd = cwd or worktree
+        for _, port in own:
+            self.assertIn('status=occupied-in-worktree\n',
+                          self.precheck(cwd, 'check-port', port, env=env))
+        self.assertIn('status=occupied-other\n',
+                      self.precheck(cwd, 'check-port', sibling_port, env=env))
+        output = self.precheck(cwd, 'precheck', env=env)
+        self.assertRegex(output, r'(?m)^killed_pids=')
+        killed = re.search(r'^killed_pids=(.*)$', output, re.M).group(1).split()
+        self.assertCountEqual(killed, [str(proc.pid) for proc, _ in own])
+        for proc, _ in own:
+            proc.wait(timeout=10)
+        self.assertIsNone(sibling.poll())
+
+    def test_sibling_sharing_the_name_prefix_is_left_alone(self):
+        self.assert_only_own_servers_match('feature-a')
+
+    def test_non_ascii_worktree_under_c_locale(self):
+        self.assert_only_own_servers_match('feature-é', env={**os.environ, 'LC_ALL': 'C'})
+
+    def test_worktree_reached_through_a_symlink(self):
+        link = self.base / 'link'
+        link.symlink_to(self.base / 'feature-a')
+        self.assert_only_own_servers_match('feature-a', env={**os.environ, 'PWD': str(link)}, cwd=link)
+
+    def ps_shim(self, body):
+        shim = self.base / 'shim' / 'ps'
+        shim.parent.mkdir()
+        shim.write_text(f'#!/usr/bin/env bash\n{body}\nexec {shutil.which("ps")} "$@"\n')
+        shim.chmod(0o755)
+        return {**os.environ, 'PATH': f'{shim.parent}{os.pathsep}{os.environ["PATH"]}'}
+
+    def committed_worktree_with_server(self):
+        worktree = self.base / 'feature-a'
+        proc, _ = self.listen(worktree)
+        run('git', 'init', '-q', '-b', 'main', cwd=worktree)
+        run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+            'commit', '-q', '--allow-empty', '-m', 'initial', cwd=worktree)
+        run('git', 'update-ref', 'refs/remotes/origin/main', 'HEAD', cwd=worktree)
+        return worktree, proc
+
+    def test_reused_pid_is_not_signalled(self):
+        worktree, proc = self.committed_worktree_with_server()
+        # The per-PID read reports another start time than the snapshot, as for a recycled PID.
+        env = self.ps_shim(f'for arg; do [[ "$arg" != {proc.pid} ]] || {{ echo "Thu Jan  1 00:00:00 1970"; exit 0; }}; done')
+        output = self.precheck(worktree, 'precheck', env=env)
+        self.assertIn('killed_pids=none\n', output)
+        self.assertIsNone(proc.poll())
+
+    def test_unreadable_process_table_signals_nothing(self):
+        worktree, proc = self.committed_worktree_with_server()
+        output = self.precheck(worktree, 'precheck', env=self.ps_shim('exit 1'))
+        self.assertIn('status=blocked reason=process-table-unavailable\n', output)
+        self.assertNotIn('killed_pids=', output)
+        self.assertIsNone(proc.poll())
+
+    def test_caret_escape_collision_is_not_treated_as_an_exact_path(self):
+        worktree = self.base / 'feature-^A'
+        own = self.listen(worktree)
+        sibling = self.listen(self.base / 'feature-\x01')
+        run('git', 'init', '-q', '-b', 'main', cwd=worktree)
+        run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+            'commit', '-q', '--allow-empty', '-m', 'initial', cwd=worktree)
+        run('git', 'update-ref', 'refs/remotes/origin/main', 'HEAD', cwd=worktree)
+        rendered_cwds = []
+        for proc, port in (own, sibling):
+            output = run('lsof', '-a', '-p', str(proc.pid), '-d', 'cwd', '-Fn', cwd=worktree)
+            rendered_cwds.append(next(line[1:] for line in output.splitlines() if line.startswith('n')))
+        self.assertEqual(rendered_cwds[0], rendered_cwds[1])
+        for _, port in (own, sibling):
+            self.assertIn('status=occupied-other\n', self.precheck(worktree, 'check-port', port))
+        output = self.precheck(worktree, 'precheck')
+        self.assertIn('killed_pids=none\n', output)
+        self.assertIsNone(own[0].poll())
+        self.assertIsNone(sibling[0].poll())
 
 
 class WorktreePathsTests(unittest.TestCase):
