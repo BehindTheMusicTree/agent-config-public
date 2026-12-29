@@ -271,6 +271,19 @@ class NextIssueTests(unittest.TestCase):
         self.assertEqual(out, '')
         self.assertIn('acme/new-app', err)
 
+    def test_exclude_repo_refuses_an_unknown_repository(self):
+        self.data['missing_repo'] = True
+        out, err = self.call('list', '--org', 'acme', '--priority', 'High', '--count', '1', '--exclude-repo', 'nope', code=1)
+        self.assertEqual(out, '')
+        self.assertIn('next-issue:', err)
+
+    def test_exclude_repo_refuses_a_renamed_repository(self):
+        self.data['renamed_to'] = 'acme/new-business'
+        out, err = self.call('list', '--org', 'acme', '--priority', 'High', '--count', '1',
+                             '--exclude-repo', 'business', code=1)
+        self.assertEqual(out, '')
+        self.assertIn('acme/new-business', err)
+
     def test_repo_and_exclude_repo_are_exclusive(self):
         self.call('list', '--org', 'acme', '--priority', 'High', '--count', '1',
                   '--repo', 'app', '--exclude-repo', 'business', code=2)

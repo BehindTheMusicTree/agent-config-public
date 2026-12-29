@@ -330,14 +330,18 @@ def candidate(issue: dict[str, Any], priority: str | None, prs: list[dict[str, A
     }
 
 
+def require_repo(org: str, repo: str) -> None:
+    # Next to org:, the search ignores a repo: or -repo: it cannot resolve, including a renamed one, and reports
+    # no error. The lookup follows renames, so the returned name must match.
+    query = 'query($owner:String!, $repo:String!){repository(owner:$owner, name:$repo){nameWithOwner}}'
+    found = graphql(query, owner=org, repo=repo)['repository']['nameWithOwner']
+    if found.casefold() != f'{org}/{repo}'.casefold():
+        raise CommandError(f'repository {org}/{repo} is now {found}')
+
+
 def list_issues(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
-    if args.repo:
-        # Next to org:, the search ignores a repo: it cannot resolve, including a renamed one, and returns
-        # the whole organization. The lookup follows renames, so the returned name must match.
-        query = 'query($owner:String!, $repo:String!){repository(owner:$owner, name:$repo){nameWithOwner}}'
-        found = graphql(query, owner=args.org, repo=args.repo)['repository']['nameWithOwner']
-        if found.casefold() != f'{args.org}/{args.repo}'.casefold():
-            raise CommandError(f'repository {args.org}/{args.repo} is now {found}')
+    for repo in [*([args.repo] if args.repo else []), *args.exclude_repo]:
+        require_repo(args.org, repo)
     repos = local_repos(args.git_root, args.org)
     prs = open_prs(args.org)
     candidates, excluded = [], []
