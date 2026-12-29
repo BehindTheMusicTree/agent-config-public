@@ -1011,14 +1011,22 @@ export default function (pi: ExtensionAPI) {
     }
   };
   // `--models <model>:<level>` asks for that level on this run; `enabledModels` alone is a standing setting.
-  const requestedInScope = (ctx: ExtensionContext, model: { provider: string; id: string }, level: string) =>
-    process.argv.includes("--models") &&
-    ctx.scopedModels.some((scoped) =>
-      scoped.model.provider === model.provider && scoped.model.id === model.id && scoped.thinkingLevel === level);
+  const levelInModels = (ctx: ExtensionContext, model: { provider: string; id: string }) =>
+    process.argv.includes("--models")
+      ? ctx.scopedModels.find((scoped) => scoped.model.provider === model.provider && scoped.model.id === model.id)
+        ?.thinkingLevel
+      : undefined;
   const capCurrent = (ctx: ExtensionContext, model: { provider: string; id: string }) => {
     const level = pi.getThinkingLevel();
-    const allowed = requestedInScope(ctx, model, level) ? level : capped(model.id, level);
-    if (allowed !== level) pi.setThinkingLevel(allowed);
+    const allowed = capped(model.id, level);
+    const asked = levelInModels(ctx, model);
+    if (allowed === level || asked === level) return;
+    if (asked) {
+      // Pi clamps a level to the model: the current one may be what the requested one becomes.
+      pi.setThinkingLevel(asked);
+      if (pi.getThinkingLevel() === level) return;
+    }
+    pi.setThinkingLevel(allowed);
   };
   const effortOnCommandLine = () => {
     if (process.argv.includes("--thinking")) return true;

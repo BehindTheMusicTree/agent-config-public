@@ -754,10 +754,14 @@ class PiHandoffExtensionTests(unittest.TestCase):
             self.session_step(**select, **asked),
             # The same scope coming from the standing enabledModels setting.
             self.session_step(**select, scoped=[f'{opus}:high'], thinking='high'),
-            self.session_step(**select, **{**asked, 'thinking': 'xhigh'}))
+            self.session_step(**select, **{**asked, 'thinking': 'xhigh'}),
+            # Pi runs a requested xhigh at the model's highest level.
+            self.session_step(**select, argv=['--models', f'{opus}:xhigh'], scoped=[f'{opus}:xhigh'], thinking='high',
+                              clamp='high'))
         changes = [[call for call in output if call[0] == 'setThinkingLevel'] for output in outputs]
         capped = [['setThinkingLevel', 'medium']]
-        self.assertEqual(changes, [[], [], capped, capped])
+        self.assertEqual(changes, [[], [], capped, [['setThinkingLevel', 'high'], *capped],
+                                   [['setThinkingLevel', 'xhigh']]])
 
     def test_session_start_caps_an_effort_nobody_asked_for(self):
         def chosen(model_id):
