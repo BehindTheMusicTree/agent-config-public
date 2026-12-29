@@ -1904,12 +1904,13 @@ def _retired(pi_home: Path, shipped: set[str]) -> list[tuple[Path, dict[str, Any
     return changes
 
 
-def render(root: Path) -> str:
+def render(root: Path, *, runtime_root: Path | None = None) -> str:
     notice = (root / NOTICE).read_text(encoding='utf-8').strip()
-    return TEMPLATE % {'marker': MARKER, 'script': json.dumps(str((root / SCRIPT).resolve())), 'notice': json.dumps(notice)}
+    script = (runtime_root if runtime_root is not None else root.absolute()) / SCRIPT
+    return TEMPLATE % {'marker': MARKER, 'script': json.dumps(str(script)), 'notice': json.dumps(notice)}
 
 
-def prepare(pi_home: Path, root: Path = ROOT, table_roots: Iterable[Path] | None = None, local: dict[str, Any] | None = None) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
+def prepare(pi_home: Path, root: Path = ROOT, table_roots: Iterable[Path] | None = None, local: dict[str, Any] | None = None, *, runtime_root: Path | None = None) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
     """Return (path, before, after) snapshots compatible with install-instructions.apply().
 
     root ships the hooks and the offer settings; table_roots (default: root) are the sources searched for the
@@ -1920,7 +1921,7 @@ def prepare(pi_home: Path, root: Path = ROOT, table_roots: Iterable[Path] | None
     if not (root / NOTICE).is_file():
         raise ValueError(f'Missing graphify notice: {root / NOTICE}')
     changes = [
-        _change(pi_home, NAME, MARKER, render(root)),
+        _change(pi_home, NAME, MARKER, render(root, runtime_root=runtime_root)),
         _change(pi_home, HANDOFF_NAME, HANDOFF_MARKER, render_handoff(root, table_roots, local)),
         _change(pi_home, RELOAD_NAME, RELOAD_MARKER, render_reload(pi_home)),
         _change(pi_home, WORKTREE_GUARD_NAME, WORKTREE_GUARD_MARKER, render_worktree_guard()),
@@ -1967,16 +1968,13 @@ def main() -> int:
     # Without --source the installed profile is checked, so its local settings apply too.
     local = None if args.source else _load('local_settings', 'local_settings.py').read(
         args.profile_state.expanduser().parent / 'local-settings.json')
-    changes = prepare(args.pi_home.expanduser().resolve(), ROOT, table_roots, local)
+    instructions = _load('global_instructions', 'install-instructions.py')
+    changes = prepare(args.pi_home.expanduser().resolve(), ROOT, table_roots, local,
+                      runtime_root=instructions.installed_runtime_root(ROOT))
     if not changes:
         print('Up to date: Pi extensions are installed')
         return 0
     if args.apply:
-        spec = importlib.util.spec_from_file_location('global_instructions', ROOT / 'scripts/install-instructions.py')
-        if spec is None or spec.loader is None:
-            raise ImportError('Cannot load install-instructions.py')
-        instructions = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(instructions)
         instructions.apply(changes)
         for path, _, after in changes:
             print(f'{"Removed" if after is None else "Updated"} {path}')

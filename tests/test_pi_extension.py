@@ -69,7 +69,6 @@ def node_command():
 
 class PiExtensionAcrossReleasesTests(unittest.TestCase):
     # A session keeps the loaded extension until it reloads; its hook path must survive the release that rendered it.
-    @unittest.expectedFailure  # the rendered path still names the release snapshot, not the runtime link
     def test_the_graphify_hook_path_survives_the_removal_of_the_rendering_release(self):
         directory = tempfile.TemporaryDirectory(prefix='pi releases ')
         self.addCleanup(directory.cleanup)
@@ -82,6 +81,14 @@ class PiExtensionAcrossReleasesTests(unittest.TestCase):
         remote = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(remote)
         remote.publish_runtime(base, {'public': sources['old'], 'private': sources['private']})
+        # The standalone script run from the active snapshot must agree with the profile install.
+        shutil.copytree(ROOT / 'references', sources['old'] / 'references')
+        command = [sys.executable, str(sources['old'] / 'scripts/sync-pi-extension.py'),
+                   '--pi-home', str(base / 'pi'), '--source', str(sources['old'])]
+        subprocess.run(command + ['--apply'], check=True, capture_output=True)
+        subprocess.run(command + ['--check'], check=True, capture_output=True)
+        self.assertIn(json.dumps(str(remote.runtime_roots(base)['public'] / pi_extension.SCRIPT)),
+                      (base / 'pi/extensions' / pi_extension.NAME).read_text())
         rendered = pi_extension.render(remote.runtime_roots(base)['public'])
         [line] = [line for line in rendered.splitlines() if line.startswith('const SCRIPT = ')]
         remote.publish_runtime(base, {'public': sources['new'], 'private': sources['private']})

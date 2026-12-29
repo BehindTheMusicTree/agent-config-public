@@ -26,16 +26,20 @@ def plan(source: Path, destination: Path, adopt_from: str | None = None) -> tupl
     return plan_sources({'default': source}, destination, adopt_from, legacy=True)
 
 
-def plan_sources(sources: dict[str, Path], destination: Path, adopt_from: str | None = None, *, legacy: bool = False, remove_sources: Iterable[Path] = ()) -> tuple[dict[str, str], SkillChanges]:
+def plan_sources(sources: dict[str, Path], destination: Path, adopt_from: str | None = None, *, legacy: bool = False, remove_sources: Iterable[Path] = (), runtime_roots: dict[str, Path] | None = None) -> tuple[dict[str, str], SkillChanges]:
     destination = destination.resolve()
     desired = {}
     owners: dict[str, str] = {}
     if not sources:
         raise ValueError('No skill sources specified')
+    if runtime_roots is not None and (runtime_roots.keys() != sources.keys()
+                                      or not all(path.is_absolute() for path in runtime_roots.values())):
+        raise ValueError('Runtime roots must be absolute paths for exactly the selected source owners')
     for owner, source in sources.items():
         if not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', owner):
             raise ValueError(f'Invalid source name: {owner}')
-        skills = source.resolve() / 'skills'
+        source = source.resolve()
+        skills = source / 'skills'
         if not skills.is_dir():
             raise ValueError(f'Missing skills directory: {skills}')
         for item in sorted(skills.iterdir()):
@@ -44,7 +48,12 @@ def plan_sources(sources: dict[str, Path], destination: Path, adopt_from: str | 
                     raise ValueError(f'Invalid skill name: {item.name}')
                 if item.name in desired:
                     raise ValueError(f'Skill collision: {item.name} in {owners[item.name]} and {owner}')
-                desired[item.name] = str(item.resolve())
+                if runtime_roots is None:
+                    desired[item.name] = str(item.resolve())
+                else:
+                    if not (item / 'SKILL.md').resolve().is_relative_to(source) or not item.resolve().is_relative_to(source):
+                        raise ValueError(f'Skill escapes its source: {item}')
+                    desired[item.name] = str(runtime_roots[owner] / 'skills' / item.name)
                 owners[item.name] = owner
     if not desired:
         raise ValueError('Refusing to synchronize an empty skills directory')
