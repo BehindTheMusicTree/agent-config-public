@@ -32,6 +32,14 @@ def tree_digest(directory: Path) -> str:
     return result.hexdigest()
 
 
+def remove_bytecode(snapshot: Path, released: Path) -> None:
+    # Importing a snapshot script writes bytecode into it; delete rather than ignore it, so it never runs again.
+    for path in snapshot.glob('**/__pycache__/*.pyc'):
+        if path.is_symlink() or path.parent.is_symlink() or (released / path.relative_to(snapshot)).exists():
+            continue
+        path.unlink()
+
+
 def prepare(repo: Path, tag: str, releases: Path) -> Path:
     if not re.fullmatch(r'v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)', tag):
         raise ValueError(f'Invalid stable release tag: {tag}')
@@ -65,6 +73,8 @@ def prepare(repo: Path, tag: str, releases: Path) -> Path:
                     destination.chmod(member.mode & 0o777)
         (temporary / '.agent-config-release.json').write_text(json.dumps({'tag': tag, 'commit': commit}) + '\n')
         if target.exists() or target.is_symlink():
+            if not target.is_symlink() and target.is_dir():
+                remove_bytecode(target, temporary)
             if target.is_symlink() or not target.is_dir() or tree_digest(target) != tree_digest(temporary):
                 raise ValueError(f'Existing snapshot does not match release: {target}')
         else:
