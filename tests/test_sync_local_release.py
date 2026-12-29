@@ -653,6 +653,16 @@ class LocalReleaseTests(unittest.TestCase):
         path.write_text('{}')
         self.assertIn(path, sync.pi_drift({'public': source}, self.pi))
 
+    def test_pi_enabled_models_are_installed_and_drift_is_checked(self):
+        (self.repo / 'settings/pi-enabled-models.json').write_text(json.dumps({'models': ['a/x']}))
+        self.commit_tag('pi enabled models')
+        source = self.execute(kiro=None)
+        path = self.pi / 'settings.json'
+        self.assertEqual(json.loads(path.read_text())['enabledModels'], ['a/x'])
+        self.assertEqual(sync.pi_drift({'public': source}, self.pi), [])
+        path.write_text('{}')
+        self.assertIn(path, sync.pi_drift({'public': source}, self.pi))
+
     def test_pi_required_packages_without_a_target_or_fragment_touch_nothing(self):
         self.pi.mkdir()
         (self.pi / 'settings.json').write_text('{"packages": 3}')

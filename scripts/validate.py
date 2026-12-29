@@ -72,6 +72,7 @@ _spec.loader.exec_module(pi_packages)
 try:
     pi_packages.load_required([engine] if root == engine else [engine, root])
     pi_packages.load_thinking_levels([engine] if root == engine else [engine, root])
+    pi_packages.load_enabled_models([engine] if root == engine else [engine, root])
 except (OSError, ValueError) as exc:
     errors.append(str(exc))
 if errors:
