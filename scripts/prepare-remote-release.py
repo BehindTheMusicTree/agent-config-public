@@ -516,7 +516,7 @@ def main() -> int:
     parser.add_argument('--adopt-from', type=Path, default=ROOT if (ROOT / '.git').exists() else None)
     parser.add_argument('--releases', type=Path, default=Path.home() / '.local/share/agent-config/releases')
     parser.add_argument('--alert', choices=('none', 'macos'), default='none', help='with --sync-local or --check: notify failures, incomplete skill synchronization and the recovery through macOS notifications')
-    parser.add_argument('--confirm-prune-migration', action='store_true', help='once, with --sync-local: confirm that the homes are exclusive to this profile and that sessions opened before the runtime migration were restarted, which enables deleting superseded releases')
+    parser.add_argument('--confirm-prune-migration', action='store_true', help='once, with --sync-local: confirm that the homes are exclusive to this profile and that sessions opened before the runtime migration or before the release that changed how skills locate their scripts were restarted, which enables deleting superseded releases')
     parser.add_argument('--install-missing-cli', action='store_true', help='interactive only, with --sync-local: install the pinned graphify CLI with uv when it is missing or not pinned')
     args = parser.parse_args()
     if args.alert == 'macos' and sys.platform != 'darwin':

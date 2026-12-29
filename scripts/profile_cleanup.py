@@ -22,7 +22,8 @@ KEYS = {'public': re.compile(COMMIT), 'private': re.compile(COMMIT), 'pair': re.
 CLIENT_HOOKS = ('.codex/hooks.json', '.claude/settings.json', '.claude/settings.local.json')
 TAG = re.compile(r'v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)')
 PENDING = ('Cleanup disabled: verify that these homes are used only by this profile and restart the sessions opened '
-           'before the runtime migration, then run --sync-local --confirm-prune-migration.\n')
+           'before the runtime migration or before the release that changed how skills locate their scripts, then run '
+           '--sync-local --confirm-prune-migration.\n')
 
 
 def read_state(base: Path) -> dict[str, Any] | None:
