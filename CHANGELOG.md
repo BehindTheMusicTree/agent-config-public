@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [10.5.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v10.4.0...v10.5.0) (2026-12-29)
+
+
+### Features
+
+* set Pi's enabled models at installation ([#485](https://github.com/BehindTheMusicTree/agent-config-public/issues/485)) ([385bbcf](https://github.com/BehindTheMusicTree/agent-config-public/commit/385bbcf6ea8e08afb876d0ac422282a6e53420bd))
+
 ## [10.4.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v10.3.5...v10.4.0) (2026-12-29)
 
 
