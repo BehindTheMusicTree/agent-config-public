@@ -171,6 +171,29 @@ class CompactLimitTests(unittest.TestCase):
         path.write_text(after['text'])
         self.assertEqual(compact.prepare_pi(self.policy(), self.pi, ['npm:@example/quota']), [])
 
+    def test_pi_thinking_levels_override_listed_models_only(self):
+        (self.pi / 'settings.json').write_text(json.dumps({'modelThinkingLevels': {'a/x': 'max', 'a/mine': 'low'}}))
+        changes = compact.prepare_pi(None, self.pi, levels={'a/x': 'medium'})
+        path, _, after = changes[0]
+        self.assertEqual(json.loads(after['text'])['modelThinkingLevels'], {'a/x': 'medium', 'a/mine': 'low'})
+        path.write_text(after['text'])
+        self.assertEqual(compact.prepare_pi(None, self.pi, levels={'a/x': 'medium'}), [])
+
+    def test_thinking_levels_fragment_is_checked(self):
+        load = compact.pi_packages.load_thinking_levels
+        root = self.pi / 'source'
+        (root / 'settings').mkdir(parents=True)
+        self.assertEqual(load([root]), {})
+        fragment = root / 'settings/pi-thinking-levels.json'
+        fragment.write_text('{"models": {"a/x": "medium"}}')
+        self.assertEqual(load([root]), {'a/x': 'medium'})
+        with self.assertRaises(ValueError):
+            load([root, root])
+        for bad in ('{"models": {"x": "medium"}}', '{"models": {"a/x": "huge"}}', '{"models": []}', '{'):
+            fragment.write_text(bad)
+            with self.assertRaises(ValueError):
+                load([root])
+
     def test_pi_is_idempotent_and_refuses_bad_files(self):
         policy = self.policy()
         for path, _, after in compact.prepare_pi(policy, self.pi):
