@@ -3,7 +3,7 @@ name: new-worktree
 description: Create a git worktree and branch for a new task, then copy gitignored env files into it so the worktree is immediately runnable.
 ---
 
-Resolve `SKILL_REPO_ROOT` from this SKILL.md’s actual location: follow any symlink for the skill directory, then take its grandparent directory. Set this environment variable before running the commands below; it must contain the shared `scripts/` directory.
+Resolve `SKILL_REPO_ROOT` from this SKILL.md’s actual location: if the skill directory is a symlink, read that link once (`readlink`) and follow no further symlink; then take the grandparent directory of the result. Set this environment variable before running the commands below; it must contain the shared `scripts/` directory.
 
 Create a new git worktree with its own branch, then populate it with the same gitignored env files (`.env`, `.env.local`, etc.) the main worktree already has, so it's runnable without a manual setup pass.
 

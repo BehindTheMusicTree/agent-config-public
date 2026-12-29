@@ -18,6 +18,8 @@ STATE = 'profile-cleanup.json'
 OWNERS = ('public', 'private')
 COMMIT = '[0-9a-f]{40}'
 KEYS = {'public': re.compile(COMMIT), 'private': re.compile(COMMIT), 'pair': re.compile(f'{COMMIT}-{COMMIT}')}
+# Hook files of clients that are no longer managed, which can still run a script from a snapshot.
+CLIENT_HOOKS = ('.codex/hooks.json', '.claude/settings.json', '.claude/settings.local.json')
 TAG = re.compile(r'v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)')
 PENDING = ('Cleanup disabled: verify that these homes are used only by this profile and restart the sessions opened '
            'before the runtime migration, then run --sync-local --confirm-prune-migration.\n')
@@ -29,12 +31,17 @@ def read_state(base: Path) -> dict[str, Any] | None:
         return None
     if path.is_symlink() or not path.is_file():
         raise ValueError(f'Refusing unmanaged cleanup state: {path}')
-    data = json.loads(path.read_text(encoding='utf-8'))
+    invalid = (f'Invalid cleanup state: {path}; delete it to register the homes again with cleanup disabled, '
+               'then remove any .prune-* directory left under releases/sources and runtime-pairs')
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except ValueError as error:
+        raise ValueError(invalid) from error
     if not (isinstance(data, dict) and set(data) == {'version', 'homes', 'confirmed', 'quarantine'}
             and data['version'] == 1 and isinstance(data['confirmed'], bool)
             and isinstance(data['homes'], dict) and all(isinstance(home, str) for home in data['homes'].values())
             and isinstance(data['quarantine'], list) and all(valid_entry(entry) for entry in data['quarantine'])):
-        raise ValueError(f'Invalid cleanup state: {path}')
+        raise ValueError(invalid)
     return data
 
 
@@ -141,7 +148,7 @@ def candidates(releases: Path, protected: set[tuple[str, str]]) -> list[tuple[st
 
 
 def require_unreferenced(found: list[tuple[str, Path]], homes: dict[str, Path]) -> None:
-    """Refuse while a skill link, including those of clients no longer managed, still needs a candidate."""
+    """Refuse while a skill link or hook, including those of clients no longer managed, still needs a candidate."""
     doomed = [path.resolve() for kind, path in found if kind != 'pair']
     directories = [home / 'skills' for home in homes.values()]
     directories += [Path.home() / client / 'skills' for client in ('.codex', '.claude')]
@@ -151,10 +158,17 @@ def require_unreferenced(found: list[tuple[str, Path]], homes: dict[str, Path]) 
         for entry in sorted(directory.iterdir()):
             if entry.is_symlink() and any(Path(os.path.realpath(entry)).is_relative_to(path) for path in doomed):
                 raise ValueError(f'{entry} still points to a superseded release; remove it first')
+    for name in CLIENT_HOOKS:
+        hooks = Path.home() / name
+        if not hooks.is_file():
+            continue
+        content = hooks.read_text(encoding='utf-8')
+        if any(f'sources/{path.parent.name}/{path.name}' in content for path in doomed):
+            raise ValueError(f'{hooks} still runs a superseded release; remove that hook first')
 
 
 def resume(releases: Path, state: dict[str, Any], protected: set[tuple[str, str]]) -> None:
-    """Finish or undo the removals that an earlier run journaled."""
+    """Finish the removals that an earlier run journaled."""
     for entry in list(state['quarantine']):
         original = location(releases, entry['kind'], entry['key'])
         quarantine = original.parent / entry['name']
@@ -162,10 +176,10 @@ def resume(releases: Path, state: dict[str, Any], protected: set[tuple[str, str]
             info = require_directory(quarantine)
             if (info.st_dev, info.st_ino) != (entry['device'], entry['inode']):
                 raise ValueError(f'Refusing to prune a substituted quarantine: {quarantine}')
+            # A removal may have stopped halfway, so a quarantine is never safe to reinstate.
             if (entry['kind'], entry['key']) in protected and not original.exists():
-                os.rename(quarantine, original)
-            else:
-                shutil.rmtree(quarantine)
+                raise ValueError(f'Refusing to prune, the active copy is only in quarantine: {quarantine}')
+            shutil.rmtree(quarantine)
         state['quarantine'].remove(entry)
         write_state(releases.parent, state)
 

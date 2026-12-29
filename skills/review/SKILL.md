@@ -3,7 +3,7 @@ name: review
 description: Read-only correctness review of a branch, commit range, or existing pull request.
 ---
 
-Resolve `SKILL_REPO_ROOT` from this SKILL.md's actual location: follow any symlink for the skill directory, then take its grandparent directory. Read `$SKILL_REPO_ROOT/references/pr-policy.md` for risk depth and the reviewer contract.
+Resolve `SKILL_REPO_ROOT` from this SKILL.md's actual location: if the skill directory is a symlink, read that link once (`readlink`) and follow no further symlink; then take the grandparent directory of the result. Read `$SKILL_REPO_ROOT/references/pr-policy.md` for risk depth and the reviewer contract.
 
 Review the user-specified branch, `base..head` range, or PR number/URL; if omitted, review the current branch against its detected base. Resolve a PR's repository, base and head using `gh pr view`; fetch missing refs when necessary. Pin base, merge base and head SHAs, and inspect the committed diff and relevant callers, tests and project instructions. When the repository has `graphify-out/graph.json` and graphify is installed, find the callers and dependents of changed symbols with `graphify explain` or `graphify path` first, then confirm them with `rg` on the pinned head: the graph reflects the local checkout. Report dirty worktree changes separately; do not silently include them in a committed-range review. For a release, also inspect the delivery range under the policy. If a range cannot be resolved, report the limitation rather than guessing.
 

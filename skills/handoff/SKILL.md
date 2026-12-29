@@ -77,7 +77,7 @@ Never include secret values, tokens, passwords or credentials; reference secrets
 
 ## Step 4 — Save
 
-Resolve `SKILL_REPO_ROOT` from this SKILL.md’s actual location: follow any symlink for the skill directory, then take its grandparent directory. Set this environment variable before running the commands below; it must contain the shared `scripts/` directory.
+Resolve `SKILL_REPO_ROOT` from this SKILL.md’s actual location: if the skill directory is a symlink, read that link once (`readlink`) and follow no further symlink; then take the grandparent directory of the result. Set this environment variable before running the commands below; it must contain the shared `scripts/` directory.
 
 For `pi`, skip the guard below: the writer derives the repository, branch and store from `--dir`, applies the same destination rule, writes atomically under a lock, and prints the path and the launch command. Run one Bash command with the recap as a quoted heredoc and the values of Step 3 as shell-quoted arguments:
 

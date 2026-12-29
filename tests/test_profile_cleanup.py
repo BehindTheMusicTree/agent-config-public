@@ -150,15 +150,47 @@ class ProfileCleanupTests(unittest.TestCase):
                 self.assertEqual(cleanup.read_state(self.base)['quarantine'], [])
         self.assertTrue(unknown.is_dir())
 
-    def test_a_quarantined_copy_that_is_active_again_is_restored(self):
+    def test_a_hook_that_runs_a_superseded_release_blocks_cleanup(self):
+        sources = self.enabled()
+        everything = self.kept()
+        hooks = self.root / '.codex/hooks.json'
+        hooks.parent.mkdir(parents=True)
+        script = self.releases / 'sources/public' / ('a' * 40) / 'scripts/graphify-fresh.sh'
+        hooks.write_text(json.dumps({'command': str(script)}))
+        with self.assertRaisesRegex(ValueError, 'still runs a superseded release'):
+            self.run_cleanup(sources, confirm=True)
+        self.assertEqual(self.kept(), everything)
+        hooks.write_text(json.dumps({'command': str(sources['public'] / 'scripts/graphify-fresh.sh')}))
+        self.run_cleanup(sources)
+        self.assertEqual(self.kept(), ['private/e', 'public/b', 'runtime-pairs/be'])
+
+    def interrupted_removal(self, sources):
+        """Stop while removing the superseded public snapshot, once its pair is gone."""
+        rmtree = cleanup.shutil.rmtree
+
+        def stop_on_public(path):
+            if path.parent.name == 'public':
+                raise OSError('interrupted')
+            rmtree(path)
+
+        with patch.object(cleanup.shutil, 'rmtree', stop_on_public), self.assertRaises(OSError):
+            self.run_cleanup(sources, confirm=True)
+
+    def test_a_copy_downloaded_again_survives_its_old_quarantine(self):
+        sources = self.enabled()
+        self.interrupted_removal(sources)
+        again = self.pair('a', 'e')
+        self.run_cleanup(again)
+        self.assertEqual(self.kept(), ['private/e', 'public/a', 'runtime-pairs/ae'])
+        self.assertEqual(cleanup.read_state(self.base)['quarantine'], [])
+
+    def test_an_active_copy_that_is_only_in_quarantine_is_not_reinstated(self):
         sources = self.enabled()
         previous = self.pair('a', 'e')
-        with patch.object(cleanup.shutil, 'rmtree', side_effect=OSError('interrupted')), self.assertRaises(OSError):
-            self.run_cleanup(sources, confirm=True)
-        entry = cleanup.read_state(self.base)['quarantine'][0]
-        self.assertEqual(entry['kind'], 'pair')
-        self.run_cleanup(previous)
-        self.assertEqual(self.kept(), ['private/e', 'public/a', 'runtime-pairs/ae'])
+        self.interrupted_removal(sources)
+        with self.assertRaisesRegex(ValueError, 'only in quarantine'):
+            self.run_cleanup(previous)
+        self.assertEqual(len(cleanup.read_state(self.base)['quarantine']), 1)
 
     def test_a_substituted_quarantine_is_refused(self):
         sources = self.enabled()

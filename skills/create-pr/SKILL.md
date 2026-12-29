@@ -3,7 +3,7 @@ name: create-pr
 description: Produce a PR description for the current branch, push it, and open the PR — including a changelog entry if needed and a proposed merge title.
 ---
 
-Resolve `SKILL_REPO_ROOT` from this SKILL.md’s actual location: follow any symlink for the skill directory, then take its grandparent directory. Set this environment variable before running the commands below; it must contain the shared `scripts/` directory.
+Resolve `SKILL_REPO_ROOT` from this SKILL.md’s actual location: if the skill directory is a symlink, read that link once (`readlink`) and follow no further symlink; then take the grandparent directory of the result. Set this environment variable before running the commands below; it must contain the shared `scripts/` directory.
 
 Write a PR description for the current branch, push, and open the PR. Optional `--draft`: **user-provided arguments** — if present, add `--draft` in Step 10. `--no-auto-merge` skips Step 11.
 
