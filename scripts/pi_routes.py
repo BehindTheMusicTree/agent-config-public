@@ -9,12 +9,19 @@ models table.
 limits are boosted, and `activeBoost` (`{"provider", "mode", "until"}`) applies one of these profiles until a date;
 the extension ends it on its own.
 """
+import importlib.util
 import json
 import re
 from datetime import datetime
 from collections.abc import Iterable
 from typing import Any
 from pathlib import Path
+
+_CAP_SPEC = importlib.util.spec_from_file_location('effort_cap', Path(__file__).resolve().parent / 'effort_cap.py')
+if _CAP_SPEC is None or _CAP_SPEC.loader is None:
+    raise ImportError('Cannot load effort_cap.py')
+effort_cap = importlib.util.module_from_spec(_CAP_SPEC)
+_CAP_SPEC.loader.exec_module(effort_cap)
 
 ROUTES_PATH = 'settings/pi-routes.json'
 BOOST_MODES = ('max', 'medium')
@@ -104,6 +111,13 @@ def parse(path: Path, data: Any) -> tuple[dict[str, Any], dict[str, Any] | None]
     routes = parse_routes(path, data['routes'], 'routes')
     profiles = parse_profiles(path, data['boostRoutes'], routes) if 'boostRoutes' in data else {}
     boost = parse_active_boost(path, data['activeBoost'], profiles) if 'activeBoost' in data else None
+    # Released cells only: a local route is the user's own request for that effort.
+    released = [('routes', routes)] + [(f'boostRoutes.{provider}.{mode}', profile)
+                                       for provider, modes in profiles.items() for mode, profile in modes.items()]
+    for label, phases in released:
+        for phase, cells in phases.items():
+            for cell in cells:
+                effort_cap.check(cell['id'], cell['effort'], f'{path}: {label}.{phase}')
     return routes, boost
 
 

@@ -13,6 +13,7 @@ keeps the others; an explicit effort still applies for the session.
 One source may ship settings/pi-enabled-models.json with {"models": ["provider/model-id"]}. Pi scopes /model and
 model cycling to them (enabledModels). Every profile synchronization replaces the whole list.
 """
+import importlib.util
 import json
 import re
 from collections.abc import Iterable
@@ -22,7 +23,12 @@ from pathlib import Path
 FRAGMENT = 'settings/pi-packages.json'
 THINKING_FRAGMENT = 'settings/pi-thinking-levels.json'
 ENABLED_FRAGMENT = 'settings/pi-enabled-models.json'
-THINKING_LEVELS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
+_CAP_SPEC = importlib.util.spec_from_file_location('effort_cap', Path(__file__).resolve().parent / 'effort_cap.py')
+if _CAP_SPEC is None or _CAP_SPEC.loader is None:
+    raise ImportError('Cannot load effort_cap.py')
+effort_cap = importlib.util.module_from_spec(_CAP_SPEC)
+_CAP_SPEC.loader.exec_module(effort_cap)
+THINKING_LEVELS = effort_cap.EFFORTS
 NPM_DECLARATION = re.compile(r'npm:(?:@[a-z0-9~][a-z0-9._~-]*/)?[a-z0-9~][a-z0-9._~-]*')
 
 
@@ -130,6 +136,7 @@ def load_thinking_levels(roots: Iterable[Path]) -> dict[str, str]:
             raise ValueError(f'{path}: {model!r} is not a provider/model-id key')
         if level not in THINKING_LEVELS:
             raise ValueError(f'{path}: {model}: {level!r} is not one of {", ".join(THINKING_LEVELS)}')
+        effort_cap.check(model.partition('/')[2], level, str(path))
     return models
 
 

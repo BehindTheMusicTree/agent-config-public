@@ -4,10 +4,17 @@ The table maps each phase (plan, diag, implement, ...) to a `model/effort` cell 
 Claude model under the `claude` column and a Codex model under the `codex` column. At most one source ships the
 table; without it, nothing depends on it at installation time.
 """
+import importlib.util
 import re
 from collections.abc import Iterable
 from typing import Any
 from pathlib import Path
+
+_CAP_SPEC = importlib.util.spec_from_file_location('effort_cap', Path(__file__).resolve().parent / 'effort_cap.py')
+if _CAP_SPEC is None or _CAP_SPEC.loader is None:
+    raise ImportError('Cannot load effort_cap.py')
+effort_cap = importlib.util.module_from_spec(_CAP_SPEC)
+_CAP_SPEC.loader.exec_module(effort_cap)
 
 GLOBAL_PATH = 'instructions/global.md'
 HEADING = '## Handoff models'
@@ -49,7 +56,14 @@ def read_table(root: Path) -> dict[str, dict[str, str]] | None:
     for row in rows[2:]:
         if len(row) != len(header):
             raise ValueError(f'{path}: {HEADING} row {row[0]!r} has {len(row)} cells, expected {len(header)}')
-        table[row[header.index('phase')]] = {column: row[header.index(column)] for column in COLUMNS}
+        phase = row[header.index('phase')]
+        if 'kiro' in header:
+            # Kiro cells are never run by Pi, so only the released effort cap applies to them.
+            model, effort = split_cell(row[header.index('kiro')])
+            if effort is not None and effort not in EFFORTS:
+                raise ValueError(f'{path}: {HEADING} {phase} kiro: unknown effort {effort!r}')
+            effort_cap.check(model, effort, f'{path}: {HEADING} {phase} kiro')
+        table[phase] = {column: row[header.index(column)] for column in COLUMNS}
     return table
 
 
@@ -79,6 +93,7 @@ def phase_models(table: dict[str, dict[str, str]]) -> dict[str, Any]:
                 raise ValueError(f'{HEADING} {phase} {column} cell {cells[column]!r} is not a {column} model')
             if effort is not None and effort not in EFFORTS:
                 raise ValueError(f'{HEADING} {phase} {column} cell {cells[column]!r}: unknown effort {effort!r}')
+            effort_cap.check(model, effort, f'{HEADING} {phase} {column}')
             result[column][phase] = {'model': model, 'effort': effort}
     return result
 

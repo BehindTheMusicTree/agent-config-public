@@ -6,6 +6,7 @@ the owner's chosen level. Validation runs when instructions are rendered: an inv
 matrix fails the installation instead of degrading at review time. Without the file,
 reviewers keep each client's documented default.
 """
+import importlib.util
 import json
 import re
 from collections.abc import Iterable
@@ -16,6 +17,12 @@ MATRIX_PATH = 'settings/review-models.json'
 DEPTHS = ('standard', 'deep')
 # Shared vocabulary of Pi thinking levels and Codex reasoning efforts, lowest first.
 EFFORTS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
+
+_CAP_SPEC = importlib.util.spec_from_file_location('effort_cap', Path(__file__).resolve().parent / 'effort_cap.py')
+if _CAP_SPEC is None or _CAP_SPEC.loader is None:
+    raise ImportError('Cannot load effort_cap.py')
+effort_cap = importlib.util.module_from_spec(_CAP_SPEC)
+_CAP_SPEC.loader.exec_module(effort_cap)
 # A cell must run on every client using its row: Pi accepts all levels, Codex only minimal..xhigh.
 PROVIDER_EFFORTS = {'anthropic': EFFORTS, 'openai-codex': ('minimal', 'low', 'medium', 'high', 'xhigh')}
 PROVIDERS = tuple(PROVIDER_EFFORTS)
@@ -95,6 +102,7 @@ def load_released(roots: Iterable[Path]) -> dict[str, Any] | None:
         matrix[provider] = {}
         for depth in DEPTHS:
             matrix[provider][depth] = parse_cell(cells[depth], path, provider, depth, cap)
+            effort_cap.check(*matrix[provider][depth], f'{path}: {provider}.{depth}')
     return {'maxEffort': cap, 'models': matrix}
 
 

@@ -104,6 +104,7 @@ class HandoffWorkflowTests(unittest.TestCase):
                 self.assertIn('treating a tier alias and the IDs it resolves to as the same model', text)
                 self.assertIn('give no effort or different ones, select no effort', text)
                 self.assertNotIn('An explicit model replaces the table model. An explicit effort', text)
+                self.assertIn('For an Opus or Astra model (alias or ID), select `medium` whenever no effort is selected', text)
 
     def test_model_name_never_selects_target_client(self):
         for path in ADAPTERS:

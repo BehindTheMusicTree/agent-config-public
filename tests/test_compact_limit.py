@@ -218,6 +218,9 @@ class CompactLimitTests(unittest.TestCase):
             fragment.write_text(bad)
             with self.assertRaises(ValueError):
                 load([root])
+        fragment.write_text('{"models": {"anthropic/claude-opus-5-6": "high"}}')
+        with self.assertRaisesRegex(ValueError, 'claude-opus-5-6 must not exceed effort medium'):
+            load([root])
 
     def test_pi_is_idempotent_and_refuses_bad_files(self):
         policy = self.policy()
