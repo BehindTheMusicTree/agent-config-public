@@ -53,7 +53,7 @@ print(json.dumps({'data': out}))
 '''
 
 FAKE_CLEAN = '''#!/usr/bin/env python3
-import json, os, sys
+import json, os, shutil, sys
 data = json.load(open(os.environ['FAKE_DATA']))
 if sys.argv[1] == 'caller-agent':
     caller = os.environ.get('FAKE_CALLER')
@@ -61,6 +61,12 @@ if sys.argv[1] == 'caller-agent':
         sys.exit(1)
     print(caller)
     sys.exit()
+# Changes made between the session scan and the activity read.
+for path in data.get('vanish', []):
+    shutil.rmtree(path)
+for path in data.get('corrupt', []):
+    with open(os.path.join(path, '.git'), 'w') as gitfile:
+        gitfile.write('garbage')
 for flag, path in zip(sys.argv, sys.argv[1:]):
     if flag == '--only-path' and path not in data.get('silent', []):
         state = data.get('sessions', {}).get(path, 'idle')
@@ -254,6 +260,44 @@ class NextIssueTests(unittest.TestCase):
         self.assertEqual((found[3]['dirty'], found[3]['last_activity']), (None, None))
         self.assertTrue(found[4]['dirty'])
         self.assertEqual(found[5]['last_activity'], '2100-01-01T00:00:00+00:00')
+
+    def test_status_paths_with_cr_and_non_utf8_bytes(self):
+        app = self.repo()
+        carriage = self.worktree(app, 'feature/1-cr')
+        (carriage / 'a\rb').write_text('x')
+        os.utime(carriage / 'a\rb', (4102444800, 4102444800))
+        latin = self.worktree(app, 'feature/2-latin')
+        # Only in the index: macOS cannot create a non-UTF-8 file name.
+        blob = subprocess.check_output(['git', 'hash-object', '-w', '--stdin'], cwd=latin, input=b'x').strip()
+        subprocess.run([b'git', b'update-index', b'--add', b'--cacheinfo', b'100644,' + blob + b',caf\xe9'],
+                       cwd=latin, check=True)
+        self.data['issues'] = [issue(1), issue(2)]
+        found = self.entries(self.listing())
+        self.assertEqual((found[1]['dirty'], found[1]['last_activity']), (True, '2100-01-01T00:00:00+00:00'))
+        self.assertTrue(found[2]['dirty'])
+
+    def test_worktree_removed_after_the_session_scan(self):
+        app = self.repo()
+        gone = self.worktree(app, 'feature/1-gone')
+        deleted = self.worktree(app, 'feature/2-deleted')
+        self.data['issues'] = [issue(1), issue(2)]
+        self.data['vanish'] = [str(gone), str(deleted)]
+        # Its branch goes away with the second worktree.
+        fake = self.script.parent / 'clean-repos.sh'
+        fake.write_text(FAKE_CLEAN + f"""if 'sessions' in sys.argv:
+    os.system('git -C {app} worktree prune && git -C {app} branch -q -D feature/2-deleted')
+""")
+        found = self.entries(self.listing())
+        self.assertEqual((found[1]['dirty'], found[2]['dirty'], found[2]['last_activity']), (None, None, None))
+        self.assertTrue(found[1]['last_activity'])
+
+    def test_activity_errors_of_a_present_worktree_are_reported(self):
+        app = self.repo()
+        broken = self.worktree(app, 'feature/1-broken')
+        self.data['issues'] = [issue(1)]
+        self.data['corrupt'] = [str(broken)]
+        _, err = self.call('list', '--org', 'acme', '--priority', 'High', '--count', '1', code=1)
+        self.assertIn('git', err)
 
     def test_exclusions(self):
         app = self.repo()
