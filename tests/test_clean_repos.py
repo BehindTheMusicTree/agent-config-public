@@ -510,6 +510,10 @@ class CleanReposTests(unittest.TestCase):
         path = self.add_worktree('feature/a', merged=True, slug='feature-a\u200db')
         self.assert_session_kept(path, 'feature/a', self.start_agent('claude', path))
 
+    def test_keeps_active_worktree_with_backslash_in_path(self):
+        path = self.add_worktree('feature/a', merged=True, slug='feature-a\\b')
+        self.assert_session_kept(path, 'feature/a', self.start_agent('claude', path))
+
     def test_removes_idle_non_ascii_worktree_under_c_locale(self):
         path = self.add_worktree('feature/a', merged=True, slug='feature-café')
         self.assertIn(f'removed-worktree={path}', self.run_script('apply', LC_ALL='C'))

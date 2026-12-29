@@ -98,6 +98,8 @@ done
 # Whether lsof and ps print this path as it is.
 path_is_observable() {
   local LC_ALL=C
+  # lsof doubles a backslash in every locale.
+  [[ "$1" != *\\* ]] || return 1
   [[ "$1" != *[!\ -~]* ]] && return
   [[ -n "$process_locale" ]] || return 1
   # Even then they escape what is not printable (U+200D, a tab) or not UTF-8.
