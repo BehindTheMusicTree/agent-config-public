@@ -85,8 +85,9 @@ class RefreshPrecheckServerTests(unittest.TestCase):
         for proc, port in (own, sibling):
             output = run('lsof', '-a', '-p', str(proc.pid), '-d', 'cwd', '-Fn', cwd=worktree)
             rendered_cwds.append(next(line[1:] for line in output.splitlines() if line.startswith('n')))
-            self.assertIn('status=occupied-other\n', self.precheck(worktree, 'check-port', port))
         self.assertEqual(rendered_cwds[0], rendered_cwds[1])
+        for _, port in (own, sibling):
+            self.assertIn('status=occupied-other\n', self.precheck(worktree, 'check-port', port))
         output = self.precheck(worktree, 'precheck')
         self.assertIn('killed_pids=none\n', output)
         self.assertIsNone(own[0].poll())

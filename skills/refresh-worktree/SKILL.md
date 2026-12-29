@@ -122,7 +122,7 @@ Use the ports actually chosen in Step 10. A server that fails to start → show 
 
 ## Output format
 
-1. Old dev server stopped (or none running)
+1. Old dev server stopped (or none stopped)
 2. Trunk used, and flow detected (gitflow/github)
 3. Old branch deleted; new branch created from `<base_sha>` (`<trunk>`)
 4. Working tree status
