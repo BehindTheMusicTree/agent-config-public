@@ -1,4 +1,4 @@
-"""Pi packages and per-model thinking levels that a source requires in ~/.pi/agent/settings.json.
+"""Pi packages, per-model thinking levels and enabled models that a source requires in ~/.pi/agent/settings.json.
 
 A source may ship settings/pi-packages.json with {"required": ["npm:name", "npm:@scope/name"]}. The
 declarations are unversioned, so the user's own pins and filtered object sources stay as they are.
@@ -9,6 +9,9 @@ privileges, so only require packages you trust.
 One source may ship settings/pi-thinking-levels.json with {"models": {"provider/model-id": "level"}}. Pi
 starts a model on its level (modelThinkingLevels). Every profile synchronization rewrites the listed models and
 keeps the others; an explicit effort still applies for the session.
+
+One source may ship settings/pi-enabled-models.json with {"models": ["provider/model-id"]}. Pi scopes /model and
+model cycling to them (enabledModels). Every profile synchronization replaces the whole list.
 """
 import importlib.util
 import json
@@ -19,11 +22,13 @@ from pathlib import Path
 
 FRAGMENT = 'settings/pi-packages.json'
 THINKING_FRAGMENT = 'settings/pi-thinking-levels.json'
+ENABLED_FRAGMENT = 'settings/pi-enabled-models.json'
 _CAP_SPEC = importlib.util.spec_from_file_location('effort_cap', Path(__file__).resolve().parent / 'effort_cap.py')
 if _CAP_SPEC is None or _CAP_SPEC.loader is None:
     raise ImportError('Cannot load effort_cap.py')
 effort_cap = importlib.util.module_from_spec(_CAP_SPEC)
 _CAP_SPEC.loader.exec_module(effort_cap)
+THINKING_LEVELS = effort_cap.EFFORTS
 NPM_DECLARATION = re.compile(r'npm:(?:@[a-z0-9~][a-z0-9._~-]*/)?[a-z0-9~][a-z0-9._~-]*')
 
 
@@ -91,14 +96,14 @@ def merge_required(data: dict[str, Any], required: Iterable[str], path: Path) ->
             declared.add(name)
 
 
-def load_thinking_levels(roots: Iterable[Path]) -> dict[str, str]:
-    """Return the thinking level of each model, from the one source that ships the fragment (none: empty)."""
-    paths = [root / THINKING_FRAGMENT for root in roots]
+def load_models_fragment(roots: Iterable[Path], fragment: str) -> tuple[Path, Any] | None:
+    """Return the path and "models" value of the one source that ships the fragment (none: None)."""
+    paths = [root / fragment for root in roots]
     paths = [path for path in paths if path.exists() or path.is_symlink()]
     if not paths:
-        return {}
+        return None
     if len(paths) > 1:
-        raise ValueError(f'{THINKING_FRAGMENT}: shipped by more than one source: {", ".join(map(str, paths))}')
+        raise ValueError(f'{fragment}: shipped by more than one source: {", ".join(map(str, paths))}')
     path = paths[0]
     if path.is_symlink() or not path.is_file():
         raise ValueError(f'{path}: must be a regular file')
@@ -106,16 +111,52 @@ def load_thinking_levels(roots: Iterable[Path]) -> dict[str, str]:
         data = json.loads(path.read_text(encoding='utf-8'))
     except json.JSONDecodeError as error:
         raise ValueError(f'{path}: invalid JSON: {error}') from error
-    if not isinstance(data, dict) or set(data) != {'models'} or not isinstance(data['models'], dict):
-        raise ValueError(f'{path}: expected only the key "models", an object')
-    for model, level in data['models'].items():
-        provider, _, name = model.partition('/')
-        if not provider or not name:
+    if not isinstance(data, dict) or set(data) != {'models'}:
+        raise ValueError(f'{path}: expected only the key "models"')
+    return path, data['models']
+
+
+def is_model_key(model: Any) -> bool:
+    if not isinstance(model, str):
+        return False
+    provider, _, name = model.partition('/')
+    return bool(provider and name)
+
+
+def load_thinking_levels(roots: Iterable[Path]) -> dict[str, str]:
+    """Return the thinking level of each model, from the one source that ships the fragment (none: empty)."""
+    loaded = load_models_fragment(roots, THINKING_FRAGMENT)
+    if loaded is None:
+        return {}
+    path, models = loaded
+    if not isinstance(models, dict):
+        raise ValueError(f'{path}: models must be an object')
+    for model, level in models.items():
+        if not is_model_key(model):
             raise ValueError(f'{path}: {model!r} is not a provider/model-id key')
-        if level not in effort_cap.EFFORTS:
-            raise ValueError(f'{path}: {model}: {level!r} is not one of {", ".join(effort_cap.EFFORTS)}')
-        effort_cap.check(name, level, str(path))
-    return data['models']
+        if level not in THINKING_LEVELS:
+            raise ValueError(f'{path}: {model}: {level!r} is not one of {", ".join(THINKING_LEVELS)}')
+        effort_cap.check(model.partition('/')[2], level, str(path))
+    return models
+
+
+def load_enabled_models(roots: Iterable[Path]) -> list[str]:
+    """Return the enabled models, from the one source that ships the fragment (none: empty)."""
+    loaded = load_models_fragment(roots, ENABLED_FRAGMENT)
+    if loaded is None:
+        return []
+    path, models = loaded
+    if not isinstance(models, list) or not models:
+        raise ValueError(f'{path}: models must be a non-empty list')
+    for model in models:
+        # Exact ids only: a glob or a ":level" suffix would widen the scope or compete with pi-thinking-levels.json.
+        # Other colons belong to real ids, such as "name:free".
+        if (not is_model_key(model) or any(char in model for char in '*?[]{}')
+                or (':' in model and model.rsplit(':', 1)[1] in THINKING_LEVELS)):
+            raise ValueError(f'{path}: {model!r} is not an exact provider/model-id')
+    if len(set(models)) != len(models):
+        raise ValueError(f'{path}: duplicate models')
+    return models
 
 
 def merge_thinking_levels(data: dict[str, Any], levels: dict[str, str], path: Path) -> None:
