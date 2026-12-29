@@ -258,6 +258,30 @@ def check_runtime(base: Path, sources: dict[str, Path]) -> None:
         raise ValueError('Runtime links do not match the active sources')
 
 
+def pending_reload(base: Path) -> Path:
+    """Exists while Pi's files may have changed without open sessions having been told to reload."""
+    return base / '.pi-reload-pending'
+
+
+def require_managed_pending_reload(base: Path) -> None:
+    path = pending_reload(base)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError(f'Refusing unmanaged pending reload notice: {path}')
+
+
+def require_pi_reload(base: Path) -> None:
+    """Record the notice before installing: a run that dies after it no longer shows drift on retry."""
+    require_managed_pending_reload(base)
+    pending_reload(base).touch()
+
+
+def send_pi_reload(base: Path, sync: ModuleType, pi_home: Path | None) -> None:
+    path = pending_reload(base)
+    if pi_home and path.exists():
+        sync.publish_pi_reload(pi_home, [path])
+        path.unlink()
+
+
 def runtime_arguments(sync: ModuleType, releases: Path) -> dict[str, Any]:
     return {'runtime_roots': runtime_roots(releases.parent.absolute())} if getattr(sync, 'SUPPORTS_RUNTIME_ROOTS', False) else {}
 
@@ -328,13 +352,15 @@ def apply_local_settings(releases: Path, homes: dict[str, Path], change: Callabl
         # Validates the candidate and every write before the file changes.
         sync.plan_sources(sources, homes=homes, local=local, **runtime)
         drift = sync.pi_drift(sources, homes['pi'], local=local, **runtime) if 'pi' in homes else []
+        if drift:
+            require_pi_reload(releases.parent)
         sync.local_settings.write(path, candidate)
         try:
             sync.synchronize_sources(sources, homes=homes, local=local, **runtime)
         except BaseException:
             sync.local_settings.write_text(path, before)
             raise
-        sync.publish_pi_reload(homes.get('pi'), drift)
+        send_pi_reload(releases.parent, sync, homes.get('pi'))
         return cast(dict[str, Any], candidate)
 
 
@@ -383,6 +409,7 @@ def synchronize_profile(profile: object, releases: Path, homes: dict[str, Path],
                 and active.resolve().parent != (releases / 'sources/public').resolve()):
             raise ValueError(f'Refusing unmanaged active profile link: {active}')
         require_managed_runtime(releases.parent)
+        require_managed_pending_reload(releases.parent)
         if state.exists() and active.is_symlink():
             # A scheduled run never installs the CLI, so a CLI gap must not force a full re-synchronization on every run.
             try:
@@ -403,24 +430,12 @@ def synchronize_profile(profile: object, releases: Path, homes: dict[str, Path],
         arguments = local_arguments(sync, releases) | runtime
         pi_home = homes.get('pi')
         pi_drift_before = sync.pi_drift(sources, pi_home, **arguments) if pi_home else []
+        if pi_home and (pi_drift_before or runtime_changed):
+            require_pi_reload(base)
         sync.synchronize_sources(sources, homes=homes, adopt_from=adopt_from, **arguments)
-        try:
-            record_active_profile(base, sources)
-            if runtime:
-                activate_runtime(base, sources)
-        except Exception as activation_error:
-            # On retry the installed files may no longer show drift. If their new paths work already, notify now.
-            if not runtime or not runtime_changed:
-                try:
-                    sync.publish_pi_reload(pi_home, pi_drift_before)
-                except Exception as notice_error:
-                    raise RuntimeError(f'{activation_error} {notice_error}') from notice_error
-            raise
-        if runtime and runtime_changed:
-            pi_drift_before = [*pi_drift_before, base / 'runtime']
-        sync.publish_pi_reload(pi_home, pi_drift_before)
-        if not runtime:
-            activate_runtime(base, sources)
+        record_active_profile(base, sources)
+        activate_runtime(base, sources)
+        send_pi_reload(base, sync, pi_home)
         return sources
 
 
@@ -437,6 +452,8 @@ def check_profile(profile: object, releases: Path, homes: dict[str, Path], requi
     if not active.is_symlink() or active.resolve() != sources['public']:
         raise ValueError('Active profile updater does not match the public release')
     check_runtime(releases.parent, sources)
+    if 'pi' in homes and pending_reload(releases.parent).exists():
+        raise ValueError('A Pi reload notice is still pending')
     with tempfile.TemporaryDirectory(prefix='agent-profile-check-') as temporary:
         expected = prepare_profile(profile, Path(temporary) / 'releases')
         for name, source in sources.items():

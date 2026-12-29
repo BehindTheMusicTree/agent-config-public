@@ -136,7 +136,7 @@ class RemoteReleaseTests(unittest.TestCase):
                 self.assertEqual(sync.reloads, [])
                 sync.fail = False
                 remote.synchronize_profile({}, releases, homes)
-                self.assertEqual(sync.reloads, [(root / 'pi', ['changed'])])
+                self.assertEqual(sync.reloads, [(root / 'pi', [remote.pending_reload(root)])])
                 self.assertEqual(sync.homes_seen, [homes])
 
     def test_local_settings_reach_the_installer_on_sync_and_check(self):
@@ -273,16 +273,19 @@ class RemoteReleaseTests(unittest.TestCase):
         self.synchronize(root, second)
         self.assertEqual(self.runtime_content(root)[0], f'public {"c" * 40}')
 
-    def test_a_failed_runtime_publication_still_sends_the_pi_reload_notice(self):
+    def test_a_failed_runtime_publication_keeps_the_pi_reload_notice_pending(self):
         root, pair = self.runtime_fixture()
         sources = pair('a', 'b')
         sync = FakeSync(drift=['extension'])
         with patch.object(remote, 'publish_runtime', side_effect=OSError('disk full')):
             with self.assertRaisesRegex(RuntimeError, 'runtime links could not be published'):
                 self.synchronize(root, sources, sync)
-        self.assertEqual(sync.reloads, [(root / 'pi', ['extension'])])
+        self.assertEqual(sync.reloads, [])
+        sync.drift = []
+        self.synchronize(root, sources, sync)
+        self.assertEqual(sync.reloads, [(root / 'pi', [remote.pending_reload(root)])])
 
-    def test_a_failed_profile_recording_still_sends_the_pi_reload_notice(self):
+    def test_a_failed_profile_recording_keeps_the_pi_reload_notice_pending(self):
         replace, mkstemp = os.replace, tempfile.mkstemp
 
         def fail_replacing(name):
@@ -309,29 +312,56 @@ class RemoteReleaseTests(unittest.TestCase):
                 with fail():
                     with self.assertRaisesRegex(RuntimeError, 'active profile could not be recorded: disk full'):
                         self.synchronize(root, sources, sync)
-                self.assertEqual(sync.reloads, [(root / 'pi', ['extension'])])
+                self.assertEqual(sync.reloads, [])
                 sync.drift = []
                 self.synchronize(root, sources, sync)
                 self.assertEqual((root / 'current-profile').resolve(), sources['public'])
+                self.assertEqual(sync.reloads, [(root / 'pi', [remote.pending_reload(root)])])
 
-    def test_a_failed_cleanup_still_sends_the_pi_reload_notice(self):
+    def test_an_interrupted_pi_reload_notice_is_sent_once_by_the_next_run(self):
         root, pair = self.runtime_fixture()
         sources = pair('a', 'b')
-        sync = FakeSync(drift=['extension'])
-        with patch.object(remote.json, 'dump', side_effect=OSError('disk full')), \
-                patch.object(remote.Path, 'unlink', side_effect=OSError('read-only')):
-            with self.assertRaisesRegex(OSError, 'read-only'):
-                self.synchronize(root, sources, sync)
-        self.assertEqual(sync.reloads, [(root / 'pi', ['extension'])])
-
-    def test_both_failures_are_reported_together(self):
-        root, pair = self.runtime_fixture()
-        sources = pair('a', 'b')
+        homes = {'kiro': root / 'kiro', 'pi': root / 'pi'}
         sync = FakeSync(drift=['extension'], reload_fail=True)
-        with patch.object(remote.tempfile, 'mkstemp', side_effect=OSError('disk full')):
-            with self.assertRaisesRegex(RuntimeError, 'active profile could not be recorded: disk full .*run /reload') as raised:
-                self.synchronize(root, sources, sync)
-        self.assertIsInstance(raised.exception.__cause__, RuntimeError)
+        with self.assertRaisesRegex(RuntimeError, 'run /reload'):
+            self.synchronize(root, sources, sync)
+        sync.drift, sync.reload_fail = [], False
+        with patch.object(remote, 'prepare_profile', return_value=sources), \
+                patch.object(remote, 'load_snapshot_sync', return_value=sync):
+            with self.assertRaisesRegex(ValueError, 'reload notice is still pending'):
+                remote.check_profile({}, root / 'releases', homes)
+        self.assertEqual(sync.reloads, [])
+        self.assertTrue(remote.pending_reload(root).is_file())
+        self.synchronize(root, sources, sync)
+        self.assertEqual(sync.reloads, [(root / 'pi', [remote.pending_reload(root)])])
+        self.assertFalse(remote.pending_reload(root).exists())
+        self.synchronize(root, sources, sync)
+        self.assertEqual(len(sync.reloads), 1)
+        self.assertEqual(sync.synced, 2)
+
+    def test_the_next_sync_sends_a_notice_interrupted_during_a_local_change(self):
+        root, pair = self.runtime_fixture()
+        sources = pair('a', 'b')
+        homes = {'kiro': root / 'kiro', 'pi': root / 'pi'}
+        sync = LocalSync()
+        self.synchronize(root, sources, sync)
+        sync.drift, sync.reload_fail = ['extension'], True
+        with patch.object(remote, 'load_snapshot_sync', return_value=sync):
+            with self.assertRaisesRegex(RuntimeError, 'run /reload'):
+                remote.apply_local_settings(root / 'releases', homes, lambda data: data)
+        sync.drift, sync.reload_fail = [], False
+        self.synchronize(root, sources, sync)
+        self.assertEqual(sync.reloads, [(root / 'pi', [remote.pending_reload(root)])])
+        self.assertFalse(remote.pending_reload(root).exists())
+
+    def test_an_unmanaged_pending_reload_path_is_refused_before_installing(self):
+        for create in (lambda path: path.mkdir(), lambda path: path.symlink_to(path.parent / 'elsewhere')):
+            root, pair = self.runtime_fixture()
+            create(remote.pending_reload(root))
+            sync = FakeSync(drift=['extension'])
+            with self.assertRaisesRegex(ValueError, 'unmanaged pending reload'):
+                self.synchronize(root, pair('a', 'b'), sync)
+            self.assertEqual(sync.synced, 0)
 
     def test_unmanaged_runtime_paths_are_refused_before_installing(self):
         for create in (lambda root: (root / 'runtime').mkdir(),
