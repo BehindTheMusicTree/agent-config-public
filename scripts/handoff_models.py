@@ -56,7 +56,14 @@ def read_table(root: Path) -> dict[str, dict[str, str]] | None:
     for row in rows[2:]:
         if len(row) != len(header):
             raise ValueError(f'{path}: {HEADING} row {row[0]!r} has {len(row)} cells, expected {len(header)}')
-        table[row[header.index('phase')]] = {column: row[header.index(column)] for column in COLUMNS}
+        phase = row[header.index('phase')]
+        if 'kiro' in header:
+            # Kiro cells are never run by Pi, so only the released effort cap applies to them.
+            model, effort = split_cell(row[header.index('kiro')])
+            if effort is not None and effort not in EFFORTS:
+                raise ValueError(f'{path}: {HEADING} {phase} kiro: unknown effort {effort!r}')
+            effort_cap.check(model, effort, f'{path}: {HEADING} {phase} kiro')
+        table[phase] = {column: row[header.index(column)] for column in COLUMNS}
     return table
 
 

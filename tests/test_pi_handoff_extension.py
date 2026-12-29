@@ -137,6 +137,13 @@ function context(step) {
     hasUI: step.hasUI ?? true,
     get model() { return state.model; },
     get signal() { return state.signal; },
+    get scopedModels() {
+      return (step.scoped ?? []).map((pattern) => {
+        const [model, thinkingLevel] = pattern.split(":");
+        const [provider, id] = model.split("/");
+        return { model: { provider, id }, thinkingLevel };
+      });
+    },
     abort: () => { log.push(["abort"]); },
     getContextUsage: () => (step.tokens === undefined ? undefined : { tokens: step.tokens, contextWindow: 200000, percent: null }),
     sessionManager: {
@@ -737,8 +744,29 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertEqual(opus, [['setThinkingLevel', 'medium']])
         self.assertEqual(haiku, [])
 
+    def test_a_level_given_in_models_is_kept(self):
+        opus = 'anthropic/claude-opus-5-6'
+        asked = {'argv': ['--models', f'{opus}:high'], 'scoped': [f'{opus}:high'], 'thinking': 'high'}
+        select = {'event': 'model_select', 'payload': {'model': {'provider': 'anthropic', 'id': 'claude-opus-5-6'}}}
+        start = {'event': 'session_start', 'payload': {'reason': 'startup'}, 'model': opus}
+        outputs = self.run_steps(
+            self.session_step(**start, **asked),
+            self.session_step(**select, **asked),
+            # The same scope coming from the standing enabledModels setting.
+            self.session_step(**select, scoped=[f'{opus}:high'], thinking='high'),
+            self.session_step(**select, **{**asked, 'thinking': 'xhigh'}))
+        changes = [[call for call in output if call[0] == 'setThinkingLevel'] for output in outputs]
+        capped = [['setThinkingLevel', 'medium']]
+        self.assertEqual(changes, [[], [], capped, capped])
+
     def test_session_start_caps_an_effort_nobody_asked_for(self):
-        recorded = [user_entry(1), {'type': 'thinking_level_change', 'thinkingLevel': 'high'}]
+        def chosen(model_id):
+            return {'type': 'model_change', 'provider': 'anthropic', 'modelId': model_id}
+
+        level = {'type': 'thinking_level_change', 'thinkingLevel': 'high'}
+        recorded = [chosen('claude-opus-5-6'), level, user_entry(1)]
+        other_model = [chosen('claude-haiku-5-5'), level, user_entry(1)]
+        answered = {'type': 'message', 'message': {'role': 'assistant', 'provider': 'anthropic', 'model': 'claude-opus-5-6'}}
 
         def start(reason='startup', model='anthropic/claude-opus-5-6', **extra):
             return self.session_step(event='session_start', payload={'reason': reason}, model=model,
@@ -748,10 +776,16 @@ class PiHandoffExtensionTests(unittest.TestCase):
         cases = {
             'startup': (start(), capped),
             'new session': (start('new'), capped),
-            'model without effort on a resumed session': (start(argv=['--model', 'opus'], branch=recorded), capped),
-            'resumed session without a recorded level': (start(branch=[user_entry(1)]), capped),
             'resumed session': (start(branch=recorded), []),
             'resume from the picker': (start('resume', branch=recorded), []),
+            'same model named on the command line': (start(argv=['--model', 'opus'], branch=recorded), []),
+            'last answered by this model': (start(branch=[*other_model, answered]), []),
+            'level chosen after Pi recorded its default': (
+                start(branch=[chosen('claude-opus-5-6'), user_entry(1), level, level]), []),
+            'another model than the recorded one': (start('resume', branch=other_model), capped),
+            # Pi records its default level on such a session before session_start.
+            'resumed session without a recorded level': (start(branch=[chosen('claude-opus-5-6'), user_entry(1), level]),
+                                                         capped),
             'thinking flag': (start(argv=['--thinking', 'high']), []),
             'model with an effort': (start(argv=['--model', 'anthropic/claude-opus-5-6:high']), []),
             'reload': (start('reload'), []),
@@ -1828,6 +1862,14 @@ class PiHandoffGeneratorTests(unittest.TestCase):
                 (self.source / 'instructions/global.md').write_text(HANDOFF_TABLE.replace(old, new, 1))
                 with self.assertRaisesRegex(ValueError, f'{column}: .* must not exceed effort medium'):
                     pi_extension.render_handoff(self.source)
+
+    def test_kiro_cells_above_medium_on_opus_fail_rendering(self):
+        (self.source / 'instructions').mkdir()
+        (self.source / 'instructions/global.md').write_text(
+            '## Handoff models\n\n| phase | claude | codex | kiro |\n| --- | --- | --- | --- |\n'
+            '| plan | opus/medium | gpt-6.2-sol/medium | claude-opus-5.6/high |\n')
+        with self.assertRaisesRegex(ValueError, 'plan kiro: claude-opus-5.6 must not exceed effort medium'):
+            pi_extension.render_handoff(self.source)
 
     def test_production_quota_deadline_outlasts_a_slow_usage_reading(self):
         # The routing tests replace this value, so only this one sees the shipped deadline.

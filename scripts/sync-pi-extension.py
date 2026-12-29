@@ -62,7 +62,7 @@ TEMPLATE = '''%(marker)s
 import { spawn, spawnSync } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent";
 
 const SCRIPT = %(script)s;
 const NOTICE = %(notice)s;
@@ -1010,9 +1010,14 @@ export default function (pi: ExtensionAPI) {
       launchError = `--${PHASE_FLAG} ${phase}: ${errorMessage(error)}; nothing was sent`;
     }
   };
-  const capCurrent = (id: string) => {
+  // `--models <model>:<level>` asks for that level on this run; `enabledModels` alone is a standing setting.
+  const requestedInScope = (ctx: ExtensionContext, model: { provider: string; id: string }, level: string) =>
+    process.argv.includes("--models") &&
+    ctx.scopedModels.some((scoped) =>
+      scoped.model.provider === model.provider && scoped.model.id === model.id && scoped.thinkingLevel === level);
+  const capCurrent = (ctx: ExtensionContext, model: { provider: string; id: string }) => {
     const level = pi.getThinkingLevel();
-    const allowed = capped(id, level);
+    const allowed = requestedInScope(ctx, model, level) ? level : capped(model.id, level);
     if (allowed !== level) pi.setThinkingLevel(allowed);
   };
   const effortOnCommandLine = () => {
@@ -1020,13 +1025,26 @@ export default function (pi: ExtensionAPI) {
     const at = process.argv.indexOf("--model");
     return at >= 0 && THINKING.has((process.argv[at + 1] ?? "").split(":").at(-1) ?? "");
   };
+  // A resumed level counts only when recorded on the current model: the one Pi's getBranchSelection restores, which a
+  // fallback or --model replaces. A session without a level gets Pi's default appended before session_start: a sole
+  // level entry after the last message is that default, and any later entry was set on top of it.
+  const keepsRecordedLevel = (branch: SessionEntry[], model: { provider: string; id: string }) => {
+    const levels = branch.flatMap((entry, at) => (entry.type === "thinking_level_change" ? [at] : []));
+    const lastMessage = branch.map((entry) => entry.type).lastIndexOf("message");
+    if (lastMessage < 0 || levels.length === 0 || (levels.length === 1 && levels[0] > lastMessage)) return false;
+    for (const entry of [...branch].reverse()) {
+      if (entry.type === "model_change") return entry.provider === model.provider && entry.modelId === model.id;
+      if (entry.type === "message" && entry.message.role === "assistant") {
+        return entry.message.provider === model.provider && entry.message.model === model.id;
+      }
+    }
+    return false;
+  };
   // Pi starts a session on its standing default level. Registered before the route launch and applyTarget, which set
-  // their own effort afterwards. A session with messages keeps its recorded level unless --model replaces its model.
+  // their own effort afterwards.
   pi.on("session_start", (event, ctx) => {
     if (event.reason === "reload" || process.argv.includes("--usage") || !ctx.model || effortOnCommandLine()) return;
-    const branch = ctx.sessionManager.getBranch();
-    const recorded = ["message", "thinking_level_change"].every((type) => branch.some((entry) => entry.type === type));
-    if (!recorded || process.argv.includes("--model")) capCurrent(ctx.model.id);
+    if (!keepsRecordedLevel(ctx.sessionManager.getBranch(), ctx.model)) capCurrent(ctx, ctx.model);
   });
   pi.on("session_start", async (event, ctx) => {
     // The quota probe is itself a `pi --usage` launch: it never routes.
@@ -1045,8 +1063,8 @@ export default function (pi: ExtensionAPI) {
   });
   // A model outside the route ends it; a cell of the route keeps the route on that cell, so a later quota error is read there.
   // Pi applies its default level on every model change, then awaits this: an effort the caller sets comes after.
-  pi.on("model_select", (event) => {
-    capCurrent(event.model.id);
+  pi.on("model_select", (event, ctx) => {
+    capCurrent(ctx, event.model);
     launchError = null;
     if (!activeRoute) return;
     const index = activeRoute.cells.findIndex((cell) => cell.provider === event.model.provider && cell.id === event.model.id);
