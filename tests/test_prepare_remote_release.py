@@ -59,7 +59,7 @@ class LocalSync(FakeSync):
         super().__init__()
         self.locals = []
         real = remote.load_snapshot_sync(ROOT, 'local_sync_fixture').local_settings
-        self.local_settings = SimpleNamespace(read=lambda path: {'version': 1, 'boost': None}, validate=real.validate,
+        self.local_settings = SimpleNamespace(read=lambda path: {'version': 1, 'boost': {'mode': 'max'}}, validate=real.validate,
                                               write=real.write, write_text=real.write_text)
 
     def synchronize_sources(self, sources, *, homes, adopt_from=None, remove_sources=(), local=None):
@@ -148,7 +148,7 @@ class RemoteReleaseTests(unittest.TestCase):
         with patch.object(remote, 'prepare_profile', return_value=sources), \
                 patch.object(remote, 'load_snapshot_sync', return_value=sync):
             remote.check_profile({}, root / 'releases', {'kiro': root / 'kiro', 'pi': root / 'pi'})
-        self.assertEqual(sync.locals, [{'version': 1, 'boost': None}] * len(sync.locals))
+        self.assertEqual(sync.locals, [{'version': 1, 'boost': {'mode': 'max'}}] * len(sync.locals))
         self.assertGreaterEqual(len(sync.locals), 3)
 
     def test_a_snapshot_without_local_settings_support_is_refused(self):
@@ -168,7 +168,7 @@ class RemoteReleaseTests(unittest.TestCase):
         sync.fail, sync.reloads = True, []
         with patch.object(remote, 'load_snapshot_sync', return_value=sync):
             with self.assertRaisesRegex(RuntimeError, 'install failed'):
-                remote.apply_local_settings(root / 'releases', homes, lambda data: {**data, 'boost': None})
+                remote.apply_local_settings(root / 'releases', homes, lambda data: {**data, 'boost': {'mode': 'max'}})
         self.assertFalse((root / 'local-settings.json').exists())
         self.assertEqual(sync.reloads, [])
         with patch.object(remote, 'load_snapshot_sync', return_value=sync), remote.synchronization_lock(root / 'releases'):

@@ -575,8 +575,8 @@ type ActiveRoute = { phase: string; cells: [RouteCell, RouteCell]; index: 0 | 1;
 const ROUTES: Record<string, [RouteCell, RouteCell]> | null = %(routes)s;
 // Routes that replace ROUTES for their phases while a provider's limits are boosted, until `until` (epoch ms).
 const BOOST: { provider: string; mode: string; until: number; routes: Record<string, [RouteCell, RouteCell]> } | null = %(boost)s;
-// What the machine's local settings replaced, so a routing reason can say so.
-const LOCAL: { phases: string[]; boost: boolean } = %(local)s;
+// Whether the boost is the machine's local one, so a routing reason can say so.
+const LOCAL_BOOST: boolean = %(local_boost)s;
 const activeBoost = (phase: string) => (BOOST && Date.now() < BOOST.until && BOOST.routes[phase] ? BOOST : null);
 const routeOf = (phase: string) => activeBoost(phase)?.routes[phase] ?? ROUTES?.[phase];
 // Pi provider -> Handoff models column.
@@ -1503,8 +1503,7 @@ export default function (pi: ExtensionAPI) {
     }
     // The cells were picked before the probe: only name the boost when they are its own.
     const boost = BOOST?.routes[phase] === cells ? `, ${BOOST.mode} limit boost until ${new Date(BOOST.until).toISOString()}` : "";
-    const local = (boost ? LOCAL.boost : LOCAL.phases.includes(phase) && ROUTES?.[phase] === cells)
-      ? ", set locally" : "";
+    const local = boost && LOCAL_BOOST ? ", set locally" : "";
     const reason = second
       ? `${preferred.provider} quota exhausted${unread(fallback, second)}`
       : `${preferred.provider} preferred for ${phase}${boost}${local}${unread(preferred, first)}`;
@@ -1865,8 +1864,7 @@ def render_handoff(root: Path, table_roots: Iterable[Path] | None = None, local:
         'execution_phases': json.dumps(handoff_models.EXECUTION_PHASES),
         'routes': json.dumps(_routes_json(pi_routes.load(route_roots, local))),
         'boost': json.dumps(_boost_json(pi_routes.load_boost(route_roots, local))),
-        'local': json.dumps({'phases': sorted((local or {}).get('routes', {})),
-                             'boost': bool((local or {}).get('boost'))}),
+        'local_boost': json.dumps('boost' in (local or {})),
     }
 
 

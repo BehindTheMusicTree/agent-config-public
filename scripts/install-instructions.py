@@ -112,7 +112,7 @@ def render(root: Path, agent: str) -> dict[str, str]:
     return outputs
 
 
-def render_sources(sources: dict[str, Any], agent: str, local: dict[str, Any] | None = None) -> dict[str, str]:
+def render_sources(sources: dict[str, Any], agent: str) -> dict[str, str]:
     if not sources:
         raise ValueError('No instruction sources specified')
     entry = entry_name(agent)
@@ -146,7 +146,7 @@ def render_sources(sources: dict[str, Any], agent: str, local: dict[str, Any] | 
             else:
                 condition = rule.get('when') or ('Working on files matching ' + ', '.join(f'`{p}`' for p in rule['paths']))
                 routing.append(f'- {condition}: read `{source}`. Apply only within that scope.')
-    matrix = review_models.render(review_models.load((root.resolve() for root in sources.values()), local))
+    matrix = review_models.render(review_models.load(root.resolve() for root in sources.values()))
     if matrix:
         sections.append(matrix)
     if routing:

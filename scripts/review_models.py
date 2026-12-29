@@ -42,36 +42,8 @@ def parse_cell(cell: str, path: Path | str, provider: str, depth: str, cap: str)
     return model, effort
 
 
-def apply_local(matrix: dict[str, Any] | None, overrides: dict[str, Any]) -> dict[str, Any]:
-    """Replace released cells with the machine's local ones; a local cell never adds a row or a depth."""
-    try:
-        if matrix is None:
-            raise ValueError(f'local settings: no source provides {MATRIX_PATH}')
-        names = []
-        for provider, cells in overrides.items():
-            if provider not in matrix['models']:
-                raise ValueError(f'local settings: the review model matrix has no {provider!r} row')
-            for depth, cell in cells.items():
-                if depth not in DEPTHS:
-                    raise ValueError(f'local settings: unknown review depth {depth!r}; expected one of {", ".join(DEPTHS)}')
-                matrix['models'][provider][depth] = parse_cell(cell, 'local settings', provider, depth, matrix['maxEffort'])
-                names.append(f'{provider}.{depth}')
-    except ValueError as error:
-        raise ValueError(f'{error}; change or reset it with scripts/local-settings.py') from error
-    return {**matrix, 'local': sorted(names)}
-
-
-def load(roots: Iterable[Path], local: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """Return the validated matrix of the single source providing it, or None when none does.
-
-    Cells of local's "reviewModels" replace the released ones and are named in the result's "local" list.
-    """
-    matrix = load_released(roots)
-    overrides = (local or {}).get('reviewModels')
-    return apply_local(matrix, overrides) if overrides else matrix
-
-
-def load_released(roots: Iterable[Path]) -> dict[str, Any] | None:
+def load(roots: Iterable[Path]) -> dict[str, Any] | None:
+    """Return the validated matrix of the single source providing it, or None when none does."""
     roots = list(roots)
     providers = [root for root in roots if (root / MATRIX_PATH).exists() or (root / MATRIX_PATH).is_symlink()]
     if len(providers) > 1:
@@ -135,7 +107,4 @@ def render(matrix: dict[str, Any] | None) -> str | None:
         anthropic = matrix['models']['anthropic'].items()
         kiro_ids = ', '.join(f'{depth} `{kiro_model(model)}`' for depth, (model, _) in anthropic)
         lines += ['', f'Kiro model IDs for the anthropic row: {kiro_ids}.']
-    if matrix.get('local'):
-        names = ', '.join(f'`{name}`' for name in matrix['local'])
-        lines += ['', f'Set locally on this machine, not in the repository: {names}.']
     return '\n'.join(lines)

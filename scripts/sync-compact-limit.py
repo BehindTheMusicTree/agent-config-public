@@ -96,23 +96,17 @@ def handoff_requirements(root: Path, requirements: dict[str, dict[str, Any]]) ->
             add_requirement(requirements, label, pattern, 'Handoff models', phase)
 
 
-def uncovered_pi_models(roots: Iterable[Path], windows: dict[str, Any], local: dict[str, Any] | None = None) -> list[str]:
+def uncovered_pi_models(roots: Iterable[Path], windows: dict[str, Any]) -> list[str]:
     """Describe each Pi model used by the sources whose piContextWindows key is missing."""
     requirements: dict[str, dict[str, Any]] = {}
     for root in roots:
         handoff_requirements(root, requirements)
-    for phase, cells in (local or {}).get('routes', {}).items():
-        for cell in cells:
-            pi_routes.parse_cell(cell, 'local settings', phase)
-            label = cell.rsplit(':', 1)[0]
-            add_requirement(requirements, label, re.compile(re.escape(label)), 'local settings', phase)
-    matrix = review_models.load(roots, local)
+    matrix = review_models.load(roots)
     for provider, depths in (matrix['models'] if matrix else {}).items():
         for depth, (model, _) in depths.items():
             label = f'{provider}/{model}'
             origin = f'{provider}.{depth}'
-            kind = 'local settings' if origin in matrix.get('local', ()) else 'review-models'
-            add_requirement(requirements, label, re.compile(re.escape(label)), kind, origin)
+            add_requirement(requirements, label, re.compile(re.escape(label)), 'review-models', origin)
     missing = []
     for label, entry in sorted(requirements.items()):
         if any(entry['pattern'].fullmatch(model) for model in windows):
@@ -122,7 +116,7 @@ def uncovered_pi_models(roots: Iterable[Path], windows: dict[str, Any], local: d
     return missing
 
 
-def load_policy(roots: Iterable[Path], local: dict[str, Any] | None = None) -> dict[str, Any] | None:
+def load_policy(roots: Iterable[Path]) -> dict[str, Any] | None:
     """Return the validated compaction policy of the single source providing it, or None when none does."""
     roots = list(roots)
     providers = [root for root in roots if (root / POLICY_PATH).exists() or (root / POLICY_PATH).is_symlink()]
@@ -158,11 +152,9 @@ def load_policy(roots: Iterable[Path], local: dict[str, Any] | None = None) -> d
     unknown = [model for model in align if model not in windows]
     if unknown:
         raise ValueError(f'{path}: alignPiWindows entries missing from piContextWindows: {unknown}')
-    missing = uncovered_pi_models(roots, windows, local)
+    missing = uncovered_pi_models(roots, windows)
     if missing:
-        hint = ('; change or reset the local settings with scripts/local-settings.py'
-                if any('local settings' in item for item in missing) else '')
-        raise ValueError(f'{path}: piContextWindows misses models used in Pi: {", ".join(missing)}{hint}')
+        raise ValueError(f'{path}: piContextWindows misses models used in Pi: {", ".join(missing)}')
     kiro_window = data.get('kiroContextWindow')
     kiro_tokens = kiro_threshold = None
     if 'kiroContextWindow' in data:
