@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [10.5.1](https://github.com/BehindTheMusicTree/agent-config-public/compare/v10.5.0...v10.5.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* cap Opus and Astra at medium effort unless the user asks for more ([#486](https://github.com/BehindTheMusicTree/agent-config-public/issues/486)) ([5d446dc](https://github.com/BehindTheMusicTree/agent-config-public/commit/5d446dce78d996791ac184ad372904ae6b1958c5))
+
 ## [10.5.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v10.4.0...v10.5.0) (2026-12-29)
 
 
