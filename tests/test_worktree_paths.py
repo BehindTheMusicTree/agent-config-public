@@ -81,8 +81,12 @@ class RefreshPrecheckServerTests(unittest.TestCase):
         run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
             'commit', '-q', '--allow-empty', '-m', 'initial', cwd=worktree)
         run('git', 'update-ref', 'refs/remotes/origin/main', 'HEAD', cwd=worktree)
-        for _, port in (own, sibling):
+        rendered_cwds = []
+        for proc, port in (own, sibling):
+            output = run('lsof', '-a', '-p', str(proc.pid), '-d', 'cwd', '-Fn', cwd=worktree)
+            rendered_cwds.append(next(line[1:] for line in output.splitlines() if line.startswith('n')))
             self.assertIn('status=occupied-other\n', self.precheck(worktree, 'check-port', port))
+        self.assertEqual(rendered_cwds[0], rendered_cwds[1])
         output = self.precheck(worktree, 'precheck')
         self.assertIn('killed_pids=none\n', output)
         self.assertIsNone(own[0].poll())
