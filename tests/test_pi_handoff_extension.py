@@ -1206,6 +1206,14 @@ class PiHandoffExtensionTests(unittest.TestCase):
                       implement[0][1])
         self.assertIn('(openai-codex preferred for diag)', diag[0][1])
 
+    def test_an_expired_local_boost_returns_to_the_released_boost(self):
+        self.local = {'version': 1, 'boost': {'provider': 'anthropic', 'mode': 'max', 'until': '2000-01-01T00:00:00+00:00'}}
+        self.use_boost('2999-01-01T00:00:00+00:00')
+        self.with_quota_probe({'anthropic': ['available'], 'openai-codex': ['available']})
+        preview, = self.run_steps(self.preview('implement'))
+        self.assertIn('(anthropic preferred for implement, max limit boost until 2999-01-01T00:00:00.000Z)',
+                      preview[0][1])
+
     def test_exhausted_boosted_provider_falls_back(self):
         self.use_boost('2999-01-01T00:00:00+00:00')
         self.with_quota_probe({'anthropic': ['exhausted'], 'openai-codex': ['available']})

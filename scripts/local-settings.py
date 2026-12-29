@@ -83,18 +83,23 @@ def show(releases: Path) -> list[str]:
     """Return the lines describing the effective boost, routes and review models."""
     roots = list(remote.active_sources(releases).values())
     local = local_settings.read(remote.settings_path(releases)) or {}
-    boost = pi_routes.load_boost(roots, local or None)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc).timestamp() * 1000
     active = None
-    if boost is None:
-        lines = ['boost: none']
-    else:
+    lines = []
+    # In precedence order: the first boost still running is the one in effect.
+    for source, boost in (('local', pi_routes.load_local_boost(roots, local or None)),
+                          ('repository', pi_routes.load_boost(roots))):
+        if boost is None:
+            continue
+        if boost['until'] <= now:
+            state = ', expired'
+        elif active is None:
+            active, state = boost, ''
+        else:
+            state = ', replaced by the local boost'
         until = datetime.fromtimestamp(boost['until'] / 1000, timezone.utc)
-        if until > now:
-            active = boost
-        state = '' if active else ', expired'
-        source = 'local' if 'boost' in local else 'repository'
-        lines = [f'boost: {boost["provider"]} {boost["mode"]} until {until.isoformat()}{state} ({source})']
+        lines.append(f'boost: {boost["provider"]} {boost["mode"]} until {until.isoformat()}{state} ({source})')
+    lines = lines or ['boost: none']
 
     def cell(c: dict[str, Any]) -> str:
         return f'{c["provider"]}/{c["id"]}:{c["effort"]}'

@@ -127,7 +127,8 @@ class CommandTests(unittest.TestCase):
         self.assertIn('route plan: openai-codex/gpt-6.3-astra:medium, anthropic/claude-opus-5-6:medium; boosted: ', output)
         self.assertIn('review anthropic standard: claude-sonnet-5-6/medium', output)
         self.assertEqual((self.pi / 'AGENTS.md').read_text(), released[0])
-        self.assertIn('const LOCAL_BOOST: boolean = true;', self.handoff_extension())
+        self.assertIn('const LOCAL_BOOST: Boost | null = {"provider": "anthropic", "mode": "medium"',
+                      self.handoff_extension())
         self.assertTrue((self.pi / '.agent-config-reload').exists())
         self.succeed('reset', 'boost')
         self.assertFalse(self.settings.exists())
@@ -138,6 +139,14 @@ class CommandTests(unittest.TestCase):
         output = self.succeed('boost', 'medium', '--until', '2000-01-01T00:00:00+00:00')
         self.assertIn('boost: anthropic medium until 2000-01-01T00:00:00+00:00, expired (local)', output)
         self.assertNotIn('boosted:', output)
+
+    def test_an_expired_local_boost_leaves_the_released_one_in_effect(self):
+        self.write('pi-routes.json', {**ROUTES, 'activeBoost': {
+            'provider': 'anthropic', 'mode': 'medium', 'until': '2999-01-01T00:00:00+00:00'}})
+        output = self.succeed('boost', 'medium', '--until', '2000-01-01T00:00:00+00:00')
+        self.assertIn('boost: anthropic medium until 2000-01-01T00:00:00+00:00, expired (local)', output)
+        self.assertIn('boost: anthropic medium until 2999-01-01T00:00:00+00:00 (repository)', output)
+        self.assertIn('; boosted: ', output)
 
     def test_permanent_override_commands_are_gone(self):
         for args in (('route', 'plan', 'a', 'b'), ('review', 'anthropic', 'deep', 'a'), ('reset', 'route')):

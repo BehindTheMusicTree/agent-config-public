@@ -81,12 +81,13 @@ class PiRoutesTests(unittest.TestCase):
         data = {**VALID, **BOOST, 'activeBoost': {**BOOST['activeBoost'], 'until': '2000-01-01T00:00:00+00:00'}}
         self.assertEqual(pi_routes.load_boost([self.source('a', json.dumps(data))])['until'], 946684800000)
 
-    def test_local_boost_replaces_the_released_one(self):
+    def test_local_boost_is_kept_apart_from_the_released_one(self):
         root = self.source('a', json.dumps({**VALID, **BOOST}))
         local = {'version': 1, 'boost': {'provider': 'anthropic', 'mode': 'medium', 'until': '2000-01-01T00:00:00+00:00'}}
-        self.assertEqual(pi_routes.load_boost([root], local)['mode'], 'medium')
+        self.assertEqual(pi_routes.load_local_boost([root], local)['mode'], 'medium')
+        self.assertEqual(pi_routes.load_boost([root])['mode'], 'max')
         self.assertEqual(pi_routes.load([root], local), pi_routes.load([root]))
-        self.assertEqual(pi_routes.load_boost([root], {'version': 1})['mode'], 'max')
+        self.assertIsNone(pi_routes.load_local_boost([root], {'version': 1}))
 
     def test_permanent_local_overrides_are_refused(self):
         root = self.source('a', json.dumps({**VALID, **BOOST}))

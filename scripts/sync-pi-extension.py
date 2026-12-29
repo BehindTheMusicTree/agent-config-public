@@ -574,10 +574,15 @@ type RouteCell = { provider: string; id: string; effort: ThinkingLevel };
 type ActiveRoute = { phase: string; cells: [RouteCell, RouteCell]; index: 0 | 1; failedOver: boolean };
 const ROUTES: Record<string, [RouteCell, RouteCell]> | null = %(routes)s;
 // Routes that replace ROUTES for their phases while a provider's limits are boosted, until `until` (epoch ms).
-const BOOST: { provider: string; mode: string; until: number; routes: Record<string, [RouteCell, RouteCell]> } | null = %(boost)s;
-// Whether the boost is the machine's local one, so a routing reason can say so.
-const LOCAL_BOOST: boolean = %(local_boost)s;
-const activeBoost = (phase: string) => (BOOST && Date.now() < BOOST.until && BOOST.routes[phase] ? BOOST : null);
+type Boost = { provider: string; mode: string; until: number; routes: Record<string, [RouteCell, RouteCell]> };
+const BOOST: Boost | null = %(boost)s;
+// The machine's own boost; it replaces BOOST until it expires.
+const LOCAL_BOOST: Boost | null = %(local_boost)s;
+const runningBoost = () => [LOCAL_BOOST, BOOST].find((boost) => boost && Date.now() < boost.until) ?? null;
+const activeBoost = (phase: string) => {
+  const boost = runningBoost();
+  return boost?.routes[phase] ? boost : null;
+};
 const routeOf = (phase: string) => activeBoost(phase)?.routes[phase] ?? ROUTES?.[phase];
 // Pi provider -> Handoff models column.
 const COLUMNS: Record<string, string> = { anthropic: "claude", "openai-codex": "codex" };
@@ -1502,11 +1507,13 @@ export default function (pi: ExtensionAPI) {
       throw new Error(`both ${preferred.provider} and ${fallback.provider} quotas are exhausted for phase ${phase}`);
     }
     // The cells were picked before the probe: only name the boost when they are its own.
-    const boost = BOOST?.routes[phase] === cells ? `, ${BOOST.mode} limit boost until ${new Date(BOOST.until).toISOString()}` : "";
-    const local = boost && LOCAL_BOOST ? ", set locally" : "";
+    const used = [LOCAL_BOOST, BOOST].find((boost) => boost?.routes[phase] === cells);
+    const boost = used
+      ? `, ${used.mode} limit boost until ${new Date(used.until).toISOString()}${used === LOCAL_BOOST ? ", set locally" : ""}`
+      : "";
     const reason = second
       ? `${preferred.provider} quota exhausted${unread(fallback, second)}`
-      : `${preferred.provider} preferred for ${phase}${boost}${local}${unread(preferred, first)}`;
+      : `${preferred.provider} preferred for ${phase}${boost}${unread(preferred, first)}`;
     return { index: (exhausted ? 1 : 0) as 0 | 1, cell: exhausted ? fallback : preferred, reason };
   };
   const routePhase = async (ctx: ExtensionContext, phase: string, route: [RouteCell, RouteCell]) => {
@@ -1863,8 +1870,8 @@ def render_handoff(root: Path, table_roots: Iterable[Path] | None = None, local:
         'execution_models': json.dumps(handoff_models.execution_models(table) if table else {}),
         'execution_phases': json.dumps(handoff_models.EXECUTION_PHASES),
         'routes': json.dumps(_routes_json(pi_routes.load(route_roots, local))),
-        'boost': json.dumps(_boost_json(pi_routes.load_boost(route_roots, local))),
-        'local_boost': json.dumps('boost' in (local or {})),
+        'boost': json.dumps(_boost_json(pi_routes.load_boost(route_roots))),
+        'local_boost': json.dumps(_boost_json(pi_routes.load_local_boost(route_roots, local))),
     }
 
 
