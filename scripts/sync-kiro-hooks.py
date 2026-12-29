@@ -98,16 +98,16 @@ def main() -> int:
     mode.add_argument('--apply', action='store_true', help='write the managed hooks file')
     mode.add_argument('--check', action='store_true', help='exit nonzero if the managed hooks file is missing or stale')
     args = parser.parse_args()
-    changes = prepare(args.kiro_home.expanduser().resolve())
+    spec = importlib.util.spec_from_file_location('global_instructions', ROOT / 'scripts/install-instructions.py')
+    if spec is None or spec.loader is None:
+        raise ImportError('Cannot load install-instructions.py')
+    instructions = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(instructions)
+    changes = prepare(args.kiro_home.expanduser().resolve(), runtime_root=instructions.installed_runtime_root(ROOT))
     if not changes:
         print('Up to date: Kiro handoff hooks are installed')
         return 0
     if args.apply:
-        spec = importlib.util.spec_from_file_location('global_instructions', ROOT / 'scripts/install-instructions.py')
-        if spec is None or spec.loader is None:
-            raise ImportError('Cannot load install-instructions.py')
-        instructions = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(instructions)
         instructions.apply(changes)
         for path, _, after in changes:
             print(f'{"Removed" if after is None else "Updated"} {path}')

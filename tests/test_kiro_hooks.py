@@ -97,6 +97,12 @@ class KiroHooksAcrossReleasesTests(unittest.TestCase):
             shutil.copytree(ROOT / 'scripts', sources[name] / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
         remote = load('remote_release_for_hooks', 'prepare-remote-release.py')
         remote.publish_runtime(base, {'public': sources['old'], 'private': sources['private']})
+        # The standalone script run from the active snapshot must agree with the profile install.
+        command = [sys.executable, str(sources['old'] / 'scripts/sync-kiro-hooks.py'), '--kiro-home', str(base / 'cli')]
+        subprocess.run(command + ['--apply'], check=True, capture_output=True)
+        subprocess.run(command + ['--check'], check=True, capture_output=True)
+        self.assertEqual((base / 'cli/hooks' / hooks.NAME).read_text(),
+                         hooks.render(sources['old'], runtime_root=remote.runtime_roots(base)['public']))
         [(_, _, snapshot)] = hooks.prepare(base / 'kiro', sources['old'],
                                           runtime_root=remote.runtime_roots(base)['public'])
         [captured, _] = json.loads(snapshot['text'])['hooks']

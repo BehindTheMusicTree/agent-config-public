@@ -1968,16 +1968,13 @@ def main() -> int:
     # Without --source the installed profile is checked, so its local settings apply too.
     local = None if args.source else _load('local_settings', 'local_settings.py').read(
         args.profile_state.expanduser().parent / 'local-settings.json')
-    changes = prepare(args.pi_home.expanduser().resolve(), ROOT, table_roots, local)
+    instructions = _load('global_instructions', 'install-instructions.py')
+    changes = prepare(args.pi_home.expanduser().resolve(), ROOT, table_roots, local,
+                      runtime_root=instructions.installed_runtime_root(ROOT))
     if not changes:
         print('Up to date: Pi extensions are installed')
         return 0
     if args.apply:
-        spec = importlib.util.spec_from_file_location('global_instructions', ROOT / 'scripts/install-instructions.py')
-        if spec is None or spec.loader is None:
-            raise ImportError('Cannot load install-instructions.py')
-        instructions = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(instructions)
         instructions.apply(changes)
         for path, _, after in changes:
             print(f'{"Removed" if after is None else "Updated"} {path}')

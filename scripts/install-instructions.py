@@ -112,6 +112,14 @@ def render(root: Path, agent: str) -> dict[str, str]:
     return outputs
 
 
+def installed_runtime_root(root: Path) -> Path | None:
+    """The runtime link a launcher points at this release snapshot (<base>/releases/sources/<owner>/<commit>), if any."""
+    if len(root.parents) < 4:
+        return None
+    link = root.parents[3] / 'runtime' / root.parent.name
+    return link if link.resolve() == root else None
+
+
 def render_sources(sources: dict[str, Path], agent: str, local: dict[str, Any] | None = None, *, runtime_roots: dict[str, Path] | None = None) -> dict[str, str]:
     if not sources:
         raise ValueError('No instruction sources specified')
