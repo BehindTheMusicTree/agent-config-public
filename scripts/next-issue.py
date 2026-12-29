@@ -330,6 +330,31 @@ def candidate(issue: dict[str, Any], priority: str | None, prs: list[dict[str, A
     }
 
 
+def local_activity(checkout: Path | None, branch: str | None, worktree: Path | None) -> dict[str, Any]:
+    """Whether unfinished work has uncommitted changes, and when anything local last recorded it."""
+    times: list[float] = []
+    dirty = None
+    repo = worktree or checkout
+    ref = 'HEAD' if worktree else f'refs/heads/{branch}' if branch else None
+    if repo and ref:
+        # `@{<seconds>}`; empty without a reflog.
+        entry = run('git', '-C', repo, 'log', '-g', '-1', '--date=unix', '--format=%gd', ref).strip()
+        if entry:
+            times.append(int(entry.rsplit('@{', 1)[1].rstrip('}')))
+    if worktree:
+        # --no-optional-locks: do not take the index lock of a worktree another session may be using.
+        changes = run('git', '--no-optional-locks', '-C', worktree, 'status', '--porcelain=v1', '-z', '-uall',
+                      '--no-renames').split('\0')[:-1]
+        dirty = bool(changes)
+        for change in changes:
+            try:
+                times.append((worktree / change[3:]).lstat().st_mtime)
+            except (FileNotFoundError, NotADirectoryError):
+                pass  # Deleted in the worktree.
+    last = datetime.fromtimestamp(int(max(times)), timezone.utc).isoformat() if times else None
+    return {'dirty': dirty, 'last_activity': last}
+
+
 def require_repo(org: str, repo: str) -> None:
     # Next to org:, the search ignores a repo: or -repo: it cannot resolve, including a renamed one, and reports
     # no error. The lookup follows renames, so the returned name must match.
@@ -344,7 +369,7 @@ def list_issues(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         require_repo(args.org, repo)
     repos = local_repos(args.git_root, args.org)
     prs = open_prs(args.org)
-    candidates, excluded = [], []
+    candidates, unfinished, excluded = [], [], []
     caller = caller_agent(args.git_root)
     claims = live_claims()
     own = [claim['issue'] for claim in claims.values() if same_agent(claim, caller)]
@@ -382,10 +407,17 @@ def list_issues(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         latest = latest_branch_prs((issue['repository']['nameWithOwner'], b) for issue, _, _, work in free
                                   for b, _ in work if b)
         tier = [candidate(issue, priority, related, checkout, work, latest) for issue, related, checkout, work in free]
-        candidates.extend(sorted(tier, key=lambda c: (c['action'] != 'resume', -c['blocking'], c['created_at'], c['issue'])))
+        tier.sort(key=lambda c: (-c['blocking'], c['created_at'], c['issue']))
+        for entry in tier:
+            if entry['action'] == 'start':
+                candidates.append(entry)
+                continue
+            checkout, worktree = (Path(p) if p else None for p in (entry['checkout'], entry['worktree']))
+            unfinished.append({**entry, **local_activity(checkout, entry['branch'], worktree)})
         if len(candidates) >= args.count:
             break
-    return {'candidates': candidates[:args.count], 'excluded': excluded, 'own_claims': own}, 0
+    return {'candidates': candidates[:args.count], 'unfinished': unfinished, 'excluded': excluded,
+            'own_claims': own}, 0
 
 
 def required_caller(root: Path) -> dict[str, Any]:

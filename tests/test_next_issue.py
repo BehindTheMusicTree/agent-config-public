@@ -151,6 +151,9 @@ class NextIssueTests(unittest.TestCase):
     def numbers(self, result):
         return [int(c['issue'].split('#')[1]) for c in result['candidates']]
 
+    def entries(self, result):
+        return {int(c['issue'].split('#')[1]): c for c in result['unfinished'] + result['candidates']}
+
     def test_links_branches_to_issues(self):
         app = self.repo('renamed-dir', 'git@github.com:acme/app.git')
         first = self.worktree(app, 'feature/946-x')
@@ -164,7 +167,7 @@ class NextIssueTests(unittest.TestCase):
         self.data['issues'] = [issue(946), issue(1155), issue(5, closing=[pr(9, 'feature/other-name', 'CLOSED')]),
                                issue(4), issue(77)]
         result = self.listing(count=10)
-        found = {int(c['issue'].split('#')[1]): c for c in result['candidates']}
+        found = self.entries(result)
         self.assertEqual(found[946]['worktree'], str(first))
         self.assertEqual(found[946]['checkout'], str(app))
         self.assertEqual(found[1155]['branch'], 'feature/x-1155')
@@ -184,7 +187,7 @@ class NextIssueTests(unittest.TestCase):
         (gitdir / 'rebase-merge/head-name').write_text('refs/heads/feature/other-name\n')
         self.data['issues'] = [issue(1, closing=[pr(9, 'feature/other-name', draft=True)]), issue(2), issue(5)]
         self.data['prs'] = [pr(20, 'dependabot/github_actions/checkout-5')]
-        found = {int(c['issue'].split('#')[1]): c for c in self.listing()['candidates']}
+        found = self.entries(self.listing())
         self.assertEqual(found[1]['worktree'], str(rebasing))
         self.assertEqual((found[2]['branch'], found[2]['worktree']), ('feature/2-gone', None))
         self.assertIn(5, found)
@@ -202,7 +205,7 @@ class NextIssueTests(unittest.TestCase):
         git(app, 'worktree', 'lock', str(locked))
         shutil.rmtree(locked)
         self.data['issues'] = [issue(8), issue(77)]
-        bisected_issue, locked_issue = self.listing()['candidates']
+        bisected_issue, locked_issue = self.listing()['unfinished']
         self.assertEqual((locked_issue['branch'], locked_issue['worktree']), ('feature/8-locked', None))
         self.assertEqual(bisected_issue['worktree'], str(bisected))
 
@@ -211,6 +214,46 @@ class NextIssueTests(unittest.TestCase):
         self.repo('.app-copy')
         self.data['issues'] = [issue(1)]
         self.assertEqual(self.listing()['candidates'][0]['checkout'], str(app))
+
+    def test_interrupted_work_is_listed_separately(self):
+        app = self.repo()
+        dirty = self.worktree(app, 'feature/1-a')
+        self.data['issues'] = [issue(1), issue(2), issue(3), issue(9, 'Low')]
+        proc, caller = self.agent()
+        self.call('claim', 'acme/app#1', caller=caller)
+        (dirty / 'wip.txt').write_text('wip')
+        proc.kill()
+        proc.wait()
+        result = self.listing(count=2)
+        self.assertEqual(self.numbers(result), [2, 3])
+        [work] = result['unfinished']
+        self.assertEqual((work['issue'], work['worktree'], work['dirty']), ('acme/app#1', str(dirty), True))
+        self.assertNotIn('Low', Path(f'{self.data_file}.log').read_text())
+
+    def test_activity_of_unfinished_work(self):
+        app = self.repo()
+        clean = self.worktree(app, 'feature/1-clean')
+        git(app, 'branch', 'feature/2-no-worktree')
+        deleted = self.worktree(app, 'feature/4-deleted')
+        (deleted / 'tracked.txt').write_text('x')
+        git(deleted, 'add', 'tracked.txt')
+        git(deleted, 'commit', '-q', '-m', 'add')
+        (deleted / 'tracked.txt').unlink()
+        future = self.worktree(app, 'feature/5-future')
+        (future / 'new file.txt').write_text('x')
+        os.utime(future / 'new file.txt', (4102444800, 4102444800))
+        self.data['issues'] = [issue(1), issue(2), issue(3, closing=[pr(9, 'feature/elsewhere', draft=True)]),
+                               issue(4), issue(5)]
+        result = self.listing()
+        self.assertEqual(result['candidates'], [])
+        found = {int(c['issue'].split('#')[1]): c for c in result['unfinished']}
+        self.assertEqual((found[1]['worktree'], found[1]['dirty']), (str(clean), False))
+        self.assertTrue(found[1]['last_activity'])
+        self.assertEqual((found[2]['worktree'], found[2]['dirty']), (None, None))
+        self.assertTrue(found[2]['last_activity'])
+        self.assertEqual((found[3]['dirty'], found[3]['last_activity']), (None, None))
+        self.assertTrue(found[4]['dirty'])
+        self.assertEqual(found[5]['last_activity'], '2100-01-01T00:00:00+00:00')
 
     def test_exclusions(self):
         app = self.repo()
@@ -223,8 +266,8 @@ class NextIssueTests(unittest.TestCase):
         self.assertEqual({e['issue']: e['reason'] for e in result['excluded']}, {
             'acme/app#1': 'blocked', 'acme/app#2': 'open-sub-issues', 'acme/app#3': 'open-pr',
             'acme/app#4': 'session'})
-        self.assertEqual(self.numbers(result), [6, 8])
-        draft, remote = result['candidates']
+        self.assertEqual(self.numbers(result), [8])
+        [draft], [remote] = result['unfinished'], result['candidates']
         self.assertEqual((draft['action'], draft['draft_pr']['number']), ('resume', 21))
         self.assertIsNone(remote['checkout'])
 
@@ -242,10 +285,10 @@ class NextIssueTests(unittest.TestCase):
         self.data['issues'] = [issue(4, created='2026-02-01T00:00:00Z'), issue(3), issue(2, blocking=3), issue(1),
                                issue(9, 'Low', blocking=9)]
         self.data['page_size'] = 1
-        self.assertEqual(self.numbers(self.listing()), [1, 2, 3])
+        self.assertEqual(self.numbers(self.listing()), [2, 3, 4])
         log = Path(f'{self.data_file}.log')
         self.assertNotIn('Low', log.read_text())
-        self.assertEqual(self.numbers(self.listing(count=5)), [1, 2, 3, 4, 9])
+        self.assertEqual(self.numbers(self.listing(count=5)), [2, 3, 4, 9])
 
     def test_label_and_repo_filters_reach_the_search(self):
         self.listing('--exclude-label', 'needs-info', '--exclude-repo', 'business')
