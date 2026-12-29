@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [11.1.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v11.0.0...v11.1.0) (2026-12-29)
+
+
+### Features
+
+* **installer:** recover stale sessions and lost Pi reload notices ([#495](https://github.com/BehindTheMusicTree/agent-config-public/issues/495)) ([e7b04cb](https://github.com/BehindTheMusicTree/agent-config-public/commit/e7b04cbd0823117107981a4005563aa0b602e959))
+
 ## [11.0.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v10.6.0...v11.0.0) (2026-12-29)
 
 
