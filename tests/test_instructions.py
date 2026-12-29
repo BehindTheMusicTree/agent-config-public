@@ -174,6 +174,15 @@ class InstructionsTests(unittest.TestCase):
         installer.apply(installer.prepare(self.home, {}, restore=True))
         self.assertEqual(original.read_text(), 'Personal original')
 
+    def test_stale_configuration_rule_needs_runtime_links(self):
+        sources = {'public': ROOT, 'private': self.private_source()}
+        roots = {name: self.base / 'state dir/runtime' / name for name in sources}
+        self.assertNotIn('## Stale installed configuration', installer.render_sources(sources, 'pi')['AGENTS.md'])
+        for agent in ('pi', 'kiro'):
+            entry = installer.render_sources(sources, agent, runtime_roots=roots)[installer.entry_name(agent)]
+            self.assertEqual(entry.count('## Stale installed configuration'), 1)
+            self.assertIn(f"`readlink '{roots['public']}' '{roots['private']}'`", entry)
+
     def private_source(self, global_text='Private working agreements', policies=None):
         private = self.base / 'private'
         (private / 'instructions/rules').mkdir(parents=True)
