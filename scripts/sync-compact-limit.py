@@ -216,11 +216,12 @@ def json_change(path: Path, before: dict[str, Any] | None, data: dict[str, Any])
     return [(path, before, {'text': dump(data), 'mode': before['mode'] if before else 0o600})]
 
 
-def prepare_pi(policy: dict[str, Any] | None, pi_home: Path, required: Iterable[str] = ()) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
-    """Return the Pi changes of the compaction policy (None when absent) and the required packages, one settings write."""
+def prepare_pi(policy: dict[str, Any] | None, pi_home: Path, required: Iterable[str] = (),
+               levels: dict[str, str] | None = None) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
+    """Return the Pi changes of the compaction policy (None when absent), the required packages and the thinking levels, one settings write."""
     changes: list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]] = []
     path = pi_home / 'settings.json'
-    if policy is None and not required:
+    if policy is None and not required and not levels:
         return changes
     before, data = read_json_object(path, pi_home)
     if policy is not None:
@@ -231,6 +232,7 @@ def prepare_pi(policy: dict[str, Any] | None, pi_home: Path, required: Iterable[
             entry = child_object(overrides, model, path, f'compaction.modelOverrides[{model!r}]')
             entry['reserveTokens'] = window - policy['target']
     pi_packages.merge_required(data, required, path)
+    pi_packages.merge_thinking_levels(data, levels or {}, path)
     changes.extend(json_change(path, before, data))
     if policy is not None and policy['align']:
         path = pi_home / 'models.json'

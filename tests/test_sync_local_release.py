@@ -643,6 +643,16 @@ class LocalReleaseTests(unittest.TestCase):
             self.execute(kiro=None)
             self.assertEqual(json.loads((self.pi / 'settings.json').read_text()), {'packages': packages})
 
+    def test_pi_thinking_levels_are_installed_and_drift_is_checked(self):
+        (self.repo / 'settings/pi-thinking-levels.json').write_text(json.dumps({'models': {'a/x': 'medium'}}))
+        self.commit_tag('pi thinking levels')
+        source = self.execute(kiro=None)
+        path = self.pi / 'settings.json'
+        self.assertEqual(json.loads(path.read_text())['modelThinkingLevels'], {'a/x': 'medium'})
+        self.assertEqual(sync.pi_drift({'public': source}, self.pi), [])
+        path.write_text('{}')
+        self.assertIn(path, sync.pi_drift({'public': source}, self.pi))
+
     def test_pi_required_packages_without_a_target_or_fragment_touch_nothing(self):
         self.pi.mkdir()
         (self.pi / 'settings.json').write_text('{"packages": 3}')
