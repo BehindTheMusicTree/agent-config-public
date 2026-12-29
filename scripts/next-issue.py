@@ -342,7 +342,7 @@ def candidate(issue: dict[str, Any], priority: str | None, prs: list[dict[str, A
 
 def reflog_times(repo: Path, ref: str) -> list[float]:
     # `@{<seconds>}`; empty without a reflog.
-    entry = run('git', '-C', repo, 'log', '-g', '-1', '--date=unix', '--format=%gd', ref).strip()
+    entry = run('git', '-C', repo, 'log', '-g', '-1', '--date=unix', '--format=%gd', ref, '--').strip()
     return [int(entry.rsplit('@{', 1)[1].rstrip('}'))] if entry else []
 
 

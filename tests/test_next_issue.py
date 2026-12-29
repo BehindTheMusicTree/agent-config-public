@@ -266,6 +266,7 @@ class NextIssueTests(unittest.TestCase):
         carriage = self.worktree(app, 'feature/1-cr')
         (carriage / 'a\rb').write_text('x')
         os.utime(carriage / 'a\rb', (4102444800, 4102444800))
+        (carriage / 'HEAD').write_text('x')  # Ambiguous with the revision without `--`.
         latin = self.worktree(app, 'feature/2-latin')
         # Only in the index: macOS cannot create a non-UTF-8 file name.
         blob = subprocess.check_output(['git', 'hash-object', '-w', '--stdin'], cwd=latin, input=b'x').strip()
