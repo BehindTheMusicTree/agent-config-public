@@ -311,7 +311,10 @@ def apply_local_settings(releases: Path, homes: dict[str, Path], change: Callabl
         require_local_support(sync)
         runtime = runtime_arguments(sync, releases)
         if runtime:
-            check_runtime(releases.parent, sources)
+            try:
+                check_runtime(releases.parent, sources)
+            except ValueError as error:
+                raise ValueError(f'{error}: synchronize the profile first') from error
         path = settings_path(releases)
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError(f'Refusing unmanaged local settings: {path}')
