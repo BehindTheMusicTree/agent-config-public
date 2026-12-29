@@ -87,7 +87,6 @@ class SyncKiroHooksTests(unittest.TestCase):
 
 class KiroHooksAcrossReleasesTests(unittest.TestCase):
     # Kiro keeps the command it read at startup; it must survive the removal of the release that rendered it.
-    @unittest.expectedFailure  # the rendered command still names the release snapshot, not the runtime link
     def test_a_captured_command_runs_the_new_release_after_the_old_one_is_removed(self):
         directory = tempfile.TemporaryDirectory(prefix='kiro releases ')
         self.addCleanup(directory.cleanup)
@@ -98,10 +97,9 @@ class KiroHooksAcrossReleasesTests(unittest.TestCase):
             shutil.copytree(ROOT / 'scripts', sources[name] / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
         remote = load('remote_release_for_hooks', 'prepare-remote-release.py')
         remote.publish_runtime(base, {'public': sources['old'], 'private': sources['private']})
-        command = [sys.executable, str(sources['old'] / 'scripts/sync-kiro-hooks.py'),
-                   '--kiro-home', str(base / 'kiro'), '--apply']
-        subprocess.run(command, check=True, capture_output=True)
-        [captured, _] = json.loads((base / 'kiro/hooks' / hooks.NAME).read_text())['hooks']
+        [(_, _, snapshot)] = hooks.prepare(base / 'kiro', sources['old'],
+                                          runtime_root=remote.runtime_roots(base)['public'])
+        [captured, _] = json.loads(snapshot['text'])['hooks']
         received = base / 'received'
         recorder = sources['new'] / hooks.SCRIPT
         recorder.write_text(f'#!/bin/sh\ncat >> {shlex.quote(str(received))}\n')

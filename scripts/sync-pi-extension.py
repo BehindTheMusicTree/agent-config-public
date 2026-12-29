@@ -1904,12 +1904,13 @@ def _retired(pi_home: Path, shipped: set[str]) -> list[tuple[Path, dict[str, Any
     return changes
 
 
-def render(root: Path) -> str:
+def render(root: Path, *, runtime_root: Path | None = None) -> str:
     notice = (root / NOTICE).read_text(encoding='utf-8').strip()
-    return TEMPLATE % {'marker': MARKER, 'script': json.dumps(str((root / SCRIPT).resolve())), 'notice': json.dumps(notice)}
+    script = (runtime_root if runtime_root is not None else root.absolute()) / SCRIPT
+    return TEMPLATE % {'marker': MARKER, 'script': json.dumps(str(script)), 'notice': json.dumps(notice)}
 
 
-def prepare(pi_home: Path, root: Path = ROOT, table_roots: Iterable[Path] | None = None, local: dict[str, Any] | None = None) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
+def prepare(pi_home: Path, root: Path = ROOT, table_roots: Iterable[Path] | None = None, local: dict[str, Any] | None = None, *, runtime_root: Path | None = None) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
     """Return (path, before, after) snapshots compatible with install-instructions.apply().
 
     root ships the hooks and the offer settings; table_roots (default: root) are the sources searched for the
@@ -1920,7 +1921,7 @@ def prepare(pi_home: Path, root: Path = ROOT, table_roots: Iterable[Path] | None
     if not (root / NOTICE).is_file():
         raise ValueError(f'Missing graphify notice: {root / NOTICE}')
     changes = [
-        _change(pi_home, NAME, MARKER, render(root)),
+        _change(pi_home, NAME, MARKER, render(root, runtime_root=runtime_root)),
         _change(pi_home, HANDOFF_NAME, HANDOFF_MARKER, render_handoff(root, table_roots, local)),
         _change(pi_home, RELOAD_NAME, RELOAD_MARKER, render_reload(pi_home)),
         _change(pi_home, WORKTREE_GUARD_NAME, WORKTREE_GUARD_MARKER, render_worktree_guard()),

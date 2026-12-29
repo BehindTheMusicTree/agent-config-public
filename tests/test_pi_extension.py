@@ -69,7 +69,6 @@ def node_command():
 
 class PiExtensionAcrossReleasesTests(unittest.TestCase):
     # A session keeps the loaded extension until it reloads; its hook path must survive the release that rendered it.
-    @unittest.expectedFailure  # the rendered path still names the release snapshot, not the runtime link
     def test_the_graphify_hook_path_survives_the_removal_of_the_rendering_release(self):
         directory = tempfile.TemporaryDirectory(prefix='pi releases ')
         self.addCleanup(directory.cleanup)

@@ -112,7 +112,7 @@ def render(root: Path, agent: str) -> dict[str, str]:
     return outputs
 
 
-def render_sources(sources: dict[str, Any], agent: str, local: dict[str, Any] | None = None) -> dict[str, str]:
+def render_sources(sources: dict[str, Path], agent: str, local: dict[str, Any] | None = None, *, runtime_roots: dict[str, Path] | None = None) -> dict[str, str]:
     if not sources:
         raise ValueError('No instruction sources specified')
     entry = entry_name(agent)
@@ -134,8 +134,9 @@ def render_sources(sources: dict[str, Any], agent: str, local: dict[str, Any] | 
         adapter = root / 'adapters' / f'{agent}.md'
         if adapter.exists():
             sections.append(read_source(root, f'adapters/{agent}.md'))
+        routed_root = runtime_roots[name] if runtime_roots is not None else root
         for rule_name, rule in load_scopes(root).items():
-            source = root / rule['source']
+            source = routed_root / rule['source']
             body = read_source(root, rule['source'])
             relative = f'{rule_directory(agent)}/agent-config-{name}-{rule_name}.md'
             native = native_rule(agent, relative, rule, notice, body)

@@ -30,8 +30,8 @@ RETIRED_MARKER = re.compile(r'^Managed by agent-config: [^.\n]+\. Do not edit\.$
 TIMEOUT = 10
 
 
-def render(root: Path) -> str:
-    command = shlex.quote(str((root / SCRIPT).resolve()))
+def render(root: Path, *, runtime_root: Path | None = None) -> str:
+    command = shlex.quote(str((runtime_root if runtime_root is not None else root.absolute()) / SCRIPT))
     hooks = [
         {'name': 'agent-config handoff: cancel compaction', 'description': MARKER, 'trigger': 'PreCompact',
          'matcher': '^auto$', 'action': {'type': 'command', 'command': f'{command} precompact'}, 'timeout': TIMEOUT},
@@ -72,14 +72,14 @@ def _retired(kiro_home: Path) -> list[tuple[Path, dict[str, Any], None]]:
     return changes
 
 
-def prepare(kiro_home: Path, root: Path = ROOT) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
+def prepare(kiro_home: Path, root: Path = ROOT, *, runtime_root: Path | None = None) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
     """Return (path, before, after) snapshots compatible with install-instructions.apply()."""
     if not (root / SCRIPT).is_file():
         raise ValueError(f'Missing Kiro handoff hook: {root / SCRIPT}')
     path = kiro_home / 'hooks' / NAME
     if path.is_symlink() or not path.resolve().is_relative_to(kiro_home.resolve()):
         raise ValueError(f'Refusing to edit symlinked or external Kiro hooks file: {path}')
-    text = render(root)
+    text = render(root, runtime_root=runtime_root)
     before: dict[str, Any] | None = None
     if path.exists():
         before = {'text': path.read_text(encoding='utf-8'), 'mode': path.stat().st_mode & 0o777}

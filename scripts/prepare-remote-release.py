@@ -221,15 +221,19 @@ def pair_matches(pair: Path, sources: dict[str, Path]) -> bool:
                     for name, source in sources.items()))
 
 
-def publish_runtime(base: Path, sources: dict[str, Path]) -> None:
-    """Point base/runtime at both sources in one atomic replace, so the two owners switch together."""
+def checked_runtime_pair(base: Path, sources: dict[str, Path]) -> Path:
     require_managed_runtime(base)
     pair = runtime_pair(base, sources)
+    if (pair.exists() or pair.is_symlink()) and not pair_matches(pair, sources):
+        raise ValueError(f'Refusing modified runtime pair: {pair}')
+    return pair
+
+
+def publish_runtime(base: Path, sources: dict[str, Path]) -> None:
+    """Point base/runtime at both sources in one atomic replace, so the two owners switch together."""
+    pair = checked_runtime_pair(base, sources)
     pair.parent.mkdir(exist_ok=True)
-    if pair.exists() or pair.is_symlink():
-        if not pair_matches(pair, sources):
-            raise ValueError(f'Refusing modified runtime pair: {pair}')
-    else:
+    if not pair.exists():
         with tempfile.TemporaryDirectory(prefix='.pair-', dir=pair.parent) as temporary:
             staged = Path(temporary) / 'pair'
             staged.mkdir()
@@ -242,12 +246,20 @@ def publish_runtime(base: Path, sources: dict[str, Path]) -> None:
         os.replace(link, base / 'runtime')
 
 
+def points_to_pair(base: Path, pair: Path) -> bool:
+    runtime = base / 'runtime'
+    return runtime.is_symlink() and os.readlink(runtime) == str(pair.relative_to(base))
+
+
 def check_runtime(base: Path, sources: dict[str, Path]) -> None:
     require_managed_runtime(base)
     pair = runtime_pair(base, sources)
-    runtime = base / 'runtime'
-    if not (runtime.is_symlink() and os.readlink(runtime) == str(pair.relative_to(base)) and pair_matches(pair, sources)):
+    if not points_to_pair(base, pair) or not pair_matches(pair, sources):
         raise ValueError('Runtime links do not match the active sources')
+
+
+def runtime_arguments(sync: ModuleType, releases: Path) -> dict[str, Any]:
+    return {'runtime_roots': runtime_roots(releases.parent.absolute())} if getattr(sync, 'SUPPORTS_RUNTIME_ROOTS', False) else {}
 
 
 def settings_path(releases: Path) -> Path:
@@ -297,6 +309,9 @@ def apply_local_settings(releases: Path, homes: dict[str, Path], change: Callabl
         sync = load_snapshot_sync(sources['public'], 'sync_local_settings')
         require_installer(sync)
         require_local_support(sync)
+        runtime = runtime_arguments(sync, releases)
+        if runtime:
+            check_runtime(releases.parent, sources)
         path = settings_path(releases)
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError(f'Refusing unmanaged local settings: {path}')
@@ -305,11 +320,11 @@ def apply_local_settings(releases: Path, homes: dict[str, Path], change: Callabl
         candidate = sync.local_settings.validate(change(current), path)
         local = candidate if len(candidate) > 1 else None
         # Validates the candidate and every write before the file changes.
-        sync.plan_sources(sources, homes=homes, local=local)
-        drift = sync.pi_drift(sources, homes['pi'], local=local) if 'pi' in homes else []
+        sync.plan_sources(sources, homes=homes, local=local, **runtime)
+        drift = sync.pi_drift(sources, homes['pi'], local=local, **runtime) if 'pi' in homes else []
         sync.local_settings.write(path, candidate)
         try:
-            sync.synchronize_sources(sources, homes=homes, local=local)
+            sync.synchronize_sources(sources, homes=homes, local=local, **runtime)
         except BaseException:
             sync.local_settings.write_text(path, before)
             raise
@@ -371,27 +386,43 @@ def synchronize_profile(profile: object, releases: Path, homes: dict[str, Path],
         sources = prepare_profile(profile, releases / 'sources')
         sync = load_snapshot_sync(sources['public'], 'sync_profile')
         require_installer(sync)
+        runtime = runtime_arguments(sync, releases)
+        base = releases.parent
+        runtime_changed = False
+        if runtime:
+            pair = checked_runtime_pair(base, sources)
+            runtime_changed = not (points_to_pair(base, pair) and pair.is_dir())
         if install_cli and sync.external_skills.cli_gaps(homes):
             sync.external_skills.install_cli()
-        local = local_arguments(sync, releases)
-        pi_drift_before = sync.pi_drift(sources, homes['pi'], **local) if 'pi' in homes else []
-        sync.synchronize_sources(sources, homes=homes, adopt_from=adopt_from, **local)
+        arguments = local_arguments(sync, releases) | runtime
+        pi_home = homes.get('pi')
+        pi_drift_before = sync.pi_drift(sources, pi_home, **arguments) if pi_home else []
+        sync.synchronize_sources(sources, homes=homes, adopt_from=adopt_from, **arguments)
         try:
-            record_active_profile(releases.parent, sources)
-        except Exception as recording_error:
-            # A retry computes no drift, so a failed recording must not swallow the reload.
-            try:
-                sync.publish_pi_reload(homes.get('pi'), pi_drift_before)
-            except Exception as notice_error:
-                raise RuntimeError(f'{recording_error} {notice_error}') from notice_error
-            raise recording_error
-        sync.publish_pi_reload(homes.get('pi'), pi_drift_before)
-        # After the notice: a retry computes no drift, so a failure here must not swallow the reload.
-        try:
-            publish_runtime(releases.parent, sources)
-        except (OSError, ValueError) as error:
-            raise RuntimeError(f'Sources installed but runtime links could not be published: {error}') from error
+            record_active_profile(base, sources)
+            if runtime:
+                activate_runtime(base, sources)
+        except Exception as activation_error:
+            # On retry the installed files may no longer show drift. If their new paths work already, notify now.
+            if not runtime or not runtime_changed:
+                try:
+                    sync.publish_pi_reload(pi_home, pi_drift_before)
+                except Exception as notice_error:
+                    raise RuntimeError(f'{activation_error} {notice_error}') from notice_error
+            raise
+        if runtime and runtime_changed:
+            pi_drift_before = [*pi_drift_before, base / 'runtime']
+        sync.publish_pi_reload(pi_home, pi_drift_before)
+        if not runtime:
+            activate_runtime(base, sources)
         return sources
+
+
+def activate_runtime(base: Path, sources: dict[str, Path]) -> None:
+    try:
+        publish_runtime(base, sources)
+    except (OSError, ValueError) as error:
+        raise RuntimeError(f'Sources installed but runtime links could not be published: {error}') from error
 
 
 def check_profile(profile: object, releases: Path, homes: dict[str, Path], require_cli: bool = True) -> dict[str, Path]:
@@ -407,7 +438,8 @@ def check_profile(profile: object, releases: Path, homes: dict[str, Path], requi
                 raise ValueError(f'Active snapshot does not match published release: {name}')
     sync = load_snapshot_sync(sources['public'], 'sync_profile_check')
     require_installer(sync)
-    targets, changes = sync.plan_sources(sources, homes=homes, **local_arguments(sync, releases))
+    arguments = local_arguments(sync, releases) | runtime_arguments(sync, releases)
+    targets, changes = sync.plan_sources(sources, homes=homes, **arguments)
     if any(links for _, _, links in targets) or changes:
         raise ValueError('Skills, instructions, global Git ignores, the compaction settings, the Pi packages or the Pi and Kiro hooks differ from active sources')
     if require_cli:
