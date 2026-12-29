@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [10.3.2](https://github.com/BehindTheMusicTree/agent-config-public/compare/v10.3.1...v10.3.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **clean-repos:** keep live sessions in non-ASCII worktrees ([#470](https://github.com/BehindTheMusicTree/agent-config-public/issues/470)) ([9f79022](https://github.com/BehindTheMusicTree/agent-config-public/commit/9f79022e53b45bd9b9b9040e6a240f6be9266405))
+
 ## [10.3.1](https://github.com/BehindTheMusicTree/agent-config-public/compare/v10.3.0...v10.3.1) (2026-12-29)
 
 
