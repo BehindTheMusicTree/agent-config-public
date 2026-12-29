@@ -3,6 +3,7 @@ import re
 import shutil
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -14,6 +15,63 @@ def run(*args, cwd, env=None):
     if result.returncode:
         raise RuntimeError(f'{args}: {result.stdout}\n{result.stderr}')
     return result.stdout
+
+
+LISTENER = ('import socket, time; s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(); '
+            'print(s.getsockname()[1], flush=True); time.sleep(120)')
+
+
+@unittest.skipUnless(shutil.which('lsof'), 'needs lsof')
+class RefreshPrecheckServerTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name).resolve()
+
+    def listen(self, directory):
+        directory.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.Popen([sys.executable, '-c', LISTENER], cwd=directory,
+                                stdout=subprocess.PIPE, text=True)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        self.addCleanup(proc.stdout.close)
+        return proc, proc.stdout.readline().strip()
+
+    def precheck(self, worktree, *args, env=None):
+        return run(str(SCRIPTS / 'refresh-worktree-precheck.sh'), *args, cwd=worktree, env=env)
+
+    def assert_only_own_servers_match(self, name, env=None, cwd=None):
+        worktree = self.base / name
+        own = [self.listen(worktree), self.listen(worktree / 'app')]
+        sibling, sibling_port = self.listen(self.base / f'{name}b')
+        run('git', 'init', '-q', '-b', 'main', cwd=worktree)
+        run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+            'commit', '-q', '--allow-empty', '-m', 'initial', cwd=worktree)
+        run('git', 'update-ref', 'refs/remotes/origin/main', 'HEAD', cwd=worktree)
+        cwd = cwd or worktree
+        for _, port in own:
+            self.assertIn('status=occupied-in-worktree\n',
+                          self.precheck(cwd, 'check-port', port, env=env))
+        self.assertIn('status=occupied-other\n',
+                      self.precheck(cwd, 'check-port', sibling_port, env=env))
+        output = self.precheck(cwd, 'precheck', env=env)
+        self.assertRegex(output, r'(?m)^killed_pids=')
+        killed = re.search(r'^killed_pids=(.*)$', output, re.M).group(1).split()
+        self.assertCountEqual(killed, [str(proc.pid) for proc, _ in own])
+        for proc, _ in own:
+            proc.wait(timeout=10)
+        self.assertIsNone(sibling.poll())
+
+    def test_sibling_sharing_the_name_prefix_is_left_alone(self):
+        self.assert_only_own_servers_match('feature-a')
+
+    def test_non_ascii_worktree_under_c_locale(self):
+        self.assert_only_own_servers_match('feature-é', env={**os.environ, 'LC_ALL': 'C'})
+
+    def test_worktree_reached_through_a_symlink(self):
+        link = self.base / 'link'
+        link.symlink_to(self.base / 'feature-a')
+        self.assert_only_own_servers_match('feature-a', env={**os.environ, 'PWD': str(link)}, cwd=link)
 
 
 class WorktreePathsTests(unittest.TestCase):
