@@ -13,7 +13,7 @@
       "shared": "---\n"
     },
     {
-      "shared": "\nResolve `SKILL_REPO_ROOT` from this SKILL.md’s actual location: follow any symlink for the skill directory, then take its grandparent directory. Set this environment variable before running the commands below; it must contain the shared `scripts/` directory.\n"
+      "shared": "\nResolve `SKILL_REPO_ROOT` from this SKILL.md’s actual location: if the skill directory is a symlink, read that link once (`readlink`) and follow no further symlink; then take the grandparent directory of the result. Set this environment variable before running the commands below; it must contain the shared `scripts/` directory.\n"
     },
     {
       "shared": "\nOpen a PR for the current branch, then keep fixing failing CI checks and mergeability conflicts until every check passes and the PR can merge.\n\nArguments: optional existing PR number/URL, plus `--intent`, `--depth`, and `--base` from the shared PR policy. `create-pr` enables auto-merge per the policy's **Auto-merge** section; pass `--no-auto-merge` through to skip it. After each CI fix push, recheck the method and confirmed head using the policy’s Auto-merge section.\n\n"

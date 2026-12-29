@@ -24,6 +24,12 @@ if spec is None or spec.loader is None:
     raise ImportError('Cannot load prepare-release.py')
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
+# Loaded now: cleanup may delete the snapshot this launcher runs from.
+cleanup_spec = importlib.util.spec_from_file_location('profile_cleanup', ROOT / 'scripts/profile_cleanup.py')
+if cleanup_spec is None or cleanup_spec.loader is None:
+    raise ImportError('Cannot load profile_cleanup.py')
+profile_cleanup = importlib.util.module_from_spec(cleanup_spec)
+cleanup_spec.loader.exec_module(profile_cleanup)
 
 
 def load_snapshot_sync(snapshot: Path, name: str) -> ModuleType:
@@ -329,6 +335,7 @@ def apply_local_settings(releases: Path, homes: dict[str, Path], change: Callabl
     still be reset. A failed installation restores the previous file.
     """
     with synchronization_lock(releases):
+        profile_cleanup.require_registered_homes(releases.parent, homes)
         sources = active_sources(releases)
         sync = load_snapshot_sync(sources['public'], 'sync_local_settings')
         require_installer(sync)
@@ -394,8 +401,9 @@ def record_active_profile(base: Path, sources: dict[str, Path]) -> None:
             Path(filename).unlink(missing_ok=True)
 
 
-def synchronize_profile(profile: object, releases: Path, homes: dict[str, Path], adopt_from: str | None = None, install_cli: bool = False) -> dict[str, Path]:
+def synchronize_profile(profile: object, releases: Path, homes: dict[str, Path], adopt_from: str | None = None, install_cli: bool = False, *, confirm_prune_migration: bool = False) -> dict[str, Path]:
     with synchronization_lock(releases):
+        profile_cleanup.require_registered_homes(releases.parent, homes)
         state = releases.parent / 'active-sources.json'
         if state.is_symlink() or (state.exists() and not state.is_file()):
             raise ValueError(f'Refusing unmanaged profile state: {state}')
@@ -413,9 +421,13 @@ def synchronize_profile(profile: object, releases: Path, homes: dict[str, Path],
         if state.exists() and active.is_symlink():
             # A scheduled run never installs the CLI, so a CLI gap must not force a full re-synchronization on every run.
             try:
-                return check_profile(profile, releases, homes, require_cli=install_cli)
+                sources = check_profile(profile, releases, homes, require_cli=install_cli)
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
                 pass
+            else:
+                sync = load_snapshot_sync(sources['public'], 'sync_profile_cleanup')
+                prune_superseded(sync, releases, homes, sources, confirm=confirm_prune_migration)
+                return sources
         sources = prepare_profile(profile, releases / 'sources')
         sync = load_snapshot_sync(sources['public'], 'sync_profile')
         require_installer(sync)
@@ -436,7 +448,28 @@ def synchronize_profile(profile: object, releases: Path, homes: dict[str, Path],
         record_active_profile(base, sources)
         activate_runtime(base, sources)
         send_pi_reload(base, sync, pi_home)
+        prune_superseded(sync, releases, homes, sources, confirm=confirm_prune_migration)
         return sources
+
+
+def prune_superseded(sync: ModuleType, releases: Path, homes: dict[str, Path], sources: dict[str, Path], *,
+                     confirm: bool) -> None:
+    """Remove superseded copies, only once the active installation is complete and free of drift."""
+    base = releases.parent
+    try:
+        runtime = runtime_arguments(sync, releases)
+        if not runtime:
+            profile_cleanup.revoke(base)
+            return
+        if 'pi' in homes and pending_reload(base).exists():
+            return
+        check_runtime(base, sources)
+        targets, changes = sync.plan_sources(sources, homes=homes, **(local_arguments(sync, releases) | runtime))
+        if any(links for _, _, links in targets) or changes:
+            raise ValueError('The installation differs from the active sources')
+        profile_cleanup.run(releases, homes, sources, confirm=confirm)
+    except (OSError, ValueError) as error:
+        raise RuntimeError(f'Sources installed but superseded copies were not pruned: {error}') from error
 
 
 def activate_runtime(base: Path, sources: dict[str, Path]) -> None:
@@ -483,6 +516,7 @@ def main() -> int:
     parser.add_argument('--adopt-from', type=Path, default=ROOT if (ROOT / '.git').exists() else None)
     parser.add_argument('--releases', type=Path, default=Path.home() / '.local/share/agent-config/releases')
     parser.add_argument('--alert', choices=('none', 'macos'), default='none', help='with --sync-local or --check: notify failures, incomplete skill synchronization and the recovery through macOS notifications')
+    parser.add_argument('--confirm-prune-migration', action='store_true', help='once, with --sync-local: confirm that the homes are exclusive to this profile and that sessions opened before the runtime migration or before the release that changed how skills locate their scripts were restarted, which enables deleting superseded releases')
     parser.add_argument('--install-missing-cli', action='store_true', help='interactive only, with --sync-local: install the pinned graphify CLI with uv when it is missing or not pinned')
     args = parser.parse_args()
     if args.alert == 'macos' and sys.platform != 'darwin':
@@ -491,6 +525,8 @@ def main() -> int:
         parser.error('--alert macos requires --sync-local or --check')
     if args.install_missing_cli and not (args.sync_local and sys.stdin.isatty()):
         parser.error('--install-missing-cli requires --sync-local in an interactive terminal')
+    if args.confirm_prune_migration and (not args.sync_local or args.alert != 'none'):
+        parser.error('--confirm-prune-migration requires --sync-local without --alert macos')
     releases = args.releases.expanduser().resolve()
     homes = {'kiro': args.kiro_home.expanduser().resolve(), 'pi': args.pi_home.expanduser().resolve()}
     incomplete = []
@@ -499,7 +535,8 @@ def main() -> int:
         if args.check:
             path = check_profile(profile, releases, homes)
         elif args.sync_local:
-            path = synchronize_profile(profile, releases, homes, args.adopt_from, install_cli=args.install_missing_cli)
+            path = synchronize_profile(profile, releases, homes, args.adopt_from, install_cli=args.install_missing_cli,
+                                       confirm_prune_migration=args.confirm_prune_migration)
             if args.alert == 'macos':
                 incomplete = external_gaps(path, homes)
         else:

@@ -232,6 +232,72 @@ class RemoteReleaseTests(unittest.TestCase):
     def runtime_content(self, root):
         return [(path / 'content').read_text() for path in remote.runtime_roots(root).values()]
 
+    def cleanup_fixture(self):
+        root, pair = self.runtime_fixture()
+
+        def released(public, private):
+            sources = pair(public, private)
+            for source in sources.values():
+                (source / '.agent-config-release.json').write_text(json.dumps({'tag': 'v1.0.0', 'commit': source.name}))
+            return sources
+
+        sync = FakeSync()
+        sync.SUPPORTS_RUNTIME_ROOTS = True
+        sync.synchronize_sources = lambda sources, *, homes, **kwargs: sources
+        sync.plan_sources = lambda sources, **kwargs: ([], list(sync.changes))
+        sync.pi_drift = lambda sources, pi_home, **kwargs: []
+        patcher = patch.object(remote.profile_cleanup.Path, 'home', return_value=root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        def synchronize(sources, confirm=False):
+            with patch.object(remote, 'prepare_profile', return_value=sources), \
+                    patch.object(remote, 'load_snapshot_sync', return_value=sync), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                return remote.synchronize_profile({}, root / 'releases', {'kiro': root / 'kiro', 'pi': root / 'pi'},
+                                                  confirm_prune_migration=confirm)
+
+        def snapshots():
+            return sorted(path.name[0] for path in (root / 'releases/sources').glob('*/*'))
+
+        return root, released, sync, synchronize, snapshots
+
+    def test_prune_follows_a_confirmed_activation_and_the_fast_path(self):
+        root, released, _, synchronize, snapshots = self.cleanup_fixture()
+        first = released('a', 'e')
+        synchronize(first)
+        second = released('b', 'e')
+        synchronize(second)
+        self.assertEqual(snapshots(), ['a', 'b', 'e'])
+        synchronize(second, confirm=True)
+        self.assertEqual(snapshots(), ['b', 'e'])
+        third = released('c', 'f')
+        synchronize(third)
+        self.assertEqual(snapshots(), ['c', 'f'])
+        released('d', 'f')
+        synchronize(third)
+        self.assertEqual(snapshots(), ['c', 'f'], 'an unchanged profile is pruned on the fast path')
+
+    def test_prune_refusal_is_reported_and_keeps_the_installation(self):
+        root, released, sync, synchronize, snapshots = self.cleanup_fixture()
+        synchronize(released('a', 'e'))
+        stray = root / 'releases/sources/public/notes'
+        stray.mkdir()
+        with self.assertRaisesRegex(RuntimeError, 'superseded copies were not pruned'):
+            synchronize(released('a', 'e'), confirm=True)
+        stray.rmdir()
+        sync.SUPPORTS_RUNTIME_ROOTS = False
+        synchronize(released('a', 'e'))
+        self.assertFalse(remote.profile_cleanup.read_state(root)['confirmed'])
+
+    def test_prune_confirmation_is_only_accepted_from_a_manual_sync(self):
+        for arguments in (['--check'], ['--sync-local', '--alert', 'macos']):
+            argv = ['prepare', '--profile', 'profile.json', *arguments, '--confirm-prune-migration']
+            with patch.object(sys, 'argv', argv), patch.object(sys, 'platform', 'darwin'), \
+                    contextlib.redirect_stderr(io.StringIO()) as output, self.assertRaises(SystemExit):
+                remote.main()
+            self.assertIn('--confirm-prune-migration requires --sync-local', output.getvalue())
+
     def test_runtime_links_switch_both_sources_and_keep_earlier_pairs(self):
         root, pair = self.runtime_fixture()
         first, second = pair('a', 'b'), pair('c', 'd')

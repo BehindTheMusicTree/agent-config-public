@@ -13,7 +13,7 @@
       "shared": "---\n"
     },
     {
-      "shared": "\nResolve `SKILL_REPO_ROOT` from this SKILL.md’s actual location: follow any symlink for the skill directory, then take its grandparent directory. Set this environment variable before running the commands below; it must contain the shared `scripts/` directory.\n"
+      "shared": "\nResolve `SKILL_REPO_ROOT` from this SKILL.md’s actual location: if the skill directory is a symlink, read that link once (`readlink`) and follow no further symlink; then take the grandparent directory of the result. Set this environment variable before running the commands below; it must contain the shared `scripts/` directory.\n"
     },
     {
       "shared": "\nDelete local/remote branches already merged into trunk, and worktrees on those branches, across every repo under `~/git/`. All discovery and deletion goes through one `scripts/clean-repos.sh apply` call. Don't scan first or ask for confirmation: invoking this skill authorizes it, and `apply` deletes only what it proves safe and keeps everything else.\n\n"

@@ -13,7 +13,7 @@
       "shared": "---\n\n"
     },
     {
-      "shared": "Resolve `SKILL_REPO_ROOT` from this SKILL.md’s actual location: follow any symlink for the skill directory, then take its grandparent directory. Set this environment variable before running the commands below; it must contain the shared `scripts/` directory.\n\nWrite a PR description for the current branch, push, and open the PR. Optional `--draft`: **user-provided arguments** — if present, add `--draft` in Step 10. `--no-auto-merge` skips Step 11.\n"
+      "shared": "Resolve `SKILL_REPO_ROOT` from this SKILL.md’s actual location: if the skill directory is a symlink, read that link once (`readlink`) and follow no further symlink; then take the grandparent directory of the result. Set this environment variable before running the commands below; it must contain the shared `scripts/` directory.\n\nWrite a PR description for the current branch, push, and open the PR. Optional `--draft`: **user-provided arguments** — if present, add `--draft` in Step 10. `--no-auto-merge` skips Step 11.\n"
     },
     {
       "shared": "\n## PR intent and review depth\n\n"

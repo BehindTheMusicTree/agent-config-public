@@ -1,12 +1,12 @@
 {
-  "skills/clean-repos/SKILL.md": "9264f1012f67ded02cd51dea75cea5d51d8e66bd86e470ba3aa9d56baf37f459",
-  "skills/create-pr-and-fix-ci/SKILL.md": "c3f4e808b25b5a609ca61357851d63c398ea9f884b8d02f699038edbfa2cc3a9",
-  "skills/create-pr/SKILL.md": "66371e355531b26d5c594d85cab595fff6fc91d2cd15e5911db58076dd8f412b",
-  "skills/handoff/SKILL.md": "4ee893db8a0dd58fc7ce84045eb3c3556532d1a2962969d55a724bd1a776b611",
-  "skills/new-worktree-and-serve/SKILL.md": "1117610ab54d693cbf8e4b834e0ee4dc24112035d297a5aec1d1532727d27ed3",
-  "skills/new-worktree/SKILL.md": "6d11eea72d9b52ac31d1a6bb226118c659ee412f280d61d8af6ca9cb9dafce08",
-  "skills/refresh-worktree/SKILL.md": "d10ffd8210ee7b0f67ecba7afa3795e9e2d8b81dff14d4dff3e59333c1c37653",
-  "skills/release/SKILL.md": "fd6b1db9638d08b119ea2ceb80d803478e6f8a366c5d275fc5d04fe2621cba6a",
-  "skills/review/SKILL.md": "c5de7f6c74dba297dab717212c97ee76a22b1e29ad3d3f9a668428ab78090d4d",
+  "skills/clean-repos/SKILL.md": "c803cc745f901e40598554daeb2caf8c951ffe0cf10089a0b5d666b6632f0751",
+  "skills/create-pr-and-fix-ci/SKILL.md": "31d3d5af39281b7471effe5ea02ef66cf7b2fe9e192910b07218b05f9d6f0ed6",
+  "skills/create-pr/SKILL.md": "d840987d52f9e6dd4e1d020b1bcd7281db532fd2a3556a2ea08c0989b4e09cd6",
+  "skills/handoff/SKILL.md": "b6dd555ea3f21757a1ffc4888935b2a0ea1c9407205dc93664c0fccd78cc6da5",
+  "skills/new-worktree-and-serve/SKILL.md": "c7441fc9fae46be5aba85811a8ca75f90ba173ce53aa6678c9246f5028d0f956",
+  "skills/new-worktree/SKILL.md": "754a4fc0464915c9bad0cee5d2f20d234147717c5f1fe239a3ae18d982512fd6",
+  "skills/refresh-worktree/SKILL.md": "7b5b65a41afd36b2d1a3744de0d0d153931506f345ef4c80a5ac95f6aa6e57c8",
+  "skills/release/SKILL.md": "a3f63b2beb34a15da55c2792ea225e58780b2237a02b6b88d5b13ac4386a71cd",
+  "skills/review/SKILL.md": "9a7fd0070b6d9354c80f342e46fea4433c56b3d698c70c1375da6d6f5046a6c8",
   "skills/update-skill/SKILL.md": "07a4156b8b1a928c7758f37af1a224867ad336dbfc8caad33d9cefc4be3196db"
 }
