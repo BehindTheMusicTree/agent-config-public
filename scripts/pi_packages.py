@@ -7,7 +7,7 @@ a failed download is reported by Pi, not by this synchronization. The package ru
 privileges, so only require packages you trust.
 
 One source may ship settings/pi-thinking-levels.json with {"models": {"provider/model-id": "level"}}. Pi
-starts a model on its level (modelThinkingLevels). Every synchronization rewrites the listed models and
+starts a model on its level (modelThinkingLevels). Every profile synchronization rewrites the listed models and
 keeps the others; an explicit effort still applies for the session.
 """
 import json
