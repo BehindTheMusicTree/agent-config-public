@@ -92,6 +92,15 @@ class ReviewModelsTests(unittest.TestCase):
         self.assertEqual(review_models.kiro_model('claude-opus-4-8'), 'claude-opus-4.8')
         self.assertEqual(review_models.kiro_model('claude-haiku-5'), 'claude-haiku-5')
 
+    def test_a_higher_matrix_cap_does_not_allow_opus_above_medium(self):
+        data = self.variant(anthropic={'standard': 'claude-sonnet-5-6/high', 'deep': 'claude-opus-5-6/high'})
+        data['maxEffort'] = 'high'
+        with self.assertRaisesRegex(ValueError, 'must not exceed effort medium'):
+            review_models.load([self.source('private', data)])
+        data['models']['anthropic']['deep'] = 'claude-opus-5-6/medium'
+        matrix = review_models.load([self.source('sonnet', data)])
+        self.assertEqual(matrix['models']['anthropic']['standard'], ('claude-sonnet-5-6', 'high'))
+
     def test_effort_above_cap_fails_rendering(self):
         bad = self.variant(**{'openai-codex': {'standard': 'gpt-6.2-sol/medium', 'deep': 'gpt-6.3-astra/high'}})
         sources = {'public': ROOT, 'private': self.source('private', bad)}

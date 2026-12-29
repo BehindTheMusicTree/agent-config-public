@@ -110,10 +110,16 @@ const pi = {
   sendUserMessage: (text, options) => { log.push(["sendUserMessage", text, options ?? null]); },
   getThinkingLevel: () => state.thinking,
   setThinkingLevel: (level) => { state.thinking = state.clamp ?? level; log.push(["setThinkingLevel", level]); },
+  // As Pi does: a real change applies the model's default level, then awaits the model_select handlers.
   setModel: async (model) => {
     log.push(["setModel", `${model.provider}/${model.id}`]);
-    if (state.setModelOk) state.model = { provider: model.provider, id: model.id };
-    return state.setModelOk;
+    if (!state.setModelOk) return false;
+    const previous = state.model;
+    state.model = { provider: model.provider, id: model.id };
+    if (previous?.provider === model.provider && previous?.id === model.id) return true;
+    state.thinking = state.defaultThinking ?? state.thinking;
+    for (const handler of handlers.model_select ?? []) await handler({ model: state.model, previousModel: previous }, state.ctx);
+    return true;
   },
 };
 process.stderr.write = (text) => { log.push(["stderr", String(text)]); return true; };
@@ -125,7 +131,8 @@ function context(step) {
   const models = step.models ?? [MODEL_DEFAULT];
   const [provider, id] = (step.model ?? "anthropic/claude-opus-5-6").split("/");
   state.model = { provider, id };
-  return {
+  state.defaultThinking = step.defaultThinking;
+  return state.ctx = {
     cwd: step.cwd,
     hasUI: step.hasUI ?? true,
     get model() { return state.model; },
@@ -688,6 +695,74 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.assertEqual(kept_effort, [['setModel', 'anthropic/claude-haiku-5-5'],
                                        ['toolResult', 'Switched from openai-codex/gpt-6.2-sol at medium to anthropic/claude-haiku-5-5 at medium.']])
 
+    CAP_MODELS = ['anthropic/claude-haiku-5-5', 'anthropic/claude-opus-5-6', 'anthropic/claude-sonnet-5-6',
+                  'openai-codex/gpt-6.3-astra']
+
+    def named_step(self, model, provider, current='anthropic/claude-haiku-5-5', thinking='high', **params):
+        return {'tool': 'agent_config_use_phase_model', 'params': {'model': model, 'provider': provider, **params},
+                'models': self.CAP_MODELS, 'model': current, 'thinking': thinking}
+
+    def test_opus_and_astra_never_inherit_an_effort_above_medium(self):
+        opus, astra, future, default = self.run_steps(
+            self.named_step('opus', 'anthropic'),
+            self.named_step('gpt-6.3-astra', 'openai-codex'),
+            {**self.named_step('claude-opus-7', 'anthropic', thinking='max'),
+             'models': ['anthropic/claude-opus-7']},
+            {**self.named_step('opus', 'anthropic', thinking='medium'), 'defaultThinking': 'high'})
+        self.assertEqual(opus, [
+            ['setModel', 'anthropic/claude-opus-5-6'], ['setThinkingLevel', 'medium'],
+            ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at high to anthropic/claude-opus-5-6 at medium.']])
+        self.assertEqual(astra[-1], ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at high to '
+                                                   'openai-codex/gpt-6.3-astra at medium.'])
+        self.assertEqual(future[-1], ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at max to '
+                                                    'anthropic/claude-opus-7 at medium.'])
+        self.assertEqual(default[-1], ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at medium to '
+                                                     'anthropic/claude-opus-5-6 at medium.'])
+
+    def test_effort_cap_leaves_requested_lower_and_other_models_alone(self):
+        explicit, low, sonnet = self.run_steps(
+            self.named_step('opus', 'anthropic', effort='high'),
+            self.named_step('opus', 'anthropic', thinking='low'),
+            self.named_step('sonnet', 'anthropic'))
+        self.assertTrue(explicit[-1][1].endswith('anthropic/claude-opus-5-6 at high.'), explicit)
+        self.assertTrue(low[-1][1].endswith('anthropic/claude-opus-5-6 at low.'), low)
+        self.assertTrue(sonnet[-1][1].endswith('anthropic/claude-sonnet-5-6 at high.'), sonnet)
+
+    def test_a_model_selected_by_hand_is_capped(self):
+        opus, haiku = self.run_steps(
+            self.session_step(event='model_select', payload={'model': {'provider': 'anthropic', 'id': 'claude-opus-5-6'}},
+                              thinking='xhigh'),
+            self.session_step(event='model_select', payload={'model': {'provider': 'anthropic', 'id': 'claude-haiku-5-5'}},
+                              thinking='xhigh'))
+        self.assertEqual(opus, [['setThinkingLevel', 'medium']])
+        self.assertEqual(haiku, [])
+
+    def test_session_start_caps_an_effort_nobody_asked_for(self):
+        recorded = [user_entry(1), {'type': 'thinking_level_change', 'thinkingLevel': 'high'}]
+
+        def start(reason='startup', model='anthropic/claude-opus-5-6', **extra):
+            return self.session_step(event='session_start', payload={'reason': reason}, model=model,
+                                     thinking='high', **extra)
+
+        capped = [['setThinkingLevel', 'medium']]
+        cases = {
+            'startup': (start(), capped),
+            'new session': (start('new'), capped),
+            'model without effort on a resumed session': (start(argv=['--model', 'opus'], branch=recorded), capped),
+            'resumed session without a recorded level': (start(branch=[user_entry(1)]), capped),
+            'resumed session': (start(branch=recorded), []),
+            'resume from the picker': (start('resume', branch=recorded), []),
+            'thinking flag': (start(argv=['--thinking', 'high']), []),
+            'model with an effort': (start(argv=['--model', 'anthropic/claude-opus-5-6:high']), []),
+            'reload': (start('reload'), []),
+            'usage probe': (start(argv=['--usage']), []),
+            'uncapped model': (start(model='anthropic/claude-haiku-5-5'), []),
+        }
+        outputs = self.run_steps(*(step for step, _ in cases.values()))
+        for (name, (_, expected)), output in zip(cases.items(), outputs):
+            with self.subTest(name):
+                self.assertEqual([call for call in output if call[0] == 'setThinkingLevel'], expected)
+
     def test_explicit_model_rejects_ambiguous_or_partial_requests_without_a_substitute(self):
         models = ['openai-codex/shared-model', 'anthropic/shared-model', 'openai-codex/gpt-6.2-sol']
         tool = 'agent_config_use_phase_model'
@@ -749,7 +824,7 @@ class PiHandoffExtensionTests(unittest.TestCase):
         self.with_quota_probe({'openai-codex': ['exhausted'], 'anthropic': ['available']})
         fallback, = self.run_steps(self.use_phase('plan', 'anthropic/claude-haiku-5-5', thinking='high'))
         self.assertEqual(fallback, [
-            ['setModel', 'anthropic/claude-opus-5-6'], ['setThinkingLevel', 'medium'],
+            ['setModel', 'anthropic/claude-opus-5-6'], ['setThinkingLevel', 'medium'], ['setThinkingLevel', 'medium'],
             ['toolResult', 'Switched from anthropic/claude-haiku-5-5 at high to anthropic/claude-opus-5-6 at medium '
                            '(openai-codex quota exhausted).']])
 
@@ -1226,7 +1301,8 @@ class PiHandoffExtensionTests(unittest.TestCase):
         _, blocked, _, after = self.run_steps(
             self.launch('plan', 'anthropic/claude-opus-5-6', has_ui=True),
             self.prompt('anthropic/claude-opus-5-6', has_ui=True),
-            self.session_step(event='model_select', payload={'source': 'set'}),
+            self.session_step(event='model_select', payload={
+                'source': 'set', 'model': {'provider': 'anthropic', 'id': 'claude-opus-5-6'}}),
             self.prompt('anthropic/claude-opus-5-6', has_ui=True))
         self.assertEqual(blocked, [
             ['notify', '--agent-config-phase plan: both openai-codex and anthropic quotas are exhausted for phase plan; '
@@ -1451,7 +1527,8 @@ class PiHandoffExtensionTests(unittest.TestCase):
     def test_resumed_target_session_applies_its_model_once(self):
         target = custom_entry(1, 'target', provider='anthropic', model='claude-haiku-5-5', thinking='xhigh',
                               recap=str(self.recap))
-        start = self.session_step(event='session_start', payload={'reason': 'resume', 'previousSessionFile': 'x'})
+        start = self.session_step(event='session_start', payload={'reason': 'resume', 'previousSessionFile': 'x'},
+                                  model=MODEL)
         applied, again, unavailable = self.run_steps(
             {**start, 'branch': [user_entry(1), target]},
             {**start, 'branch': [user_entry(1), target, custom_entry(2, 'started', applied=True)]},
@@ -1613,6 +1690,14 @@ class PiHandoffExtensionTests(unittest.TestCase):
         target = next(call[1] for call in switch if call[0] == 'switchSession')
         self.assertEqual(json.loads(Path(target).read_text().splitlines()[1])['data']['thinking'], 'high')
 
+    def test_launch_record_without_effort_caps_an_opus_target_only(self):
+        for name, thinking, expected in (('inherited', None, 'medium'), ('requested', 'high', 'high')):
+            with self.subTest(name):
+                _, _, switch = self.handoff(self.record(model='claude-opus-5-6', thinking=thinking), thinking='high',
+                                            switch_extra={'models': ['anthropic/claude-opus-5-6']})
+                target = next(call[1] for call in switch if call[0] == 'switchSession')
+                self.assertEqual(json.loads(Path(target).read_text().splitlines()[1])['data']['thinking'], expected)
+
     def test_switch_with_a_bare_recap_path_opens_the_target(self):
         recap = self.launch_recap(self.other).replace(shq('@' + str(self.recap)), shq(str(self.recap)))
         _, _, switch = self.handoff(recap)
@@ -1735,6 +1820,14 @@ class PiHandoffGeneratorTests(unittest.TestCase):
         (self.source / 'instructions/global.md').write_text(HANDOFF_TABLE)
         with self.assertRaisesRegex(ValueError, 'Exactly one source'):
             pi_extension.render_handoff(self.source, [self.source, private])
+
+    def test_handoff_table_cells_above_medium_on_opus_or_astra_fail_rendering(self):
+        (self.source / 'instructions').mkdir()
+        for column, old, new in (('claude', 'haiku/xhigh', 'opus/high'), ('codex', 'gpt-6.1-terra/medium', 'gpt-6.3-astra/high')):
+            with self.subTest(column):
+                (self.source / 'instructions/global.md').write_text(HANDOFF_TABLE.replace(old, new, 1))
+                with self.assertRaisesRegex(ValueError, f'{column}: .* must not exceed effort medium'):
+                    pi_extension.render_handoff(self.source)
 
     def test_production_quota_deadline_outlasts_a_slow_usage_reading(self):
         # The routing tests replace this value, so only this one sees the shipped deadline.

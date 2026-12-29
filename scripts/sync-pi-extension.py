@@ -597,6 +597,10 @@ const COMMAND = "agent-config-handoff";
 const THINKING = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 // The recap runs at medium when the session is at a heavy effort; the original effort returns if the handoff fails.
 const HEAVY_THINKING = new Set(["high", "xhigh", "max"]);
+const CAPPED_FAMILY = new RegExp(%(capped_family)s, "i");
+// The effort a model may run at when nobody asked for this one (scripts/effort_cap.py).
+const capped = <T extends string>(id: string, level: T): T | "medium" =>
+  CAPPED_FAMILY.test(id) && HEAVY_THINKING.has(level) ? "medium" : level;
 // The result line of the handoff skill's write, naming the recap file.
 const WRITTEN = /^written: (\/\S.*\.md)$/m;
 const LAUNCH_PREFIX = "agent-config-launch-";
@@ -1006,6 +1010,24 @@ export default function (pi: ExtensionAPI) {
       launchError = `--${PHASE_FLAG} ${phase}: ${errorMessage(error)}; nothing was sent`;
     }
   };
+  const capCurrent = (id: string) => {
+    const level = pi.getThinkingLevel();
+    const allowed = capped(id, level);
+    if (allowed !== level) pi.setThinkingLevel(allowed);
+  };
+  const effortOnCommandLine = () => {
+    if (process.argv.includes("--thinking")) return true;
+    const at = process.argv.indexOf("--model");
+    return at >= 0 && THINKING.has((process.argv[at + 1] ?? "").split(":").at(-1) ?? "");
+  };
+  // Pi starts a session on its standing default level. Registered before the route launch and applyTarget, which set
+  // their own effort afterwards. A session with messages keeps its recorded level unless --model replaces its model.
+  pi.on("session_start", (event, ctx) => {
+    if (event.reason === "reload" || process.argv.includes("--usage") || !ctx.model || effortOnCommandLine()) return;
+    const branch = ctx.sessionManager.getBranch();
+    const recorded = ["message", "thinking_level_change"].every((type) => branch.some((entry) => entry.type === type));
+    if (!recorded || process.argv.includes("--model")) capCurrent(ctx.model.id);
+  });
   pi.on("session_start", async (event, ctx) => {
     // The quota probe is itself a `pi --usage` launch: it never routes.
     if (event.reason !== "startup" || process.argv.includes("--usage")) return;
@@ -1022,7 +1044,9 @@ export default function (pi: ExtensionAPI) {
     return { action: "handled" as const };
   });
   // A model outside the route ends it; a cell of the route keeps the route on that cell, so a later quota error is read there.
+  // Pi applies its default level on every model change, then awaits this: an effort the caller sets comes after.
   pi.on("model_select", (event) => {
+    capCurrent(event.model.id);
     launchError = null;
     if (!activeRoute) return;
     const index = activeRoute.cells.findIndex((cell) => cell.provider === event.model.provider && cell.id === event.model.id);
@@ -1307,7 +1331,7 @@ export default function (pi: ExtensionAPI) {
           provider,
           model: launch.model,
           // A recap that names no effort keeps the session's own, not the one lowered for the recap.
-          thinking: launch.thinking ?? current.thinking,
+          thinking: launch.thinking ?? capped(launch.model, current.thinking),
           phase: launch.phase,
           recapPath,
         });
@@ -1641,7 +1665,9 @@ export default function (pi: ExtensionAPI) {
       phase: Type.Optional(Type.String({ description: "A phase of the Handoff models table" })),
       model: Type.Optional(Type.String({ description: "An exact model ID, or a Claude tier: opus, sonnet or haiku" })),
       provider: Type.Optional(Type.String({ description: "The provider of model; required for a Claude tier" })),
-      effort: Type.Optional(Type.String({ description: "off, minimal, low, medium, high, xhigh or max" })),
+      effort: Type.Optional(Type.String({ description:
+        "off, minimal, low, medium, high, xhigh or max. Above medium on an Opus or Astra model needs the user's explicit request",
+      })),
       preview: Type.Optional(Type.Boolean({ description: "With a phase: report its current choice without switching" })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -1804,6 +1830,7 @@ def render_handoff(root: Path, table_roots: Iterable[Path] | None = None, local:
     route_roots = table_roots if table_roots is not None else [root]
     return HANDOFF_TEMPLATE % {
         'marker': HANDOFF_MARKER,
+        'capped_family': json.dumps(_load('effort_cap', 'effort_cap.py').FAMILY_PATTERN),
         'threshold': threshold,
         'auto_threshold': auto_threshold,
         'offer_timeout_ms': timeout * 1000,

@@ -153,6 +153,23 @@ class PiRoutesTests(unittest.TestCase):
             with self.subTest(name), self.assertRaises(ValueError):
                 pi_routes.load([self.source(name.replace(' ', '-'), json.dumps(data))])
 
+    def test_released_opus_and_astra_cells_above_medium_are_rejected(self):
+        high = ['anthropic/claude-opus-5-6:high', 'openai-codex/gpt-6.2-sol:medium']
+        astra = ['openai-codex/gpt-6.3-astra:xhigh', 'anthropic/claude-haiku-5-5:high']
+        cases = {
+            'route': {'routes': {'plan': high}},
+            'inactive boost': {'routes': VALID['routes'],
+                               'boostRoutes': {'openai-codex': {'max': {'plan': astra}}}},
+        }
+        for name, data in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, 'must not exceed effort medium'):
+                pi_routes.load([self.source(name.replace(' ', '-'), json.dumps(data))])
+
+    def test_a_local_route_may_raise_the_effort(self):
+        root = self.source('private', json.dumps(VALID))
+        local = {'routes': {'plan': ['anthropic/claude-opus-5-6:high', 'openai-codex/gpt-6.2-sol:medium']}}
+        self.assertEqual(pi_routes.load([root], local)['plan'][0]['effort'], 'high')
+
     def test_invalid_json_is_reported_with_its_path(self):
         with self.assertRaisesRegex(ValueError, 'invalid JSON'):
             pi_routes.load([self.source('broken', '{')])
