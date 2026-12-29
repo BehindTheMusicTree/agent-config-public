@@ -40,10 +40,10 @@ class RefreshPrecheckServerTests(unittest.TestCase):
     def precheck(self, worktree, *args, env=None):
         return run(str(SCRIPTS / 'refresh-worktree-precheck.sh'), *args, cwd=worktree, env=env)
 
-    def assert_only_own_servers_match(self, name, env=None, cwd=None):
+    def assert_only_own_servers_match(self, name, env=None, cwd=None, sibling_name=None):
         worktree = self.base / name
         own = [self.listen(worktree), self.listen(worktree / 'app')]
-        sibling, sibling_port = self.listen(self.base / f'{name}b')
+        sibling, sibling_port = self.listen(self.base / (sibling_name or f'{name}b'))
         run('git', 'init', '-q', '-b', 'main', cwd=worktree)
         run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
             'commit', '-q', '--allow-empty', '-m', 'initial', cwd=worktree)
@@ -72,6 +72,21 @@ class RefreshPrecheckServerTests(unittest.TestCase):
         link = self.base / 'link'
         link.symlink_to(self.base / 'feature-a')
         self.assert_only_own_servers_match('feature-a', env={**os.environ, 'PWD': str(link)}, cwd=link)
+
+    def test_caret_escape_collision_is_not_treated_as_an_exact_path(self):
+        worktree = self.base / 'feature-^A'
+        own = self.listen(worktree)
+        sibling = self.listen(self.base / 'feature-\x01')
+        run('git', 'init', '-q', '-b', 'main', cwd=worktree)
+        run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+            'commit', '-q', '--allow-empty', '-m', 'initial', cwd=worktree)
+        run('git', 'update-ref', 'refs/remotes/origin/main', 'HEAD', cwd=worktree)
+        for _, port in (own, sibling):
+            self.assertIn('status=occupied-other\n', self.precheck(worktree, 'check-port', port))
+        output = self.precheck(worktree, 'precheck')
+        self.assertIn('killed_pids=none\n', output)
+        self.assertIsNone(own[0].poll())
+        self.assertIsNone(sibling[0].poll())
 
 
 class WorktreePathsTests(unittest.TestCase):

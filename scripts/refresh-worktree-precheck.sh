@@ -46,8 +46,8 @@ in_worktree() {
   local prefix
   # Match lsof's physical path; the appended slash also preserves trailing newlines.
   prefix="$(cd -P -- . && printf '%s/' "${PWD%/}")" || return 1
-  # Backslashes in lsof output can denote escapes rather than literal path bytes.
-  [[ "$prefix" != *\\* ]] || return 1
+  # lsof's backslash and caret escapes can be indistinguishable from literal path bytes.
+  [[ "$prefix" != *\\* && "$prefix" != *^* ]] || return 1
   [[ -n "$1" && ( "$1" == "${prefix%/}" || "$1" == "$prefix"* ) ]]
 }
 
