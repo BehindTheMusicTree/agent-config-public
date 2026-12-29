@@ -311,8 +311,8 @@ def apply_local_settings(releases: Path, homes: dict[str, Path], change: Callabl
         require_local_support(sync)
         runtime = runtime_arguments(sync, releases)
         if runtime:
-            # An unmanaged path gets no remedy below: a synchronization refuses it too.
-            require_managed_runtime(releases.parent)
+            # Unmanaged paths and modified pairs get no remedy below: a synchronization refuses them too.
+            checked_runtime_pair(releases.parent, sources)
             try:
                 check_runtime(releases.parent, sources)
             except ValueError as error:
