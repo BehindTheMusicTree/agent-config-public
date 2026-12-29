@@ -179,6 +179,31 @@ class CompactLimitTests(unittest.TestCase):
         path.write_text(after['text'])
         self.assertEqual(compact.prepare_pi(None, self.pi, levels={'a/x': 'medium'}), [])
 
+    def test_pi_enabled_models_replace_the_list(self):
+        (self.pi / 'settings.json').write_text(json.dumps({'enabledModels': ['a/old'], 'theme': 'x'}))
+        path, _, after = compact.prepare_pi(None, self.pi, enabled=['a/x'])[0]
+        self.assertEqual(json.loads(after['text']), {'enabledModels': ['a/x'], 'theme': 'x'})
+        path.write_text(after['text'])
+        self.assertEqual(compact.prepare_pi(None, self.pi, enabled=['a/x']), [])
+
+    def test_enabled_models_fragment_is_checked(self):
+        load = compact.pi_packages.load_enabled_models
+        root = self.pi / 'source'
+        (root / 'settings').mkdir(parents=True)
+        self.assertEqual(load([root]), [])
+        fragment = root / 'settings/pi-enabled-models.json'
+        fragment.write_text('{"models": ["a/x"]}')
+        self.assertEqual(load([root]), ['a/x'])
+        fragment.write_text('{"models": ["a/x:free"]}')
+        self.assertEqual(load([root]), ['a/x:free'])
+        with self.assertRaises(ValueError):
+            load([root, root])
+        for bad in ('{"models": []}', '{"models": {}}', '{"models": ["x"]}', '{"models": ["a/*"]}',
+                    '{"models": ["a/x:high"]}', '{"models": ["a/x", "a/x"]}', '{"models": [1]}', '{'):
+            fragment.write_text(bad)
+            with self.assertRaises(ValueError):
+                load([root])
+
     def test_thinking_levels_fragment_is_checked(self):
         load = compact.pi_packages.load_thinking_levels
         root = self.pi / 'source'
