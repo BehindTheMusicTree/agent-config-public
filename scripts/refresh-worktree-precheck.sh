@@ -28,6 +28,29 @@ set -uo pipefail
 cmd="${1:?usage: refresh-worktree-precheck.sh <precheck|check-port> [args]}"
 shift
 
+# lsof escapes non-ASCII paths outside a UTF-8 locale, which would hide this worktree's servers.
+process_locale=""
+for candidate in C.UTF-8 en_US.UTF-8; do
+  # An unknown locale silently falls back to C, so check the charmap it really gives.
+  if [[ "$(LC_ALL="$candidate" locale charmap 2>/dev/null)" == UTF-8 ]]; then
+    process_locale="$candidate"
+    break
+  fi
+done
+
+process_cwd() {
+  LC_ALL="${process_locale:-C}" lsof -a -p "$1" -d cwd -Fn 2>/dev/null | grep '^n' | cut -c2-
+}
+
+in_worktree() {
+  local prefix
+  # Match lsof's physical path; the appended slash also preserves trailing newlines.
+  prefix="$(cd -P -- . && printf '%s/' "${PWD%/}")" || return 1
+  # lsof's backslash and caret escapes can be indistinguishable from literal path bytes.
+  [[ "$prefix" != *\\* && "$prefix" != *^* ]] || return 1
+  [[ -n "$1" && ( "$1" == "${prefix%/}" || "$1" == "$prefix"* ) ]]
+}
+
 case "$cmd" in
   precheck)
     flow="" trunk=""
@@ -41,12 +64,11 @@ case "$cmd" in
     echo "flow=$flow"
     echo "trunk=$trunk"
 
-    wtdir="$(pwd)"
     killed=()
     while read -r pid; do
       [[ -z "$pid" ]] && continue
-      cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | grep '^n' | cut -c2-)
-      if [[ "$cwd" == "$wtdir"* ]]; then
+      cwd=$(process_cwd "$pid")
+      if in_worktree "$cwd"; then
         kill "$pid" 2>/dev/null && killed+=("$pid")
       fi
     done < <(lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1{print $2}' | sort -u)
@@ -101,15 +123,14 @@ case "$cmd" in
 
   check-port)
     port="${1:?usage: refresh-worktree-precheck.sh check-port <port>}"
-    wtdir="$(pwd)"
     listener="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR==2{print $2}')"
     echo "port=$port"
     if [[ -z "$listener" ]]; then
       echo "status=free"
       exit 0
     fi
-    cwd=$(lsof -a -p "$listener" -d cwd -Fn 2>/dev/null | grep '^n' | cut -c2-)
-    if [[ "$cwd" == "$wtdir"* ]]; then
+    cwd=$(process_cwd "$listener")
+    if in_worktree "$cwd"; then
       echo "status=occupied-in-worktree"
     else
       echo "status=occupied-other"

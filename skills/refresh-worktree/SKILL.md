@@ -43,7 +43,7 @@ On `blocked`, stop and report — never work around it:
 - `not-merged` — branch tree differs from `origin/<trunk>` (content comparison, so squash merges count as merged). User must land it or confirm it's abandoned.
 - `switch-trunk-failed` / `trunk-diverged` — ask; don't merge or reset trunk yourself.
 
-The script only sends SIGTERM to PIDs whose cwd is inside this worktree. If `killed_pids` looks wrong, ask.
+The script only sends SIGTERM when `lsof`'s cwd path can be matched unambiguously inside this worktree. Ambiguous paths are left running; if a server remains, check its port before continuing.
 
 ## Step 7 — Confirm
 
@@ -51,7 +51,7 @@ The script only sends SIGTERM to PIDs whose cwd is inside this worktree. If `kil
 Worktree: <cwd>
 Old branch: <old_branch> (identical to origin/<trunk>)
 Trunk: <trunk>
-Old dev server: <killed_pids | none running>
+Old dev server: <killed_pids | none stopped>
 
 Deleting: <old_branch>
 Creating: <new-branch>
@@ -122,7 +122,7 @@ Use the ports actually chosen in Step 10. A server that fails to start → show 
 
 ## Output format
 
-1. Old dev server stopped (or none running)
+1. Old dev server stopped (or none stopped)
 2. Trunk used, and flow detected (gitflow/github)
 3. Old branch deleted; new branch created from `<base_sha>` (`<trunk>`)
 4. Working tree status
