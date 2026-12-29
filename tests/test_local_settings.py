@@ -148,6 +148,18 @@ class CommandTests(unittest.TestCase):
         self.assertIn('boost: anthropic medium until 2999-01-01T00:00:00+00:00 (repository)', output)
         self.assertIn('; boosted: ', output)
 
+    def test_a_running_local_boost_replaces_the_running_released_one(self):
+        self.write('pi-routes.json', {**ROUTES, 'activeBoost': {
+            'provider': 'anthropic', 'mode': 'medium', 'until': '2999-01-01T00:00:00+00:00'}})
+        output = self.succeed('boost', 'max', '--provider', 'openai-codex', '--until', '2999-01-01T00:00:00+00:00')
+        self.assertIn('boost: anthropic medium until 2999-01-01T00:00:00+00:00, replaced by the local boost '
+                      '(repository)', output)
+        lines = output.splitlines()
+        plan, implement = (next(line for line in lines if line.startswith(f'route {phase}:'))
+                           for phase in ('plan', 'implement'))
+        self.assertNotIn('boosted:', plan)
+        self.assertIn('; boosted: openai-codex/gpt-6.2-sol:medium, ', implement)
+
     def test_permanent_override_commands_are_gone(self):
         for args in (('route', 'plan', 'a', 'b'), ('review', 'anthropic', 'deep', 'a'), ('reset', 'route')):
             with self.subTest(args):
