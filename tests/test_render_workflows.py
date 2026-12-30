@@ -1,5 +1,6 @@
 import json
 import hashlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,18 @@ class RenderTests(unittest.TestCase):
         self.assertIn('git rev-parse --path-format=absolute --git-path pr-description.md', content)
         self.assertIn('Report the absolute path after writing', content)
         self.assertNotIn('.github/pr-descriptions/', content)
+
+    def test_create_pr_opens_the_pull_request_through_the_checked_script(self):
+        content = (ROOT / 'skills/create-pr/SKILL.md').read_text()
+        self.assertIn('python3 "$SKILL_REPO_ROOT/scripts/open-pr.py" --base <base-branch>', content)
+        self.assertIsNone(re.search(r'^\s*gh pr create', content, re.M))
+        spec = importlib.util.spec_from_file_location('open_pr', ROOT / 'scripts' / 'open-pr.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        step_six = content.partition('## Step 6')[2].partition('## Step 7')[0]
+        built_in = re.search(r'For `none`, use the built-in one:\n```\n(.*?)```', step_six, re.S)
+        self.assertIsNotNone(built_in)
+        self.assertEqual([line[3:] for line in built_in.group(1).splitlines()], list(module.BUILTIN_SECTIONS))
 
     def test_refresh_worktree_indexes_the_new_branch(self):
         content = (ROOT / 'skills/refresh-worktree/SKILL.md').read_text()

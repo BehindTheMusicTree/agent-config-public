@@ -320,7 +320,7 @@ ALLOWED_WORKTREE_COMMANDS = [
     'echo "git worktree add ../x"',
     'rg "git worktree add" scripts',
     'git status # git worktree add x',
-    'gh pr create --body "$(cat <<\'EOF\'\nUse git worktree add ../x\nEOF\n)"',
+    'gh pr comment 1 --body "$(cat <<\'EOF\'\nUse git worktree add ../x\nEOF\n)"',
     'cat <<EOF\ngit worktree add x\nEOF',
     "cat <<'EOF'\n$(git worktree add x)\nEOF",
     'bash -c \'echo "git worktree add x"\'',
@@ -349,7 +349,29 @@ ALLOWED_WORKTREE_COMMANDS = [
 ]
 
 
-class WorktreeGuardTests(unittest.TestCase):
+BLOCKED_PR_COMMANDS = [
+    'gh pr create',
+    'gh pr new --fill',
+    'gh pr create --dry-run',
+    'gh -R o/r pr create',
+    'gh pr -R o/r create',
+    'url=$(gh pr create -t x)',
+    "bash -c 'gh pr create'",
+    'env GH_TOKEN=x gh pr create',
+    'git push && gh pr create',
+]
+
+ALLOWED_PR_COMMANDS = [
+    'gh pr view 1',
+    'gh pr edit 1 --body-file x',
+    'gh pr list --search create',
+    'gh pr create --help',
+    'rg "gh pr create" skills',
+    'python3 "$ROOT/scripts/open-pr.py" --base main --title x',
+]
+
+
+class CommandGuardTests(unittest.TestCase):
     def setUp(self):
         self.node = node_command()
         if not self.node:
@@ -358,7 +380,7 @@ class WorktreeGuardTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.extension = self.root / 'guard.ts'
-        self.extension.write_text(pi_extension.render_worktree_guard())
+        self.extension.write_text(pi_extension.render_command_guard())
         self.harness = self.root / 'harness.mjs'
         self.harness.write_text(HARNESS)
 
@@ -377,6 +399,15 @@ class WorktreeGuardTests(unittest.TestCase):
 
     def test_listing_removal_helper_and_quoted_mentions_are_allowed(self):
         for command, verdict in zip(ALLOWED_WORKTREE_COMMANDS, self.verdicts(*ALLOWED_WORKTREE_COMMANDS)):
+            with self.subTest(command=command):
+                self.assertIsNone(verdict)
+
+    def test_raw_pr_create_is_blocked_and_the_checked_script_is_allowed(self):
+        for command, verdict in zip(BLOCKED_PR_COMMANDS, self.verdicts(*BLOCKED_PR_COMMANDS)):
+            with self.subTest(command=command):
+                self.assertTrue(verdict and verdict.get('block'), verdict)
+                self.assertIn('open-pr.py', verdict['reason'])
+        for command, verdict in zip(ALLOWED_PR_COMMANDS, self.verdicts(*ALLOWED_PR_COMMANDS)):
             with self.subTest(command=command):
                 self.assertIsNone(verdict)
 

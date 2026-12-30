@@ -21,9 +21,10 @@ the full context. On acceptance the handoff skill writes the recap, and the exte
 the recap's resume directory, with the model and effort the recap names. It also registers a tool that switches the
 session to the model the global Handoff models table gives a phase; that table comes from whichever source ships it.
 
-agent-config-worktree-guard.ts blocks a bash call that runs `git worktree add`, directly, through a wrapper, a shell's -c
-or a command substitution, before it runs. Task worktrees come from scripts/new-worktree-setup.sh, which places them under
-<main>/.worktrees and sets them up; the block names that command. It matches the command text only, so a script or an
+agent-config-command-guard.ts blocks a bash call that runs `git worktree add` or `gh pr create`, directly, through a
+wrapper, a shell's -c or a command substitution, before it runs. Task worktrees come from scripts/new-worktree-setup.sh,
+which places them under <main>/.worktrees and sets them up; pull requests come from scripts/open-pr.py, which checks the
+description against the PR template. The block names that command. It matches the command text only, so a script or an
 expanded variable that runs git is not seen.
 
 agent-config-sync-reload.ts reloads its session after a sync that changed Pi's files. The sync writes a new token
@@ -49,8 +50,8 @@ NOTICE = 'scripts/graphify-notice.txt'
 NAME = 'agent-config-graphify-fresh.ts'
 MARKER = '// Managed by agent-config: graphify freshness. Do not edit.'
 HANDOFF_NAME = 'agent-config-handoff.ts'
-WORKTREE_GUARD_NAME = 'agent-config-worktree-guard.ts'
-WORKTREE_GUARD_MARKER = '// Managed by agent-config: worktree creation guard. Do not edit.'
+COMMAND_GUARD_NAME = 'agent-config-command-guard.ts'
+COMMAND_GUARD_MARKER = '// Managed by agent-config: command guard. Do not edit.'
 HANDOFF_MARKER = '// Managed by agent-config: automatic handoff. Do not edit.'
 RELOAD_NAME = 'agent-config-sync-reload.ts'
 RELOAD_MARKER = '// Managed by agent-config: sync reload. Do not edit.'
@@ -169,12 +170,14 @@ export default function (pi: ExtensionAPI) {
 '''
 
 
-WORKTREE_GUARD_TEMPLATE = r'''%(marker)s
+COMMAND_GUARD_TEMPLATE = r'''%(marker)s
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 // Task worktrees come from scripts/new-worktree-setup.sh, which places them under <main>/.worktrees and sets them up.
 // A raw `git worktree add` skips that and is refused before it runs; the reason names the supported path.
-const REASON = "Blocked: create task worktrees with the new-worktree skill (scripts/new-worktree-setup.sh <branch> [<base>]), not git worktree add.";
+// A raw `gh pr create` skips the template check of scripts/open-pr.py and is refused the same way.
+const WORKTREE_REASON = "Blocked: create task worktrees with the new-worktree skill (scripts/new-worktree-setup.sh <branch> [<base>]), not git worktree add.";
+const PR_REASON = "Blocked: open pull requests with the create-pr skill, which runs scripts/open-pr.py, not gh pr create.";
 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const HEREDOC = /<<(-?)[ \t]*((?:\$?"(?:\\[^\n]|[^"\\\n])*"|\$'(?:\\[^\n]|[^'\\\n])*'|'[^'\n]*'|\\[^\n]|[^\s"'\\<>;&|()])+)/y;
@@ -462,6 +465,18 @@ function isGitWorktreeAdd(args: string[]): boolean {
   return args[j] === "add";
 }
 
+// Whether a gh invocation creates a pull request; `gh pr create --help` only prints usage.
+function isGhPrCreate(args: string[]): boolean {
+  let k = 0;
+  while (k < args.length && args[k].startsWith("-")) k += args[k] === "-R" || args[k] === "--repo" ? 2 : 1;
+  if (args[k] !== "pr") return false;
+  let j = k + 1;
+  while (j < args.length && args[j].startsWith("-")) j += args[j] === "-R" || args[j] === "--repo" ? 2 : 1;
+  if (args[j] !== "create" && args[j] !== "new") return false;
+  const rest = args.slice(j + 1);
+  return !(rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h"));
+}
+
 // The long option a word names: an exact name or its only prefix; an ambiguous word is GNU's error, so it stays as is.
 function longOption(wrapper: string, given: string): string {
   const names = LONG_NAMES[wrapper] ?? [];
@@ -470,8 +485,9 @@ function longOption(wrapper: string, given: string): string {
   return matches.length === 1 ? matches[0] : given;
 }
 
-// Whether one simple command runs `git worktree add`, directly, through a wrapper or through a shell's -c or eval.
-function runsWorktreeAdd(command: string[]): boolean {
+// The reason one simple command is refused, or null: `git worktree add` or `gh pr create`, directly, through a wrapper
+// or through a shell's -c or eval.
+function refusalFor(command: string[]): string | null {
   let words = command;
   let k = 0;
   for (;;) {
@@ -499,7 +515,7 @@ function runsWorktreeAdd(command: string[]): boolean {
         for (let p = 1; p < word.length; p++) {
           const letter = word[p];
           // `command -v` and `command -V` only look a name up; nothing runs.
-          if (wrapper === "command" && (letter === "v" || letter === "V")) return false;
+          if (wrapper === "command" && (letter === "v" || letter === "V")) return null;
           if (wrapper === "env" && letter === "S") {
             split = p + 1 < word.length ? word.slice(p + 1) : words[next++] ?? "";
             break;
@@ -518,30 +534,40 @@ function runsWorktreeAdd(command: string[]): boolean {
       }
     }
   }
-  if (k >= words.length) return false;
+  if (k >= words.length) return null;
   const name = base(words[k]);
   const args = words.slice(k + 1);
-  if (name === "git") return isGitWorktreeAdd(args);
-  if (name === "eval") return worktreeAddIn(args.join(" "));
+  if (name === "git") return isGitWorktreeAdd(args) ? WORKTREE_REASON : null;
+  if (name === "gh") return isGhPrCreate(args) ? PR_REASON : null;
+  if (name === "eval") return refusalIn(args.join(" "));
   if (SHELLS.has(name)) {
     const flag = args.findIndex((arg) => /^-[A-Za-z]*c[A-Za-z]*$/.test(arg));
-    return flag >= 0 && worktreeAddIn(args[flag + 1] ?? "");
+    return flag >= 0 ? refusalIn(args[flag + 1] ?? "") : null;
   }
-  return false;
+  return null;
 }
 
-function worktreeAddIn(text: string, inert = false): boolean {
+// The reason the first refused command in the text gives, including commands nested in a shell or a substitution.
+function refusalIn(text: string, inert = false): string | null {
   const { commands, nested } = scan(text, inert);
-  if (commands.some(runsWorktreeAdd)) return true;
-  return nested.some((part) => worktreeAddIn(part.text, part.inert));
+  for (const command of commands) {
+    const reason = refusalFor(command);
+    if (reason) return reason;
+  }
+  for (const part of nested) {
+    const reason = refusalIn(part.text, part.inert);
+    if (reason) return reason;
+  }
+  return null;
 }
 
 export default function (pi: ExtensionAPI) {
   pi.on("tool_call", (event) => {
     if (event.toolName !== "bash") return undefined;
     const command = (event.input as { command?: unknown }).command;
-    if (typeof command !== "string" || !worktreeAddIn(command)) return undefined;
-    return { block: true, reason: REASON };
+    const reason = typeof command === "string" ? refusalIn(command) : null;
+    if (!reason) return undefined;
+    return { block: true, reason };
   });
 }
 '''
@@ -1875,8 +1901,8 @@ def render_handoff(root: Path, table_roots: Iterable[Path] | None = None, local:
     }
 
 
-def render_worktree_guard() -> str:
-    return WORKTREE_GUARD_TEMPLATE % {'marker': WORKTREE_GUARD_MARKER}
+def render_command_guard() -> str:
+    return COMMAND_GUARD_TEMPLATE % {'marker': COMMAND_GUARD_MARKER}
 
 
 def _change(pi_home: Path, name: str, marker: str, text: str) -> tuple[Path, dict[str, Any] | None, dict[str, Any]] | None:
@@ -1929,9 +1955,9 @@ def prepare(pi_home: Path, root: Path = ROOT, table_roots: Iterable[Path] | None
         _change(pi_home, NAME, MARKER, render(root, runtime_root=runtime_root)),
         _change(pi_home, HANDOFF_NAME, HANDOFF_MARKER, render_handoff(root, table_roots, local)),
         _change(pi_home, RELOAD_NAME, RELOAD_MARKER, render_reload(pi_home)),
-        _change(pi_home, WORKTREE_GUARD_NAME, WORKTREE_GUARD_MARKER, render_worktree_guard()),
+        _change(pi_home, COMMAND_GUARD_NAME, COMMAND_GUARD_MARKER, render_command_guard()),
     ]
-    shipped = {NAME, HANDOFF_NAME, RELOAD_NAME, WORKTREE_GUARD_NAME}
+    shipped = {NAME, HANDOFF_NAME, RELOAD_NAME, COMMAND_GUARD_NAME}
     updates: list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]] = [change for change in changes if change]
     return updates + list(_retired(pi_home, shipped))
 
