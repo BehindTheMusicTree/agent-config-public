@@ -20,7 +20,8 @@ BUILTIN_SECTIONS = ('Summary', 'Issues', 'Changes', 'Test plan', 'Screenshots', 
                     'Deployment notes', 'Post-deploy verification')
 HEADING = re.compile(r'^## (.+?)\s*$')
 FENCE = re.compile(r'^\s*(```|~~~)')
-INLINE_OR_COMMENT = re.compile(r'(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--')
+INLINE_OR_COMMENT = re.compile(r'(?<!`)(`+)(?!`)|<!--')
+BLOCK_START = re.compile(r'^\s*$|^ {0,3}(?:#{1,6} |```|~~~)|^(?: {4}|\t)')
 PULL_URL = re.compile(r'https://\S+/pull/(\d+)')
 
 
@@ -42,27 +43,58 @@ def sections(text: str) -> list[tuple[str, str]]:
     found: list[tuple[str, list[str]]] = []
     fence: str | None = None
     in_comment = False
-    for line in text.split('\n'):
-        opening = None if in_comment else FENCE.match(line)
+    inline_lines = 0
+    inline_end = 0
+    lines = text.split('\n')
+    for index, line in enumerate(lines):
+        can_head = not in_comment and not inline_lines and HEADING.match(line) is not None
+        indented = line.startswith(('    ', '\t'))
+        opening = None if in_comment or inline_lines or indented else FENCE.match(line)
         if opening:
             marker = opening.group(1)
             fence = None if fence == marker else (fence or marker)
-        if fence is None and not opening:
+        if fence is None and not opening and (not indented or in_comment):
             visible = []
+            if inline_lines:
+                inline_lines -= 1
+                end = len(line) if inline_lines else inline_end
+                visible.append(line[:end])
+                line = line[end:]
             while line:
                 if in_comment:
-                    _, end, line = line.partition('-->')
-                    in_comment = not end
+                    _, comment_end, line = line.partition('-->')
+                    in_comment = not comment_end
                     continue
                 token = INLINE_OR_COMMENT.search(line)
                 if token is None:
                     visible.append(line)
                     break
-                in_comment = token.group() == '<!--'
-                visible.append(line[:token.start() if in_comment else token.end()])
+                visible.append(line[:token.start()])
                 line = line[token.end():]
+                marker = token.group()
+                if marker == '<!--':
+                    in_comment = True
+                    continue
+                visible.append(marker)
+                closing = re.compile(rf'(?<!`){marker}(?!`)')
+                match = closing.search(line)
+                if match:
+                    visible.append(line[:match.end()])
+                    line = line[match.end():]
+                    continue
+                for next_index in range(index + 1, len(lines)):
+                    candidate = lines[next_index]
+                    if BLOCK_START.match(candidate):
+                        break
+                    match = closing.search(candidate)
+                    if match:
+                        inline_lines = next_index - index
+                        inline_end = match.end()
+                        visible.append(line)
+                        line = ''
+                        break
             line = ''.join(visible)
-        heading = HEADING.match(line) if fence is None else None
+        heading = HEADING.match(line) if can_head and fence is None else None
         if heading:
             found.append((heading.group(1), []))
         elif found:

@@ -152,6 +152,13 @@ class OpenPRTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('missing section: ## Screenshots', result.stderr)
 
+    def test_removing_a_comment_does_not_create_a_heading(self):
+        self.write_body(FULL_BODY.replace('## Screenshots', '<!-- note -->## Screenshots'))
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('missing section: ## Screenshots', result.stderr)
+        self.assertEqual(self.create_calls(), [])
+
     def test_commented_template_headings_are_not_required(self):
         template = '## Summary\n\n<!-- optional section\n## Optional\n-->\n'
         self.write_body('## Summary\n\nDone.\n')
@@ -159,7 +166,7 @@ class OpenPRTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_literal_comment_openers_in_code_do_not_hide_headings(self):
-        for code in ('`<!--`', '```html\n<!--\n```'):
+        for code in ('`<!--`', '`example\n<!--`', '```html\n<!--\n```', '\n    <!--'):
             with self.subTest(code=code):
                 self.write_body(FULL_BODY.replace('Content for Summary.', code)
                                 .replace('Content for Risk.', '<!-- risk guidance -->\nContent for Risk.'))
