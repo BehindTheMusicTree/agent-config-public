@@ -152,6 +152,15 @@ class OpenPRTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('missing section: ## Screenshots', result.stderr)
 
+    def test_unmatched_backtick_does_not_open_code_across_a_comment_block(self):
+        body = FULL_BODY.replace('## Screenshots\n\nContent for Screenshots.',
+                                 'An unmatched `\n<!-- note with `\n## Screenshots\nHidden.\n-->')
+        self.write_body(body)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('missing section: ## Screenshots', result.stderr)
+        self.assertEqual(self.create_calls(), [])
+
     def test_removing_a_comment_does_not_create_a_heading(self):
         self.write_body(FULL_BODY.replace('## Screenshots', '<!-- note -->## Screenshots'))
         result = self.run_script()
@@ -166,7 +175,7 @@ class OpenPRTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_literal_comment_openers_in_code_do_not_hide_headings(self):
-        for code in ('`<!--`', '`example\n<!--`', '```html\n<!--\n```', '\n    <!--'):
+        for code in ('`<!--`', '`example\nliteral <!--`', '```html\n<!--\n```', '\n    <!--'):
             with self.subTest(code=code):
                 self.write_body(FULL_BODY.replace('Content for Summary.', code)
                                 .replace('Content for Risk.', '<!-- risk guidance -->\nContent for Risk.'))

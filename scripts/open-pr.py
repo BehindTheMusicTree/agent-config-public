@@ -21,7 +21,7 @@ BUILTIN_SECTIONS = ('Summary', 'Issues', 'Changes', 'Test plan', 'Screenshots', 
 HEADING = re.compile(r'^## (.+?)\s*$')
 FENCE = re.compile(r'^\s*(```|~~~)')
 INLINE_OR_COMMENT = re.compile(r'(?<!`)(`+)(?!`)|<!--')
-BLOCK_START = re.compile(r'^\s*$|^ {0,3}(?:#{1,6} |```|~~~)|^(?: {4}|\t)')
+BLOCK_START = re.compile(r'^\s*$|^ {0,3}(?:#{1,6} |```|~~~|<!--)|^(?: {4}|\t)')
 PULL_URL = re.compile(r'https://\S+/pull/(\d+)')
 
 
