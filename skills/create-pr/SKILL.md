@@ -51,7 +51,7 @@ Refresh affected validation after a base merge.
 
 ## Step 6 — Body
 
-Use the template named by the JSON’s `pr_template` (`source`: `local` → read the path; `org` → `gh api -H "Accept: application/vnd.github.raw+json" repos/<owner>/.github/contents/<path>`, the part after the colon, because `gh pr create --body-file` bypasses GitHub’s automatic templates). For `none`, use the built-in one:
+Use the template named by the JSON’s `pr_template` (`source`: `local` → read the path; `org` → `gh api -H "Accept: application/vnd.github.raw+json" repos/<owner>/.github/contents/<path>`, the part after the colon, because the script passes the body unchanged and GitHub’s automatic templates never apply). For `none`, use the built-in one:
 ```
 ## Summary
 ## Issues
@@ -107,8 +107,9 @@ git push -u origin <branch-name>
 
 Then look for an existing open PR with the exact source and target; a merged or closed one does not count. If found, update its title/body with `gh pr edit --body-file` and preserve its draft state unless the user requested a change. Otherwise create it:
 ```bash
-gh pr create --base <base-branch> --title "<title>" --body-file <path> [--draft]
+python3 "$SKILL_REPO_ROOT/scripts/open-pr.py" --base <base-branch> --title "<title>" [--draft]
 ```
+The script reads the body from the file of step 8, checks it against the PR template, and runs `gh pr create` only when every section is filled. A refusal names the missing or empty sections: fix the body or push, then run it again; never fall back to `gh pr create`.
 
 Read the PR back and verify its head SHA matches the reviewed/pushed commit before reporting success. Then update the coordination record named in the Deployment notes, if any, as Step 6 requires. Then carry each listed plan step other than a consumer bump to an open issue that stays open after merge: the shared checks issue when the issue rule names one, otherwise a comment on an open issue the PR references with `Refs`. When no such issue exists, propose a follow-up issue, created only with approval, with `gh issue create --type <type>` where `<type>` is the type the issue rule prescribes; the user may instead waive the step. Read it back and confirm its type, then add its link to the Issues section and update the PR body with `gh pr edit --body-file`; a waived step is listed there as waived. Do not create a duplicate or report a review of a different head.
 

@@ -1846,8 +1846,14 @@ class PiHandoffGeneratorTests(unittest.TestCase):
     def test_prepare_manages_both_extensions(self):
         changes = pi_extension.prepare(self.pi_home, self.source)
         self.assertEqual([path.name for path, _, _ in changes],
-                         [pi_extension.NAME, pi_extension.HANDOFF_NAME, pi_extension.RELOAD_NAME, pi_extension.WORKTREE_GUARD_NAME])
+                         [pi_extension.NAME, pi_extension.HANDOFF_NAME, pi_extension.RELOAD_NAME, pi_extension.COMMAND_GUARD_NAME])
         self.assertTrue(all(before is None for _, before, _ in changes))
+
+    def test_prepare_removes_the_retired_worktree_guard(self):
+        old = self.pi_home / 'extensions' / 'agent-config-worktree-guard.ts'
+        old.write_text('// Managed by agent-config: worktree creation guard. Do not edit.\nexport default {};\n')
+        changes = pi_extension.prepare(self.pi_home, self.source)
+        self.assertEqual([path for path, _, after in changes if after is None], [old])
 
     def test_thresholds_come_from_the_offer_settings(self):
         self.settings.write_text('{"handoffOfferContextTokens": 1234, "handoffAutoContextTokens": 5678, '
@@ -1958,7 +1964,7 @@ class PiHandoffGeneratorTests(unittest.TestCase):
         (self.pi_home / 'extensions' / pi_extension.NAME).write_text(pi_extension.render(self.source))
         (self.pi_home / 'extensions' / pi_extension.HANDOFF_NAME).write_text(pi_extension.render_handoff(self.source))
         (self.pi_home / 'extensions' / pi_extension.RELOAD_NAME).write_text(pi_extension.render_reload(self.pi_home))
-        (self.pi_home / 'extensions' / pi_extension.WORKTREE_GUARD_NAME).write_text(pi_extension.render_worktree_guard())
+        (self.pi_home / 'extensions' / pi_extension.COMMAND_GUARD_NAME).write_text(pi_extension.render_command_guard())
         self.assertEqual(pi_extension.prepare(self.pi_home, self.source), [])
 
 
