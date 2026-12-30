@@ -209,11 +209,12 @@ def json_change(path: Path, before: dict[str, Any] | None, data: dict[str, Any])
 
 
 def prepare_pi(policy: dict[str, Any] | None, pi_home: Path, required: Iterable[str] = (),
-               levels: dict[str, str] | None = None, enabled: list[str] | None = None) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
-    """Return the Pi changes of the compaction policy (None when absent), the required packages, the thinking levels and the enabled models, one settings write."""
+               levels: dict[str, str] | None = None, enabled: list[str] | None = None,
+               retry: dict[str, int] | None = None) -> list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]:
+    """Return the Pi changes of the compaction policy (None when absent), the required packages, the thinking levels, the enabled models and the retry delays, one settings write."""
     changes: list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]] = []
     path = pi_home / 'settings.json'
-    if policy is None and not required and not levels and not enabled:
+    if policy is None and not required and not levels and not enabled and not retry:
         return changes
     before, data = read_json_object(path, pi_home)
     if policy is not None:
@@ -225,6 +226,7 @@ def prepare_pi(policy: dict[str, Any] | None, pi_home: Path, required: Iterable[
             entry['reserveTokens'] = window - policy['target']
     pi_packages.merge_required(data, required, path)
     pi_packages.merge_thinking_levels(data, levels or {}, path)
+    pi_packages.merge_retry(data, retry or {}, path)
     if enabled:
         data['enabledModels'] = list(enabled)
     changes.extend(json_change(path, before, data))

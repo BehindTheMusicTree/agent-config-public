@@ -176,6 +176,31 @@ class CompactLimitTests(unittest.TestCase):
         path.write_text(after['text'])
         self.assertEqual(compact.prepare_pi(None, self.pi, enabled=['a/x']), [])
 
+    def test_pi_retry_keeps_other_retry_keys(self):
+        retry = {'maxRetries': 23, 'baseDelayMs': 2000, 'maxAgentDelayMs': 30000}
+        (self.pi / 'settings.json').write_text(json.dumps({'retry': {'enabled': False, 'maxRetries': 3}}))
+        path, _, after = compact.prepare_pi(None, self.pi, retry=retry)[0]
+        self.assertEqual(json.loads(after['text'])['retry'], {'enabled': False, **retry})
+        path.write_text(after['text'])
+        self.assertEqual(compact.prepare_pi(None, self.pi, retry=retry), [])
+
+    def test_retry_fragment_is_checked(self):
+        load = compact.pi_packages.load_retry
+        root = self.pi / 'source'
+        (root / 'settings').mkdir(parents=True)
+        self.assertEqual(load([root]), {})
+        fragment = root / 'settings/pi-retry.json'
+        valid = {'maxRetries': 23, 'baseDelayMs': 2000, 'maxAgentDelayMs': 30000}
+        fragment.write_text(json.dumps(valid))
+        self.assertEqual(load([root]), valid)
+        with self.assertRaises(ValueError):
+            load([root, root])
+        for bad in ({}, {**valid, 'extra': 1}, {**valid, 'maxRetries': 0}, {**valid, 'maxRetries': True},
+                    {**valid, 'baseDelayMs': '2000'}, {**valid, 'baseDelayMs': 40000}):
+            fragment.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):
+                load([root])
+
     def test_enabled_models_fragment_is_checked(self):
         load = compact.pi_packages.load_enabled_models
         root = self.pi / 'source'

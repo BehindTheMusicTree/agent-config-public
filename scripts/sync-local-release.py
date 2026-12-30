@@ -86,7 +86,8 @@ def pi_settings_paths(roots: Iterable[Path], pi_home: Path) -> list[Path]:
     roots = list(roots)
     policy = compact.load_policy(roots)
     return [path for path, _, _ in compact.prepare_pi(policy, pi_home, pi_packages.load_required(roots),
-                                                    pi_packages.load_thinking_levels(roots), pi_packages.load_enabled_models(roots))]
+                                                    pi_packages.load_thinking_levels(roots), pi_packages.load_enabled_models(roots),
+                                                    pi_packages.load_retry(roots))]
 
 
 def plan_sources(sources: dict[str, Path], *, homes: dict[str, Path], adopt_from: str | None = None, remove_sources: Iterable[Path] = (), legacy: bool = False, local: dict[str, Any] | None = None, runtime_roots: dict[str, Path] | None = None) -> tuple[Any, list[tuple[Path, dict[str, Any] | None, dict[str, Any] | None]]]:
@@ -112,7 +113,8 @@ def plan_sources(sources: dict[str, Path], *, homes: dict[str, Path], adopt_from
     if 'pi' in homes:
         changes.extend(compact.prepare_pi(policy, homes['pi'], pi_packages.load_required(sources.values()),
                                           pi_packages.load_thinking_levels(sources.values()),
-                                          pi_packages.load_enabled_models(sources.values())))
+                                          pi_packages.load_enabled_models(sources.values()),
+                                          pi_packages.load_retry(sources.values())))
     if 'pi' in homes:
         changes.extend(pi_extension.prepare(homes['pi'], root, list(sources.values()), local, runtime_root=runtime_root))
     if 'kiro' in homes:

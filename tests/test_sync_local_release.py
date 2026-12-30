@@ -743,6 +743,17 @@ class LocalReleaseTests(unittest.TestCase):
         path.write_text('{}')
         self.assertIn(path, sync.pi_drift({'public': source}, self.pi))
 
+    def test_pi_retry_is_installed_and_drift_is_checked(self):
+        retry = {'maxRetries': 23, 'baseDelayMs': 2000, 'maxAgentDelayMs': 30000}
+        (self.repo / 'settings/pi-retry.json').write_text(json.dumps(retry))
+        self.commit_tag('pi retry')
+        source = self.execute(kiro=None)
+        path = self.pi / 'settings.json'
+        self.assertEqual(json.loads(path.read_text())['retry'], retry)
+        self.assertEqual(sync.pi_drift({'public': source}, self.pi), [])
+        path.write_text('{}')
+        self.assertIn(path, sync.pi_drift({'public': source}, self.pi))
+
     def test_pi_required_packages_without_a_target_or_fragment_touch_nothing(self):
         self.pi.mkdir()
         (self.pi / 'settings.json').write_text('{"packages": 3}')
