@@ -1,4 +1,4 @@
-"""Pi packages, per-model thinking levels and enabled models that a source requires in ~/.pi/agent/settings.json.
+"""Pi packages, per-model thinking levels, enabled models and retry delays that a source requires in ~/.pi/agent/settings.json.
 
 A source may ship settings/pi-packages.json with {"required": ["npm:name", "npm:@scope/name"]}. The
 declarations are unversioned, so the user's own pins and filtered object sources stay as they are.
@@ -12,6 +12,10 @@ keeps the others; an explicit effort still applies for the session.
 
 One source may ship settings/pi-enabled-models.json with {"models": ["provider/model-id"]}. Pi scopes /model and
 model cycling to them (enabledModels). Every profile synchronization replaces the whole list.
+
+One source may ship settings/pi-retry.json with {"maxRetries": n, "baseDelayMs": n, "maxAgentDelayMs": n}. Pi retries a
+transient error with a delay that doubles from baseDelayMs up to maxAgentDelayMs (retry). Every profile synchronization
+rewrites these three keys and keeps the other retry settings.
 """
 import importlib.util
 import json
@@ -23,6 +27,8 @@ from pathlib import Path
 FRAGMENT = 'settings/pi-packages.json'
 THINKING_FRAGMENT = 'settings/pi-thinking-levels.json'
 ENABLED_FRAGMENT = 'settings/pi-enabled-models.json'
+RETRY_FRAGMENT = 'settings/pi-retry.json'
+RETRY_KEYS = ('maxRetries', 'baseDelayMs', 'maxAgentDelayMs')
 _CAP_SPEC = importlib.util.spec_from_file_location('effort_cap', Path(__file__).resolve().parent / 'effort_cap.py')
 if _CAP_SPEC is None or _CAP_SPEC.loader is None:
     raise ImportError('Cannot load effort_cap.py')
@@ -96,8 +102,8 @@ def merge_required(data: dict[str, Any], required: Iterable[str], path: Path) ->
             declared.add(name)
 
 
-def load_models_fragment(roots: Iterable[Path], fragment: str) -> tuple[Path, Any] | None:
-    """Return the path and "models" value of the one source that ships the fragment (none: None)."""
+def load_fragment(roots: Iterable[Path], fragment: str, keys: Iterable[str]) -> tuple[Path, dict[str, Any]] | None:
+    """Return the path and object, holding exactly these keys, of the one source that ships the fragment (none: None)."""
     paths = [root / fragment for root in roots]
     paths = [path for path in paths if path.exists() or path.is_symlink()]
     if not paths:
@@ -111,9 +117,9 @@ def load_models_fragment(roots: Iterable[Path], fragment: str) -> tuple[Path, An
         data = json.loads(path.read_text(encoding='utf-8'))
     except json.JSONDecodeError as error:
         raise ValueError(f'{path}: invalid JSON: {error}') from error
-    if not isinstance(data, dict) or set(data) != {'models'}:
-        raise ValueError(f'{path}: expected only the key "models"')
-    return path, data['models']
+    if not isinstance(data, dict) or set(data) != set(keys):
+        raise ValueError(f'{path}: expected only the keys {", ".join(keys)}')
+    return path, data
 
 
 def is_model_key(model: Any) -> bool:
@@ -125,10 +131,10 @@ def is_model_key(model: Any) -> bool:
 
 def load_thinking_levels(roots: Iterable[Path]) -> dict[str, str]:
     """Return the thinking level of each model, from the one source that ships the fragment (none: empty)."""
-    loaded = load_models_fragment(roots, THINKING_FRAGMENT)
+    loaded = load_fragment(roots, THINKING_FRAGMENT, ('models',))
     if loaded is None:
         return {}
-    path, models = loaded
+    path, models = loaded[0], loaded[1]['models']
     if not isinstance(models, dict):
         raise ValueError(f'{path}: models must be an object')
     for model, level in models.items():
@@ -142,10 +148,10 @@ def load_thinking_levels(roots: Iterable[Path]) -> dict[str, str]:
 
 def load_enabled_models(roots: Iterable[Path]) -> list[str]:
     """Return the enabled models, from the one source that ships the fragment (none: empty)."""
-    loaded = load_models_fragment(roots, ENABLED_FRAGMENT)
+    loaded = load_fragment(roots, ENABLED_FRAGMENT, ('models',))
     if loaded is None:
         return []
-    path, models = loaded
+    path, models = loaded[0], loaded[1]['models']
     if not isinstance(models, list) or not models:
         raise ValueError(f'{path}: models must be a non-empty list')
     for model in models:
@@ -157,6 +163,31 @@ def load_enabled_models(roots: Iterable[Path]) -> list[str]:
     if len(set(models)) != len(models):
         raise ValueError(f'{path}: duplicate models')
     return models
+
+
+def load_retry(roots: Iterable[Path]) -> dict[str, int]:
+    """Return the retry settings, from the one source that ships the fragment (none: empty)."""
+    loaded = load_fragment(roots, RETRY_FRAGMENT, RETRY_KEYS)
+    if loaded is None:
+        return {}
+    path, retry = loaded
+    for key in RETRY_KEYS:
+        value = retry[key]
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ValueError(f'{path}: {key} must be a positive integer')
+    if retry['baseDelayMs'] > retry['maxAgentDelayMs']:
+        raise ValueError(f'{path}: baseDelayMs must not exceed maxAgentDelayMs')
+    return retry
+
+
+def merge_retry(data: dict[str, Any], retry: dict[str, int], path: Path) -> None:
+    """Set the declared keys in retry, keeping the other ones; mutates data (the settings object)."""
+    if not retry:
+        return
+    current = data.setdefault('retry', {})
+    if not isinstance(current, dict):
+        raise ValueError(f'{path}: retry must be an object')
+    current.update(retry)
 
 
 def merge_thinking_levels(data: dict[str, Any], levels: dict[str, str], path: Path) -> None:
