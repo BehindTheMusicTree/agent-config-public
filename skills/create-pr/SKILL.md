@@ -109,7 +109,7 @@ Then look for an existing open PR with the exact source and target; a merged or 
 ```bash
 python3 "$SKILL_REPO_ROOT/scripts/open-pr.py" --base <base-branch> --title "<title>" [--draft]
 ```
-The script reads the body from the file of step 8, checks it against the PR template, and runs `gh pr create` only when every section is filled. A refusal names the missing or empty sections: fix the body or push, then run it again; never fall back to `gh pr create`.
+The script reads the body from the file of step 8, checks it against the PR template, and creates the PR only when every section is filled. A refusal names the missing or empty sections: fix the body or push, then run it again; never fall back to `gh pr create`.
 
 Read the PR back and verify its head SHA matches the reviewed/pushed commit before reporting success. Then update the coordination record named in the Deployment notes, if any, as Step 6 requires. Then carry each listed plan step other than a consumer bump to an open issue that stays open after merge: the shared checks issue when the issue rule names one, otherwise a comment on an open issue the PR references with `Refs`. When no such issue exists, propose a follow-up issue, created only with approval, with `gh issue create --type <type>` where `<type>` is the type the issue rule prescribes; the user may instead waive the step. Read it back and confirm its type, then add its link to the Issues section and update the PR body with `gh pr edit --body-file`; a waived step is listed there as waived. Do not create a duplicate or report a review of a different head.
 
