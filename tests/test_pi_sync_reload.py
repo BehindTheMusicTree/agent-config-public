@@ -38,13 +38,18 @@ const replaceSession = () => {
   factory(pi);
 };
 replaceSession();
-const state = { mode: "tui", idle: true, pending: false, fail: false };
+const state = { mode: "tui", idle: true, pending: false, fail: false, swallow: false };
 const ctx = () => ({
   mode: state.mode,
   isIdle: () => state.idle,
   hasPendingMessages: () => state.pending,
   ui: { notify: (message, level) => notices.push([message, level]) },
-  reload: async () => { reloads.push("reload"); if (state.fail) throw new Error("boom"); },
+  // A reload that happens shuts the session down; Pi reports its own refusals and failures, then resolves anyway.
+  reload: async () => {
+    reloads.push("reload");
+    if (state.fail) throw new Error("boom");
+    if (!state.swallow) await emit("session_shutdown", {});
+  },
 });
 const emit = async (name, event) => { for (const handler of handlers[name] ?? []) await handler(event, ctx()); };
 const out = [];
@@ -201,6 +206,14 @@ class PiSyncReloadTests(unittest.TestCase):
         self.assertEqual(result['steps'][-1]['notices'], 1)
         self.assertIn('Reload after sync failed', result['notices'][0][0])
         self.assertEqual(result['notices'][0][1], 'error')
+
+    def test_reload_that_pi_swallows_is_retried_until_it_happens(self):
+        result = self.run_steps({'op': 'start'}, self.write('a'), {'op': 'set', 'state': {'swallow': True}},
+                                {'op': 'settle'}, {'op': 'run'}, {'op': 'settle'},
+                                {'op': 'set', 'state': {'swallow': False}}, {'op': 'run'}, {'op': 'settle'})
+        self.assertEqual(result['steps'][4], {'sent': 0, 'reloads': 1, 'notices': 0})
+        self.assertEqual(result['steps'][5], {'sent': 1, 'reloads': 1, 'notices': 0})
+        self.assertEqual(result['steps'][-1], {'sent': 0, 'reloads': 2, 'notices': 0})
 
     def test_shutdown_stops_the_poll(self):
         result = self.run_steps({'op': 'start'}, {'op': 'shutdown'}, self.write('a'), {'op': 'wait', 'ms': 150},

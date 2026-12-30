@@ -1827,7 +1827,11 @@ export default function (pi: ExtensionAPI) {
         baseline = token;
         dispatched = false;
         ctx.ui.notify(`Reload after sync failed, run /reload: ${error}`, "error");
+        return;
       }
+      // Pi reports a refused or failed reload itself and resolves. A reload that happened shut this session down;
+      // otherwise the next check retries, so the baseline stays.
+      if (current !== undefined) dispatched = false;
     },
   });
 
