@@ -4,6 +4,13 @@ GitHub Releases are published through the shared release-tag workflow after repo
 validation, replacing the separate tag-triggered publisher. A required check enforces
 conventional PR titles, and Release Please maintains versioned entries from those titles.
 
+## [11.3.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v11.2.0...v11.3.0) (2026-12-30)
+
+
+### Features
+
+* **pi:** manage Pi retry delays from a source settings file ([#503](https://github.com/BehindTheMusicTree/agent-config-public/issues/503)) ([fd8efa0](https://github.com/BehindTheMusicTree/agent-config-public/commit/fd8efa0829bcbbb3a447dbb766deb3fb28b10208))
+
 ## [11.2.0](https://github.com/BehindTheMusicTree/agent-config-public/compare/v11.1.1...v11.2.0) (2026-12-29)
 
 
