@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -5,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILTIN = ['Summary', 'Issues', 'Changes', 'Test plan', 'Screenshots', 'Risk', 'How to revert',
@@ -142,6 +144,28 @@ class OpenPRTests(unittest.TestCase):
         self.assertIn('empty section: ## Issues', result.stderr)
         self.assertEqual(self.create_calls(), [])
 
+    def test_headings_inside_comments_are_not_sections(self):
+        body = FULL_BODY.replace('## Screenshots\n\nContent for Screenshots.\n\n',
+                                 '<!--\n## Screenshots\n-->\n')
+        self.write_body(body)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('missing section: ## Screenshots', result.stderr)
+
+    def test_commented_template_headings_are_not_required(self):
+        template = '## Summary\n\n<!-- optional section\n## Optional\n-->\n'
+        self.write_body('## Summary\n\nDone.\n')
+        result = self.run_script(env={**self.env, 'FAKE_GH_TEMPLATE': template})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_literal_comment_openers_in_code_do_not_hide_headings(self):
+        for code in ('`<!--`', '```html\n<!--\n```'):
+            with self.subTest(code=code):
+                self.write_body(FULL_BODY.replace('Content for Summary.', code)
+                                .replace('Content for Risk.', '<!-- risk guidance -->\nContent for Risk.'))
+                result = self.run_script()
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_headings_inside_code_blocks_are_not_sections(self):
         body = FULL_BODY.replace('## Screenshots\n\nContent for Screenshots.\n\n',
                                  '```markdown\n## Screenshots\n```\n\n')
@@ -216,6 +240,30 @@ class OpenPRTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('printed no pull request URL', result.stderr)
         self.assertIn('gh pr list --head feature/x', result.stderr)
+
+    def test_timeout_and_invalid_read_back_guidance(self):
+        spec = importlib.util.spec_from_file_location('open_pr', ROOT / 'scripts' / 'open-pr.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        args = module.parse(['--base', 'main', '--title', 'feat(pi): x'])
+        url = 'https://github.com/BehindTheMusicTree/agent-config-public/pull/7'
+        created = subprocess.CompletedProcess('create', 0, stdout=url)
+        cases = [([subprocess.TimeoutExpired('create', 300)], 'gh pr list --head feature/x', 'before retrying'),
+                 ([created, subprocess.TimeoutExpired('view', 60)], url, 'do not run gh pr create again'),
+                 ([created, subprocess.CompletedProcess('view', 0, stdout='not JSON')], url,
+                  'do not run gh pr create again')]
+        for responses, location, guidance in cases:
+            with (self.subTest(responses=responses),
+                  patch.object(module, 'git_output', side_effect=[str(self.repo), 'feature/x', str(self.body_path)]),
+                  patch.object(module, 'load_pr_context'),
+                  patch.object(module, 'template_for', return_value=('built-in', BUILTIN)),
+                  patch.object(module, 'pushed_head', return_value='head'),
+                  patch.object(module.subprocess, 'run', side_effect=responses) as run):
+                with self.assertRaises(module.OpenPRError) as error:
+                    module.open_pull_request(args)
+                self.assertIn(location, str(error.exception))
+                self.assertIn(guidance, str(error.exception))
+                self.assertEqual(run.call_count, len(responses))
 
     def test_failed_read_back_keeps_the_url_and_stops(self):
         result = self.run_script(env={**self.env, 'FAKE_GH_VIEW': 'fail'})

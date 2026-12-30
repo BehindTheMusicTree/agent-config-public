@@ -20,7 +20,7 @@ BUILTIN_SECTIONS = ('Summary', 'Issues', 'Changes', 'Test plan', 'Screenshots', 
                     'Deployment notes', 'Post-deploy verification')
 HEADING = re.compile(r'^## (.+?)\s*$')
 FENCE = re.compile(r'^\s*(```|~~~)')
-COMMENT = re.compile(r'<!--.*?-->', re.S)
+INLINE_OR_COMMENT = re.compile(r'(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--')
 PULL_URL = re.compile(r'https://\S+/pull/(\d+)')
 
 
@@ -38,20 +38,36 @@ def load_pr_context() -> Any:
 
 
 def sections(text: str) -> list[tuple[str, str]]:
-    """Return (title, content) for each `## ` heading outside a fenced code block, comments removed from content."""
+    """Return (title, content) for each visible `## ` heading outside a fenced code block."""
     found: list[tuple[str, list[str]]] = []
     fence: str | None = None
+    in_comment = False
     for line in text.split('\n'):
-        opening = FENCE.match(line)
+        opening = None if in_comment else FENCE.match(line)
         if opening:
             marker = opening.group(1)
             fence = None if fence == marker else (fence or marker)
+        if fence is None and not opening:
+            visible = []
+            while line:
+                if in_comment:
+                    _, end, line = line.partition('-->')
+                    in_comment = not end
+                    continue
+                token = INLINE_OR_COMMENT.search(line)
+                if token is None:
+                    visible.append(line)
+                    break
+                in_comment = token.group() == '<!--'
+                visible.append(line[:token.start() if in_comment else token.end()])
+                line = line[token.end():]
+            line = ''.join(visible)
         heading = HEADING.match(line) if fence is None else None
         if heading:
             found.append((heading.group(1), []))
         elif found:
             found[-1][1].append(line)
-    return [(title, COMMENT.sub('', '\n'.join(lines))) for title, lines in found]
+    return [(title, '\n'.join(lines)) for title, lines in found]
 
 
 def template_for(pr_context: Any, root: Path) -> tuple[str, list[str]]:
@@ -124,7 +140,10 @@ def open_pull_request(args: argparse.Namespace) -> str:
                '--body-file', str(body_path)]
     if args.draft:
         command.append('--draft')
-    created = subprocess.run(command, capture_output=True, text=True, check=False, timeout=300, cwd=root)
+    try:
+        created = subprocess.run(command, capture_output=True, text=True, check=False, timeout=300, cwd=root)
+    except subprocess.TimeoutExpired as error:
+        raise OpenPRError(f'gh pr create timed out; check with gh pr list --head {branch} before retrying') from error
     if created.returncode != 0:
         raise OpenPRError(f'gh pr create failed: {created.stderr.strip()}')
     link = PULL_URL.search(created.stdout)
@@ -133,13 +152,20 @@ def open_pull_request(args: argparse.Namespace) -> str:
                           f'look it up with gh pr list --head {branch} before retrying')
     url = link.group(0)
 
-    viewed = subprocess.run(['gh', 'pr', 'view', link.group(1), '--json', 'number,url,headRefOid,baseRefName,isDraft'],
-                            capture_output=True, text=True, check=False, timeout=60, cwd=root)
+    try:
+        viewed = subprocess.run(['gh', 'pr', 'view', link.group(1), '--json', 'number,url,headRefOid,baseRefName,isDraft'],
+                                capture_output=True, text=True, check=False, timeout=60, cwd=root)
+    except subprocess.TimeoutExpired as error:
+        raise OpenPRError(f'{url} was created but read-back timed out; do not run gh pr create again') from error
     if viewed.returncode != 0:
         raise OpenPRError(f'{url} was created but could not be read back: {viewed.stderr.strip()}; '
                           'do not run gh pr create again')
-    info = json.loads(viewed.stdout)
-    if info['headRefOid'] != head:
+    try:
+        info = json.loads(viewed.stdout)
+        actual_head = info['headRefOid']
+    except (ValueError, KeyError, TypeError) as error:
+        raise OpenPRError(f'{url} was created but read-back was invalid; do not run gh pr create again') from error
+    if actual_head != head:
         raise OpenPRError(f'{url} has head {info["headRefOid"]}, HEAD is {head}; check it before any other action')
     return json.dumps(info, indent=2)
 
