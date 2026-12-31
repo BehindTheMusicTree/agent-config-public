@@ -44,7 +44,8 @@ const ctx = () => ({
   isIdle: () => state.idle,
   hasPendingMessages: () => state.pending,
   ui: { notify: (message, level) => notices.push([message, level]) },
-  // A reload that happens shuts the session down; Pi reports its own refusals and failures, then resolves anyway.
+  // A reload that happens shuts the session down. `swallow` simulates a refusal: a response started while the reload
+  // launched, so Pi reports it itself ("Wait for the current response") and resolves without shutting down.
   reload: async () => {
     reloads.push("reload");
     if (state.fail) throw new Error("boom");
@@ -207,7 +208,7 @@ class PiSyncReloadTests(unittest.TestCase):
         self.assertIn('Reload after sync failed', result['notices'][0][0])
         self.assertEqual(result['notices'][0][1], 'error')
 
-    def test_reload_that_pi_swallows_is_retried_until_it_happens(self):
+    def test_reload_refused_when_a_response_starts_is_retried_until_it_happens(self):
         result = self.run_steps({'op': 'start'}, self.write('a'), {'op': 'set', 'state': {'swallow': True}},
                                 {'op': 'settle'}, {'op': 'run'}, {'op': 'settle'},
                                 {'op': 'set', 'state': {'swallow': False}}, {'op': 'run'}, {'op': 'settle'})

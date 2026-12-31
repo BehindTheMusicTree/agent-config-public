@@ -1830,7 +1830,8 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       // Pi reports a refused or failed reload itself and resolves. A reload that happened shut this session down;
-      // otherwise the next check retries, so the baseline stays.
+      // otherwise the next check retries, so the baseline stays. The retried case is a response or a compaction that
+      // starts while the reload is launching: Pi then refuses it ("Wait for the current response") before shutdown.
       if (current !== undefined) dispatched = false;
     },
   });
